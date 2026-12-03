@@ -51,7 +51,7 @@ class PerftTest {
     @Test
     fun engineTakesFreePiece() {
         // 黑马在 e9 无人保护，红车 e5 应直接吃掉
-        val pos = Position("3k5/4n4/9/9/4R4/9/9/9/9/4K5 w - - 0 1")
+        val pos = Position("3k5/4n4/9/9/4R4/9/9/9/9/4K4 w - - 0 1")
         val res = Engine(pos).think(maxDepth = 6, timeMs = 1500)
         val m = res.move
         assertEquals(4 * 9 + 4, m shr 8, "起子格应是 e5")
