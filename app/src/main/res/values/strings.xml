@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">象棋助手</string>
+    <string name="auto_tap_label">象棋助手 · 自动落子</string>
+    <string name="auto_tap_desc">仅用于「自动下棋」演示：按识别出的盘面在别处点击起点和终点。主界面的开关关掉后不会做任何点击。</string>
 </resources>

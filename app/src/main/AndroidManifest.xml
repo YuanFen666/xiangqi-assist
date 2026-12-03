@@ -29,6 +29,21 @@
             android:name=".OverlayService"
             android:exported="false" />
 
+
+        <!-- 自动落子：无障碍服务，用 dispatchGesture 点起点/终点 -->
+        <service
+            android:name=".AutoTapService"
+            android:exported="true"
+            android:label="@string/auto_tap_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/auto_tap" />
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
