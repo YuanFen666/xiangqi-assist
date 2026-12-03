@@ -20,10 +20,10 @@ Set-Content -Path $gradle -Value $text -Encoding UTF8 -NoNewline
 
 # 2. build
 Push-Location $root
-& cmd.exe /c "set GRADLE_USER_HOME=$root\.gradlehome && dl\g\gradle-8.9\bin\gradle.bat --no-daemon :app:assembleDebug -q --console=plain"
+& cmd.exe /c "set GRADLE_USER_HOME=$root\.gradlehome && dl\g\gradle-8.9\bin\gradle.bat --no-daemon :app:assembleRelease -q --console=plain"
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "build failed" }
 
-$apk = Join-Path $root "app\build\outputs\apk\debug\app-debug.apk"
+$apk = Join-Path $root "app\build\outputs\apk\release\app-release.apk"
 $out = Join-Path $root "build\release\xiangqi-assist-$Ver.apk"
 New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
 Copy-Item $apk $out -Force

@@ -34,3 +34,8 @@ app/src/main/assets/pik/
 
 # Pikafish 解包工作目录
 /pik/
+
+# 签名密钥不进仓库
+*.jks
+*.keystore
+local.properties
