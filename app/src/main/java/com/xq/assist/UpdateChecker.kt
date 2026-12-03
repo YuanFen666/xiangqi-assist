@@ -18,7 +18,7 @@ import java.security.MessageDigest
 object UpdateChecker {
 
     /** 仓库全名，形如 "YourName/xiangqi-assist" */
-    const val REPO = "OWNER/REPO"
+    const val REPO = "YuanFen666/xiangqi-assist"
 
     private const val API = "https://api.github.com/repos/$REPO/releases/latest"
 
