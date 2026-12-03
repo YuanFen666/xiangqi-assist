@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 rootProject.name = "XiangqiAssist"
 include(":engine")
 include(":app")
+include(":pc")

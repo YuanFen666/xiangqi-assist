@@ -1,0 +1,392 @@
+package xq.vision
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * 从手机截图中读出棋局（纯 Kotlin，无 Android 依赖，PC 上可单测）。
+ *
+ * 流程：灰度 → 分离式盒式模糊求局部背景 → 高频残差在 x/y 方向投影找棋盘线
+ *      → 拟合等间距网格 → 每个交叉点找最亮圆心（棋盘上的"子"是亮圆盘）
+ *      → 逐子裁 48×48 归一化后与模板做余弦匹配，颜色单独判定
+ *      → 组装 FEN。
+ */
+object BoardVision {
+
+    const val TPL = 48
+
+    class Template(val piece: Char, val vec: FloatArray) {
+        val red: Boolean = piece in RED_CHARS
+    }
+
+    class Grid(val xs: IntArray, val ys: IntArray) {
+        val dx: Double = (xs[8] - xs[0]) / 8.0
+        val dy: Double = (ys[9] - ys[0]) / 9.0
+        fun sane(): Boolean = dx in 40.0..400.0 && dy in 40.0..400.0
+    }
+
+    data class Cell(
+        val file: Int,
+        val rank: Int,
+        val cx: Int,
+        val cy: Int,
+        val piece: Char,
+        val score: Double,
+        val bright: Double
+    )
+
+    data class Result(
+        val fen: String,
+        val grid: Grid,
+        val cells: List<Cell>,
+        val unknown: Int,
+        val lowConfidence: Int
+    )
+
+    private val RED_CHARS = "帥仕相俥傌炮兵帅仕相车马炮兵"
+
+    // ---------- 模板 ----------
+
+    fun loadTemplates(file: File): List<Template> = loadTemplates(file.readBytes())
+
+    fun loadTemplates(bytes: ByteArray): List<Template> {
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = ByteArray(4).also { bb.get(it) }
+        require(String(magic) == "XQT1") { "模板文件格式不对" }
+        val n = bb.int
+        val out = ArrayList<Template>(n)
+        repeat(n) {
+            val code = bb.int
+            val v = FloatArray(TPL * TPL * 2)
+            for (i in v.indices) v[i] = bb.float
+            out.add(Template(code.toChar(), v))
+        }
+        return out
+    }
+
+    // ---------- 基础图像运算 ----------
+
+    fun gray(argb: IntArray, w: Int, h: Int): FloatArray {
+        val g = FloatArray(w * h)
+        for (i in g.indices) {
+            val c = argb[i]
+            val r = (c shr 16) and 0xFF
+            val gg = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            g[i] = 0.299f * r + 0.587f * gg + 0.114f * b
+        }
+        return g
+    }
+
+    /** 积分图法盒式模糊，O(w*h) */
+    private fun boxMean(g: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        val sw = w + 1
+        val sat = DoubleArray(sw * (h + 1))
+        for (y in 0 until h) {
+            var rowSum = 0.0
+            val base = y * w
+            for (x in 0 until w) {
+                rowSum += g[base + x]
+                sat[(y + 1) * sw + x + 1] = sat[y * sw + x + 1] + rowSum
+            }
+        }
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            val y0 = maxOf(0, y - r); val y1 = minOf(h, y + r + 1)
+            for (x in 0 until w) {
+                val x0 = maxOf(0, x - r); val x1 = minOf(w, x + r + 1)
+                val s = sat[y1 * sw + x1] - sat[y0 * sw + x1] - sat[y1 * sw + x0] + sat[y0 * sw + x0]
+                out[y * w + x] = (s / ((x1 - x0) * (y1 - y0))).toFloat()
+            }
+        }
+        return out
+    }
+
+    private data class Peak(val pos: Int, val v: Double)
+
+    private fun peaks(prof: DoubleArray, minGap: Int, rel: Double): List<Peak> {
+        var mx = 0.0
+        for (v in prof) if (v > mx) mx = v
+        if (mx <= 0.0) return emptyList()
+        val tr = mx * rel
+        val out = ArrayList<Peak>()
+        var i = 0
+        while (i < prof.size) {
+            if (prof[i] < tr) { i++; continue }
+            var j = i
+            var best = i
+            while (j < prof.size && prof[j] >= tr) {
+                if (prof[j] > prof[best]) best = j
+                j++
+            }
+            out.add(Peak(best, prof[best]))
+            i = j
+        }
+        // 合并靠得太近的峰
+        val merged = ArrayList<Peak>()
+        for (p in out) {
+            if (merged.isNotEmpty() && p.pos - merged.last().pos < minGap) {
+                if (p.v > merged.last().v) merged[merged.size - 1] = p
+            } else merged.add(p)
+        }
+        return merged
+    }
+
+    /** 在候选峰里挑出 n 个最接近等间距的 */
+    private fun fitGrid(ps: List<Peak>, n: Int): IntArray? {
+        if (ps.size < n) return null
+        var best: IntArray? = null
+        var bestScore = -1.0
+        for (s in 0..ps.size - n) {
+            val seg = ps.subList(s, s + n)
+            val step = (seg[n - 1].pos - seg[0].pos).toDouble() / (n - 1)
+            if (step < 25) continue
+            var err = 0.0
+            var valSum = 0.0
+            for (k in 0 until n) {
+                err += Math.abs(seg[k].pos - (seg[0].pos + k * step))
+                valSum += seg[k].v
+            }
+            val score = valSum / (1.0 + err / step)
+            if (score > bestScore) {
+                bestScore = score
+                best = IntArray(n) { k -> (seg[0].pos + k * step).toInt() }
+            }
+        }
+        return best
+    }
+
+    /** 在整张图里找 9×10 网格（不依赖硬编码的棋盘区域） */
+    fun locate(g: FloatArray, w: Int, h: Int): Grid? {
+        val r = 18
+        val mean = boxMean(g, w, h, r)
+        val hp = FloatArray(w * h)
+        for (i in hp.indices) {
+            val v = g[i] - mean[i]
+            if (v > 0f) hp[i] = v
+        }
+        val colProf = DoubleArray(w)
+        val rowProf = DoubleArray(h)
+        for (y in 0 until h) {
+            val base = y * w
+            for (x in 0 until w) {
+                val v = hp[base + x]
+                if (v > 0f) { colProf[x] += v; rowProf[y] += v }
+            }
+        }
+        val xs = fitGrid(peaks(colProf, 60, 0.30), 9) ?: return null
+        val ys = fitGrid(peaks(rowProf, 60, 0.30), 10) ?: return null
+        val gr = Grid(xs, ys)
+        return if (gr.sane()) gr else null
+    }
+
+    // ---------- 识别 ----------
+
+    private fun sampleSquare(g: FloatArray, w: Int, h: Int, cx: Int, cy: Int, half: Double, n: Int): FloatArray {
+        val out = FloatArray(n * n)
+        for (ty in 0 until n) {
+            val sy = cy - half + (ty + 0.5) * (2 * half) / n
+            for (tx in 0 until n) {
+                val sx = cx - half + (tx + 0.5) * (2 * half) / n
+                out[ty * n + tx] = bilinear(g, w, h, sx, sy)
+            }
+        }
+        return out
+    }
+
+    private fun bilinear(g: FloatArray, w: Int, h: Int, x: Double, y: Double): Float {
+        val x0 = Math.floor(x).toInt().coerceIn(0, w - 1)
+        val y0 = Math.floor(y).toInt().coerceIn(0, h - 1)
+        val x1 = minOf(x0 + 1, w - 1)
+        val y1 = minOf(y0 + 1, h - 1)
+        val fx = (x - x0).coerceIn(0.0, 1.0)
+        val fy = (y - y0).coerceIn(0.0, 1.0)
+        val a = g[y0 * w + x0] * (1 - fx) + g[y0 * w + x1] * fx
+        val b = g[y1 * w + x0] * (1 - fx) + g[y1 * w + x1] * fx
+        return (a * (1 - fy) + b * fy).toFloat()
+    }
+
+    private fun zNormalize(v: FloatArray): FloatArray {
+        var m = 0.0
+        for (x in v) m += x
+        m /= v.size
+        var s = 0.0
+        for (x in v) s += (x - m) * (x - m)
+        s = Math.sqrt(s / v.size)
+        if (s < 1e-6) s = 1.0
+        return FloatArray(v.size) { ((v[it] - m) / s).toFloat() }
+    }
+
+    /** 灰度 + 红度 两通道拼接，各自 z 归一化 */
+    private fun feature(g: FloatArray, rb: FloatArray, w: Int, h: Int, cx: Int, cy: Int, half: Double): FloatArray {
+        val gp = zNormalize(sampleSquare(g, w, h, cx, cy, half, TPL))
+        val rp = zNormalize(sampleSquare(rb, w, h, cx, cy, half, TPL))
+        val out = FloatArray(gp.size + rp.size)
+        System.arraycopy(gp, 0, out, 0, gp.size)
+        System.arraycopy(rp, 0, out, gp.size, rp.size)
+        return out
+    }
+
+    /** 在 ±3 像素、1.00/1.05 尺度上取最高分，抵消圆心误差 */
+    private fun bestMatch(
+        g: FloatArray, rb: FloatArray, w: Int, h: Int,
+        cx: Int, cy: Int, R: Double, tpl: List<Template>, only: Char = ' '
+    ): Pair<Char, Double> {
+        var bc = ' '
+        var bs = -2.0
+        for (sc in doubleArrayOf(1.00, 1.05)) {
+            for (odx in intArrayOf(0, -3, 3)) {
+                for (ody in intArrayOf(0, -3, 3)) {
+                    val px = (cx + odx).coerceIn(0, w - 1)
+                    val py = (cy + ody).coerceIn(0, h - 1)
+                    val patch = zNormalize(feature(g, rb, w, h, px, py, R * sc))
+                    for (t in tpl) {
+                        if (only != ' ' && t.piece != only) continue
+                        val s = cosine(patch, t.vec)
+                        if (s > bs) { bs = s; bc = t.piece }
+                    }
+                }
+            }
+        }
+        return bc to bs
+    }
+
+    private fun cosine(a: FloatArray, b: FloatArray): Double {
+        var d = 0.0
+        val n = minOf(a.size, b.size)
+        for (i in 0 until n) d += a[i] * b[i]
+        return d / n
+    }
+
+    /** 圆盘内红度：R-B 均值，> 阈值判红 */
+    private fun redness(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int, R: Double): Double {
+        var sum = 0.0
+        var n = 0
+        val r = R.toInt()
+        for (dy in -r..r) for (dx in -r..r) {
+            if (dx * dx + dy * dy > R * R) continue
+            val x = cx + dx; val y = cy + dy
+            if (x < 0 || y < 0 || x >= w || y >= h) continue
+            val c = argb[y * w + x]
+            val r0 = (c shr 16) and 0xFF
+            val g0 = (c shr 8) and 0xFF
+            val b0 = c and 0xFF
+            val lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+            if (lum0 > 130) continue
+            sum += r0 - b0
+            n++
+        }
+        return if (n == 0) 0.0 else sum / n
+    }
+
+    fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>): Result? {
+        val g = gray(argb, w, h)
+        val rb = FloatArray(w * h)
+        for (i in rb.indices) {
+            val c = argb[i]
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).toFloat()
+        }
+        val grid = locate(g, w, h) ?: return null
+        val R = 0.40 * minOf(grid.dx, grid.dy)
+        val cells = ArrayList<Cell>(32)
+        var unknown = 0
+        var low = 0
+        val board = arrayOfNulls<Char>(90)
+
+        for (fi in 0 until 9) {
+            for (ri in 0 until 10) {
+                // 在盘心附近找最亮的圆心
+                var bestV = -1.0
+                var bx = grid.xs[fi]
+                var by = grid.ys[ri]
+                val step = 2
+                val rad = R.toInt()
+                for (oy in -6..6 step step) for (ox in -6..6 step step) {
+                    val px = (grid.xs[fi] + ox).coerceIn(rad, w - rad - 1)
+                    val py = (grid.ys[ri] + oy).coerceIn(rad, h - rad - 1)
+                    var s = 0.0; var n = 0
+                    for (dy in -rad..rad) for (dx in -rad..rad) {
+                        if (dx * dx + dy * dy > R * R) continue
+                        s += g[(py + dy) * w + (px + dx)]; n++
+                    }
+                    val v = if (n > 0) s / n else 0.0
+                    if (v > bestV) { bestV = v; bx = px; by = py }
+                }
+                // 亮盘占比
+                var brightN = 0; var discN = 0
+                for (dy in -rad..rad) for (dx in -rad..rad) {
+                    if (dx * dx + dy * dy > R * R) continue
+                    discN++
+                    if (g[(by + dy) * w + (bx + dx)] > 175f) brightN++
+                }
+                val bright = if (discN > 0) brightN.toDouble() / discN else 0.0
+                if (bright < 0.30) continue
+
+                // 圆心细调：±3 像素、步长 1
+                var fx = bx
+                var fy = by
+                var fineV = -1.0
+                for (dy in -3..3) for (dx in -3..3) {
+                    val px = (bx + dx).coerceIn(rad, w - rad - 1)
+                    val py = (by + dy).coerceIn(rad, h - rad - 1)
+                    var s = 0.0
+                    var n = 0
+                    for (yy in -rad..rad) for (xx in -rad..rad) {
+                        if (xx * xx + yy * yy > R * R) continue
+                        s += g[(py + yy) * w + (px + xx)]
+                        n++
+                    }
+                    val v = if (n > 0) s / n else 0.0
+                    if (v > fineV) { fineV = v; fx = px; fy = py }
+                }
+                val m = bestMatch(g, rb, w, h, fx, fy, R, tpl)
+                val bestC = m.first
+                val bestS = m.second
+                if (bestC == ' ') { unknown++; continue }
+                if (bestS < 0.55) low++
+                board[ri * 9 + fi] = bestC
+                cells.add(Cell(fi, ri, bx, by, bestC, bestS, bright))
+            }
+        }
+        // 唯一性兜底：每方只有一个将/帅，少了就把"最像的那个子"改回来
+        for (want in charArrayOf('K', 'k')) {
+            var bi = -1
+            for (i in cells.indices) if (cells[i].piece == want) { bi = i; break }
+            if (bi >= 0) continue
+            var bestI = -1
+            var bestGain = 0.0
+            for (i in cells.indices) {
+                val c = cells[i]
+                if (c.piece in "Kk") continue
+                if ((c.piece in RED_CHARS) != (want == 'K')) continue
+                val kingScore = bestMatch(g, rb, w, h, c.cx, c.cy, R, tpl, want).second
+                val gain = kingScore - c.score
+                if (gain > bestGain) { bestGain = gain; bestI = i }
+            }
+            if (bestI >= 0 && bestGain > 0.02) {
+                val c = cells[bestI]
+                cells[bestI] = Cell(c.file, c.rank, c.cx, c.cy, want, c.score, c.bright)
+                board[c.rank * 9 + c.file] = want
+            }
+        }
+        return Result(fen(board), grid, cells, unknown, low)
+    }
+
+    fun fen(board: Array<Char?>): String {
+        val sb = StringBuilder()
+        for (row in 0 until 10) {
+            var empty = 0
+            for (f in 0 until 9) {
+                val c = board[row * 9 + f]
+                if (c == null) empty++ else {
+                    if (empty > 0) { sb.append(empty); empty = 0 }
+                    sb.append(c)
+                }
+            }
+            if (empty > 0) sb.append(empty)
+            if (row < 9) sb.append('/')
+        }
+        return sb.toString()
+    }
+}

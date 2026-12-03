@@ -1,0 +1,62 @@
+[
+ {
+  "file": "r__0.png",
+  "piece": "r",
+  "file_idx": 2,
+  "rank_idx": 8
+ },
+ {
+  "file": "k__1.png",
+  "piece": "k",
+  "file_idx": 3,
+  "rank_idx": 0
+ },
+ {
+  "file": "c__2.png",
+  "piece": "c",
+  "file_idx": 3,
+  "rank_idx": 2
+ },
+ {
+  "file": "p__3.png",
+  "piece": "p",
+  "file_idx": 4,
+  "rank_idx": 8
+ },
+ {
+  "file": "K__4.png",
+  "piece": "K",
+  "file_idx": 5,
+  "rank_idx": 9
+ },
+ {
+  "file": "R__5.png",
+  "piece": "R",
+  "file_idx": 6,
+  "rank_idx": 1
+ },
+ {
+  "file": "N__6.png",
+  "piece": "N",
+  "file_idx": 6,
+  "rank_idx": 3
+ },
+ {
+  "file": "b__7.png",
+  "piece": "b",
+  "file_idx": 6,
+  "rank_idx": 4
+ },
+ {
+  "file": "p__8.png",
+  "piece": "p",
+  "file_idx": 6,
+  "rank_idx": 8
+ },
+ {
+  "file": "C__9.png",
+  "piece": "C",
+  "file_idx": 8,
+  "rank_idx": 1
+ }
+]

@@ -1,0 +1,86 @@
+[
+ {
+  "file": "c__0.png",
+  "piece": "c",
+  "file_idx": 0,
+  "rank_idx": 2
+ },
+ {
+  "file": "C__1.png",
+  "piece": "C",
+  "file_idx": 1,
+  "rank_idx": 5
+ },
+ {
+  "file": "b__2.png",
+  "piece": "b",
+  "file_idx": 2,
+  "rank_idx": 0
+ },
+ {
+  "file": "P__3.png",
+  "piece": "P",
+  "file_idx": 2,
+  "rank_idx": 1
+ },
+ {
+  "file": "a__4.png",
+  "piece": "a",
+  "file_idx": 3,
+  "rank_idx": 0
+ },
+ {
+  "file": "R__5.png",
+  "piece": "R",
+  "file_idx": 3,
+  "rank_idx": 7
+ },
+ {
+  "file": "k__6.png",
+  "piece": "k",
+  "file_idx": 4,
+  "rank_idx": 0
+ },
+ {
+  "file": "b__7.png",
+  "piece": "b",
+  "file_idx": 4,
+  "rank_idx": 2
+ },
+ {
+  "file": "B__8.png",
+  "piece": "B",
+  "file_idx": 4,
+  "rank_idx": 7
+ },
+ {
+  "file": "p__9.png",
+  "piece": "p",
+  "file_idx": 4,
+  "rank_idx": 8
+ },
+ {
+  "file": "a__10.png",
+  "piece": "a",
+  "file_idx": 5,
+  "rank_idx": 0
+ },
+ {
+  "file": "K__11.png",
+  "piece": "K",
+  "file_idx": 5,
+  "rank_idx": 9
+ },
+ {
+  "file": "r__12.png",
+  "piece": "r",
+  "file_idx": 6,
+  "rank_idx": 8
+ },
+ {
+  "file": "B__13.png",
+  "piece": "B",
+  "file_idx": 6,
+  "rank_idx": 9
+ }
+]

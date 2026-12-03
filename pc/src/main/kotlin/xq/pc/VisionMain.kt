@@ -1,0 +1,34 @@
+package xq.pc
+
+import xq.vision.BoardVision
+import java.io.File
+import javax.imageio.ImageIO
+
+fun main(args: Array<String>) {
+    if (args.size < 2) {
+        println("用法: VisionMain <截图> <模板.bin>")
+        return
+    }
+    val bi = ImageIO.read(File(args[0])) ?: run { println("读不了图片"); return }
+    val w = bi.width
+    val h = bi.height
+    val argb = IntArray(w * h)
+    bi.getRGB(0, 0, w, h, argb, 0, w)
+
+    val tpl = BoardVision.loadTemplates(File(args[1]))
+    val t0 = System.currentTimeMillis()
+    val res = BoardVision.read(argb, w, h, tpl)
+    val ms = System.currentTimeMillis() - t0
+
+    if (res == null) {
+        println("网格检测失败")
+        return
+    }
+    println("图片 ${w}x$h  模板 ${tpl.size} 个  用时 ${ms}ms")
+    println("网格 x0=${res.grid.xs[0]} dx=${"%.1f".format(res.grid.dx)}  y0=${res.grid.ys[0]} dy=${"%.1f".format(res.grid.dy)}")
+    println("子数=${res.cells.size} 未识别=${res.unknown} 低置信=${res.lowConfidence}")
+    println("FEN: ${res.fen} w")
+    for (c in res.cells.sortedWith(compareBy({ it.rank }, { it.file }))) {
+        println("  (${c.file},${c.rank}) ${c.piece}  score=${"%.3f".format(c.score)}  bright=${"%.2f".format(c.bright)}")
+    }
+}
