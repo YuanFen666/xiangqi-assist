@@ -77,6 +77,15 @@ object AutoPlayer {
         enabled = on
     }
 
+    /** 两次点击之间的等待：JJ 有落子动画，点太快第二次点击会打在动画上。真机实测后再收窄 */
+    var tapGapMs: LongRange = 520L..760L
+
+    /** 单次按住的时长，太短（<40ms）部分机型会判成滑动而不是点击 */
+    var holdMs: Long = 55L
+
+    /** 走完一步后，留多久再抓帧复查（等动画彻底停） */
+    var settleMs: Long = 900L
+
     /** 屏幕坐标下的两个落点：起点、终点。±8px 随机抖动，避免每次都点同一个像素 */
     fun points(grid: BoardVision.Grid, from: Int, to: Int): Pair<PointF, PointF> {
         fun jitter(v: Int): Float = v + Random.nextFloat() * 16f - 8f
@@ -97,10 +106,10 @@ object AutoPlayer {
         }
         val (p1, p2) = points(grid, from, to)
         val main = Handler(Looper.getMainLooper())
-        s.tap(p1.x, p1.y, 55L) {
+        s.tap(p1.x, p1.y, holdMs) {
             main.postDelayed({
-                s.tap(p2.x, p2.y, 55L) { onDone(true) }
-            }, Random.nextLong(130L, 260L))
+                s.tap(p2.x, p2.y, holdMs) { onDone(true) }
+            }, Random.nextLong(tapGapMs.first, tapGapMs.last + 1))
         }
     }
 }
