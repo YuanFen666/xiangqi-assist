@@ -1,0 +1,36 @@
+# Gradle / Kotlin
+.gradle/
+.gradlehome/
+.kotlin/
+build/
+*/build/
+**/build/
+
+# Android SDK / 下载缓存（本机环境，不入库）
+dl/
+sdk/
+local.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 产物
+*.apk
+*.jar
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# 运行时临时
+work/
+*.tmp
+
+# 引擎二进制与权重（跑 scripts/fetch-engine.ps1 下载）
+app/src/main/assets/pik/
+
+# Pikafish 解包工作目录
+/pik/

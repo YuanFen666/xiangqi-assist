@@ -1,0 +1,53 @@
+# 象棋助手 (Xiangqi Assist)
+
+安卓端中国象棋 AI 助手：**离线**跑棋力引擎，给出最优着法并用中文讲清理由。
+
+> 面向 JJ 象棋等平台的残局/对弈场景：摆好局面 → 点一下 → 悬浮窗告诉你走哪步、为什么。
+
+## 现在能做什么
+
+- **求招**：内置 Pikafish（NNUE 权重，arm64），18 层深度通常几十毫秒，杀棋直接报「N 步内绝杀」
+- **讲招**：最优着法 / 评估分 / 双方主变 / 对手意图（绝杀·将军·吃子·双重威胁）/ 一句话结论
+- **摆盘**：自绘棋盘，点选走子，支持悔棋、清盘、思考时间调节
+- **悬浮窗**：建议与理由可浮在别的应用上方，边下边看
+- **完全离线**：不申请 INTERNET 权限，引擎与权重都打包在 APK 里
+
+## 结构
+
+```
+engine/   纯 Kotlin/JVM：棋盘、规则、Alpha-Beta 搜索、评估、中文记谱、UCI 客户端、意图分析
+          （不依赖 Android，可直接 java -cp engine.jar xq.CliKt "<FEN>" 在电脑上跑）
+app/      Android 端：Compose 界面、棋盘画布、悬浮窗服务、PikafishHost
+vision/   读盘脚本（Python）：从截图识别棋盘与棋子
+scripts/  构建辅助脚本
+```
+
+## 构建
+
+```powershell
+# 1. 引擎二进制与权重（约 53MB，不入库）
+powershell -ExecutionPolicy Bypass -File scripts\fetch-engine.ps1
+
+# 2. 打包
+gradle :app:assembleDebug
+# 产物 app/build/outputs/apk/debug/app-debug.apk
+```
+
+需要 JDK 17+、Android SDK（platform 35 / build-tools 35.0.0）。
+
+## 在电脑上直接跑引擎
+
+```bash
+java -cp "engine/build/libs/engine.jar;<kotlin-stdlib>" xq.CliKt "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w" --pik=pikafish.exe
+```
+
+自研引擎的 perft 校验值为 44 / 1920 / 79666 / 3290240。
+
+## 更新
+
+发布走 GitHub Releases：打 tag → 上传 APK → 应用内「检查更新」比对版本号，下载后校验 SHA-256 再调用系统安装器，同签名覆盖安装，本地数据保留。
+
+## 版本
+
+- **v0.2** 接入 Pikafish NNUE；讲招改为引擎主变回放；对手意图分析
+- **v0.1** 自研 Alpha-Beta 引擎 + 中文讲招 + 悬浮窗
