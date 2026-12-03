@@ -36,8 +36,38 @@ object Opening {
         return count >= 26 && big >= 10
     }
 
+    // ---- 邪门/冷门布局：特征是"出子顺序反常"，只能按结构认 ----
+    fun detectExotic(p: Position, side: Int): String? {
+        // 铁滑车：车先跑到自己二路的肋道（3/5 路），两只马还原封不动
+        val rookRib = has(p, side, Pc.R, 3, 8) || has(p, side, Pc.R, 5, 8) ||
+            has(p, side, Pc.R, 2, 7) || has(p, side, Pc.R, 6, 7)
+        val horsesHome = has(p, side, Pc.N, 1, 9) && has(p, side, Pc.N, 7, 9)
+        if (rookRib && horsesHome) return "铁滑车（车先行、马未动）"
+
+        // 收集这一方的炮位置
+        val cannons = ArrayList<Int>()
+        for (r in 0 until 10) for (f in 0..8) {
+            val rr = if (side == 0) r else 9 - r
+            if (typeAt(p, f, rr) == Pc.C && sideAt(p, f, rr) == side) cannons.add(f)
+        }
+        if (cannons.size == 2) {
+            // 鸳鸯炮：两炮挤在同一侧（都在 0..2 或都在 6..8 路）
+            if ((cannons[0] <= 2 && cannons[1] <= 2) || (cannons[0] >= 6 && cannons[1] >= 6))
+                return "鸳鸯炮（双炮同侧）"
+        }
+        // 龟背炮：炮退到自己底线（第 9 行）窝着
+        for (f in 0..8) if (has(p, side, Pc.C, f, 9)) return "龟背炮（炮退底线）"
+
+        // 边兵/九尾龟：边路兵先拱一步，中路兵没动
+        if ((has(p, side, Pc.P, 0, 5) || has(p, side, Pc.P, 8, 5)) && !has(p, side, Pc.P, 4, 5))
+            return "边兵（九尾龟一类）"
+
+        return null
+    }
+
     // ---- 识别一方已经摆出的流派 ----
     fun detect(p: Position, side: Int): String {
+        detectExotic(p, side)?.let { return it }
         // 中炮：炮坐到中路（自己第九宫的竖线上）
         if (has(p, side, Pc.C, 4, 7)) {
             if (has(p, side, Pc.P, 4, 5) || has(p, side, Pc.P, 4, 4)) return "中炮（中兵已动）"
@@ -128,6 +158,34 @@ object Opening {
                 reasons.add("过宫炮/士角炮的子力偏一侧，中路防守薄，中炮正好打这个空档。")
                 reasons.add("对方炮离开中路后，你的中兵可以放心推进，形成中路压制。")
                 caution = "注意他的炮随时可能过河打你的马，中炮架起来后先把马跳活。"
+            }
+            foeSys.startsWith("铁滑车") -> {
+                system = "稳守反击：屏风马 + 快速出动，不吃他的诱饵"
+                plan = "铁滑车是「车先出、马未动」的野路子，目的是用车早早压住你的肋道抢速度；你不必跟着他抢，把中卒和马补好，他的车反而会变成孤军。"
+                reasons.add("他的马没动、车先出，侧翼和后防都是空的——这是典型的「先快后慢」，撑过前十步他就没后劲。")
+                reasons.add("他的车到了肋道却没有马配合，等于把你的中兵当靶子却打不着，你可以放心拱中兵。")
+                caution = "别用马去顶他的车，也别贪吃他的边卒；稳一步他就自己乱。"
+            }
+            foeSys.startsWith("鸳鸯炮") -> {
+                system = "中炮 + 正常出子，专打另一侧"
+                plan = "双炮挤在一边，另一侧就是真空；你架中炮、把车提到他炮少的那条线上，直接冲他的空档。"
+                reasons.add("两只炮在同一侧，横向覆盖只剩一半，另一侧的底线和肋道没人管。")
+                reasons.add("炮挤在一起还容易互相挡路，他想调回来要多花两步——这两步就是你的先手。")
+                caution = "小心他弃子诱你上钩（鸳鸯炮常配弃马陷车），吃子前先看有没有炮打底线的杀。"
+            }
+            foeSys.startsWith("龟背炮") -> {
+                system = "中炮压中路，别管他的怪炮"
+                plan = "炮退回底线是放弃进攻的走法，你正常架中炮推进，把优势换成实空。"
+                reasons.add("炮在自己底线只能守不能攻，等于白让一个攻击子。")
+                reasons.add("这种布局怕的就是中路被压死，你越早架中炮越好。")
+                caution = "防他突然炮打中兵抽将，中炮架起来后先把马跳活。"
+            }
+            foeSys.startsWith("边兵") -> {
+                system = "中炮（直接抢中路）"
+                plan = "他拱边兵是想从边线做文章，中路等于让给你；中炮一架，主动权全在你手里。"
+                reasons.add("边兵推进慢，等价于白走一步，中路完全空着。")
+                reasons.add("中炮之后还能顺势挺中兵，把他的边线攻势彻底封死。")
+                caution = "边线别留空档给他车炮配合，注意自己的边相。"
             }
             else -> {
                 system = "中炮（炮二平五）或仙人指路"
