@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -187,6 +188,30 @@ fun App() {
                 modifier = Modifier
                     .padding(start = 6.dp)
                     .clickable { startOverlay(ctx) }
+                    .padding(6.dp)
+            )
+            Text(
+                "更新",
+                color = Color(0xFF64B5F6),
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .clickable {
+                        scope.launch {
+                            UpdateChecker.check(ctx)
+                                .onSuccess { info ->
+                                    if (info == null) {
+                                        Toast.makeText(ctx, "已是最新版本 v" + UpdateChecker.currentVersion(ctx), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(ctx, "发现 " + info.version + "，开始下载…", Toast.LENGTH_SHORT).show()
+                                        runCatching { UpdateChecker.download(ctx, info) { p -> gc.message = "下载中 $p%" } }
+                                            .onSuccess { UpdateChecker.install(ctx, it) }
+                                            .onFailure { Toast.makeText(ctx, "更新失败：" + it.message, Toast.LENGTH_LONG).show() }
+                                    }
+                                }
+                                .onFailure { Toast.makeText(ctx, "检查更新失败：" + it.message, Toast.LENGTH_LONG).show() }
+                        }
+                    }
                     .padding(6.dp)
             )
         }
