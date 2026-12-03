@@ -43,6 +43,7 @@ fun main(args: Array<String>) {
     var diag = false
     var att = false
     var intent = false
+    var open = false
     var mateOf: String? = null
     for (a in args) {
         when {
@@ -53,6 +54,7 @@ fun main(args: Array<String>) {
             a == "--diag" -> diag = true
             a == "--att" -> att = true
             a == "--intent" -> intent = true
+            a == "--open" -> open = true
             a.startsWith("--pik=") -> pikPath = a.substringAfter("=")
             a.startsWith("--mate=") -> mateOf = a.substring(7)
             a.startsWith("--replies=") -> repliesOf = a.substring(10)
@@ -72,6 +74,10 @@ fun main(args: Array<String>) {
         return
     }
     val pos = Position(fen)
+    if (open) {
+        println(Opening.format(Opening.advise(pos)))
+        println()
+    }
     if (pos.b.size != 90) { println("FEN 解析失败"); exitProcess(1) }
     if (doDump) dump(pos)
     if (repliesOf != null) {
