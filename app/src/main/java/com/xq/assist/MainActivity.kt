@@ -195,7 +195,12 @@ fun App() {
     DisposableEffect(Unit) {
         CaptureService.listener = object : CaptureService.Listener {
             override fun onFen(fen: String?, lowConfidence: Int, detail: String) {
-                if (fen == null) gc.message = "读屏失败：$detail" else gc.loadFen(fen, lowConfidence)
+                if (fen == null) {
+                    gc.message = "读屏失败：$detail"
+                } else {
+                    gc.loadFen(fen, lowConfidence)
+                    if (CaptureService.continuous && gc.autoHint) gc.compute(scope)
+                }
             }
         }
         onDispose { CaptureService.listener = null }
@@ -275,6 +280,17 @@ fun App() {
                 val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 mpLauncher.launch(mpm.createScreenCaptureIntent())
             }, modifier = Modifier.weight(1f)) { Text("读屏") }
+            Button(onClick = {
+                if (CaptureService.continuous) {
+                    CaptureService.continuous = false
+                    ctx.stopService(Intent(ctx, CaptureService::class.java))
+                    gc.message = "已停止连续读屏"
+                } else {
+                    CaptureService.continuous = true
+                    val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    mpLauncher.launch(mpm.createScreenCaptureIntent())
+                }
+            }, modifier = Modifier.weight(1f)) { Text(if (CaptureService.continuous) "停读" else "连读") }
             Button(onClick = { gc.compute(scope) }, modifier = Modifier.weight(1f)) { Text("求招") }
             Button(onClick = { gc.undo() }, modifier = Modifier.weight(1f)) { Text("悔棋") }
             Button(onClick = { gc.reset() }, modifier = Modifier.weight(1f)) { Text("新局") }

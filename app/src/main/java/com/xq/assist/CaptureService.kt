@@ -31,6 +31,8 @@ class CaptureService : Service() {
 
     companion object {
         var listener: Listener? = null
+        /** 连续读屏：不停 VirtualDisplay，每 1 秒处理一帧，盘面变了才回调 */
+        var continuous = false
         var lastFen: String? = null
         const val CH_ID = "xq_capture"
         const val NOTI_ID = 41
@@ -48,6 +50,7 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     private var vd: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var lastTs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,6 +75,9 @@ class CaptureService : Service() {
     private fun onFrame(r: ImageReader) {
         val img: Image? = try { r.acquireLatestImage() } catch (e: Exception) { null }
         if (img == null) return
+        val now = System.currentTimeMillis()
+        if (now - lastTs < 1000) { img.close(); return }
+        lastTs = now
         try {
             val plane = img.planes[0]
             val w = img.width
@@ -96,15 +102,20 @@ class CaptureService : Service() {
             }
             val tpl = TemplateStore.load(this)
             val res = BoardVision.read(argb, w, h, tpl)
+            val changed = res?.fen != lastFen
             lastFen = res?.fen
-            listener?.onFen(res?.fen, res?.lowConfidence ?: -1,
-                if (res == null) "没找到棋盘" else "网格 ${res.grid.xs[0]}..${res.grid.xs[8]} / ${res.grid.ys[0]}..${res.grid.ys[9]}")
+            if (changed || !continuous) {
+                listener?.onFen(res?.fen, res?.lowConfidence ?: -1,
+                    if (res == null) "没找到棋盘" else "网格 ${res.grid.xs[0]}..${res.grid.xs[8]} / ${res.grid.ys[0]}..${res.grid.ys[9]}")
+            }
         } catch (e: Exception) {
             listener?.onFen(null, -1, "识别出错: ${e.message}")
         } finally {
             img.close()
-            cleanup()
-            stopSelf()
+            if (!continuous) {
+                cleanup()
+                stopSelf()
+            }
         }
     }
 
