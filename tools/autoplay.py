@@ -228,29 +228,36 @@ def settled():
         return False
 
 
+def fresh_board():
+    """当前是否已经是一盘新开的棋（在棋盘上且 32 子合法）"""
+    if not shot():
+        return False
+    f, g, _ = look()
+    if not f or not g:
+        return False
+    if abs(g[1] - 134.5) > 6:      # 不是正常棋盘的格距
+        return False
+    return legal_fen(f)[0] and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32
+
+
 def restart_game():
-    """开新局：先按返回回到「单机练习」弹窗点开始对弈（实测最可靠），再退回点「再来一局」"""
+    """开新局：按「再来一局 → 返回+开始对弈 → 大厅导航」依次尝试，每步都验 32 子"""
     log("  开新局")
-    for k in range(3):
+    adb("shell", "input", "tap", "615", "2430")     # 各类结算页的「再来一局」
+    time.sleep(3.0)
+    if fresh_board():
+        log("  新局已开始（再来一局）")
+        return True
+    for k in range(2):
         adb("shell", "input", "keyevent", "4")
         time.sleep(2.0)
-        adb("shell", "input", "tap", "628", "1824")
+        adb("shell", "input", "tap", "628", "1824")  # 单机练习弹窗的「开始对弈」
         time.sleep(3.0)
-        if shot():
-            f = look()[0]
-            if f and legal_fen(f)[0] and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
-                log("  新局已开始（弹窗，32 子）")
-                return True
-        log("  第%d次重试" % (k + 1))
-    # 退回方案：结算页「再来一局」
-    adb("shell", "input", "tap", "640", "2435")
-    time.sleep(3.0)
-    if shot():
-        f = look()[0]
-        if f and legal_fen(f)[0] and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
-            log("  新局已开始（再来一局，32 子）")
+        if fresh_board():
+            log("  新局已开始（弹窗）")
             return True
-    log("  开新局失败")
+        log("  第%d次重试" % (k + 1))
+    log("  开新局失败，需要人工回到大厅")
     return False
 
 
