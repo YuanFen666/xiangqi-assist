@@ -261,6 +261,15 @@ def main():
                 continue
             log("  识别结果不合法，停手（不拿错误盘面继续下）")
             return
+        if low == 0:   # 只存高置信帧当模板素材
+            try:
+                import shutil
+                name = f"f_{int(time.time()*1000)}.png"
+                shutil.copy(SHOT, os.path.join(ROOT, "logs", "frames", name))
+                with open(os.path.join(ROOT, "logs", "frames", "fens.txt"), "a", encoding="utf-8") as fp:
+                    fp.write(f"{name}\t{fen}\n")
+            except Exception:
+                pass
         if low > 6:
             log("  低置信过多，停手")
             return
