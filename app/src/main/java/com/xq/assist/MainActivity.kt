@@ -74,6 +74,7 @@ class GameController {
     var thinkMs by mutableIntStateOf(1500)
     var appCtx: android.content.Context? = null
     var autoHint by mutableStateOf(true)
+    var auto by mutableStateOf(false)
 
     private val undoStack = ArrayList<Pair<Int, Int>>()
 
@@ -174,6 +175,15 @@ class GameController {
             hint = h
             thinking = false
             HintBus.publish(h)
+            if (auto && AutoPlayer.available && CaptureService.lastGrid != null) {
+                val g = CaptureService.lastGrid!!
+                if (h.ucci.length >= 4) {
+                    val from = (9 - (h.ucci[1] - '0')) * 9 + (h.ucci[0] - 'a')
+                    val to = (9 - (h.ucci[3] - '0')) * 9 + (h.ucci[2] - 'a')
+                    AutoPlayer.toggle(true)
+                    AutoPlayer.playMove(g, from, to) { ok -> if (!ok) message = "自动落子失败（检查无障碍权限）" }
+                }
+            }
         }
     }
 }
@@ -291,6 +301,20 @@ fun App() {
                     mpLauncher.launch(mpm.createScreenCaptureIntent())
                 }
             }, modifier = Modifier.weight(1f)) { Text(if (CaptureService.continuous) "停读" else "连读") }
+            Button(onClick = {
+                gc.auto = !gc.auto
+                AutoPlayer.toggle(gc.auto)
+                if (gc.auto && !AutoPlayer.available) {
+                    gc.message = "请先开启无障碍：设置 → 无障碍 → 象棋助手"
+                    try {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Exception) {
+                    }
+                } else {
+                    gc.message = if (gc.auto) "已开启自动落子" else "已关闭自动落子"
+                }
+            }, modifier = Modifier.weight(1f)) { Text(if (gc.auto) "自动✓" else "自动") }
             Button(onClick = { gc.compute(scope) }, modifier = Modifier.weight(1f)) { Text("求招") }
             Button(onClick = { gc.undo() }, modifier = Modifier.weight(1f)) { Text("悔棋") }
             Button(onClick = { gc.reset() }, modifier = Modifier.weight(1f)) { Text("新局") }

@@ -33,6 +33,8 @@ class CaptureService : Service() {
         var listener: Listener? = null
         /** 连续读屏：不停 VirtualDisplay，每 1 秒处理一帧，盘面变了才回调 */
         var continuous = false
+        /** 最近一次识别出的网格：x0, dx, y0, dy */
+        var lastGrid: xq.vision.BoardVision.Grid? = null
         var lastFen: String? = null
         const val CH_ID = "xq_capture"
         const val NOTI_ID = 41
@@ -102,6 +104,7 @@ class CaptureService : Service() {
             }
             val tpl = TemplateStore.load(this)
             val res = BoardVision.read(argb, w, h, tpl)
+            lastGrid = res?.grid
             val changed = res?.fen != lastFen
             lastFen = res?.fen
             if (changed || !continuous) {

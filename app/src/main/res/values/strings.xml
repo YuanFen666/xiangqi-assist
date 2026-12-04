@@ -3,4 +3,5 @@
     <string name="app_name">象棋助手</string>
     <string name="auto_tap_label">象棋助手 · 自动落子</string>
     <string name="auto_tap_desc">仅用于「自动下棋」演示：按识别出的盘面在别处点击起点和终点。主界面的开关关掉后不会做任何点击。</string>
+    <string name="a11y_desc">用于在象棋棋盘上自动点击落子，只在你开启「自动」时使用。</string>
 </resources>
