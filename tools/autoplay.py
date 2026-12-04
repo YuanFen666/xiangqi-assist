@@ -206,17 +206,27 @@ def sq_to_px(grid, sq):
 
 
 def restart_game():
-    """对局结束后开新局：先试点「开始对弈」，不行再按返回键回到弹窗再点"""
+    """对局结束开新局：结算页有「再来一局」(640,2400)，点不到再走 返回 -> 开始对弈"""
     log("  检测到对局结束，尝试开新局")
-    for k in range(3):
-        subprocess.run([ADB, "shell", "input", "tap", "628", "1824"], timeout=20, capture_output=True)
-        time.sleep(3.0)
-        f = look()[0] if shot() else None
+    # 1) 结算页「再来一局」
+    subprocess.run([ADB, "shell", "input", "tap", "640", "2400"], timeout=20, capture_output=True)
+    time.sleep(3.0)
+    if shot():
+        f = look()[0]
         if f and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
-            log("  新局已开始（32 子）")
+            log("  新局已开始（再来一局，32 子）")
             return True
+    # 2) 返回 -> 单机练习弹窗 -> 开始对弈
+    for k in range(3):
         subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=20, capture_output=True)
         time.sleep(2.0)
+        subprocess.run([ADB, "shell", "input", "tap", "628", "1824"], timeout=20, capture_output=True)
+        time.sleep(3.0)
+        if shot():
+            f = look()[0]
+            if f and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
+                log("  新局已开始（弹窗，32 子）")
+                return True
     log("  开新局失败")
     return False
 
@@ -244,6 +254,11 @@ def main():
         ok, why = legal_fen(fen)
         log(f"第{i + 1}步 局面 {fen} 低置信={low} 网格 {grid} 合法={ok}({why})")
         if not ok:
+            if not restarted:
+                restarted = True
+                log("  盘面不合法（可能是结算页），尝试开新局")
+                restart_game()
+                continue
             log("  识别结果不合法，停手（不拿错误盘面继续下）")
             return
         if low > 6:
