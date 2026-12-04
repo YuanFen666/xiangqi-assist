@@ -281,7 +281,10 @@ def main():
             return
         fen2, _, low2 = stable_look(prev=fen, lo=1, hi=2)
         if fen2 is None:
-            log("  复查识别失败")
+            log("  复查识别失败（可能是结算页），尝试续局")
+            if restart_game():
+                restarted = True
+                continue
             return
         if fen2 == fen:
             log(f"  ✗ 盘面没变（{fen2}）")
