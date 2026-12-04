@@ -88,25 +88,28 @@ except Exception:  # noqa
     pyxq = None
 
 
-def one_move_ok(prev, now):
-    """now 的盘面是否等于 prev 走一步之后的盘面"""
-    if pyxq is None:
-        return True, "无 pyxq，跳过"
-    try:
-        b, side = pyxq.parse_fen(prev)
-    except Exception as e:
-        return False, f"上一帧解析失败 {e}"
+def one_move_ok(prev, now, plies=1):
+    """now 是否等于 prev 再走 1（或 plies）步后的盘面"""
+    b, side = pyxq.parse_fen(prev)
     target = now.split()[0]
-    for m in pyxq.gen_legal(b, side):
-        cap, p = pyxq.apply_move(b, m)
-        hit = pyxq.fen(b, side).split()[0] == target
-        pyxq.undo_move(b, m, cap, p)
-        if hit:
-            return True, f"{(m[0] % 9, m[0] // 9)}->{(m[1] % 9, m[1] // 9)}"
-    return False, "与上一帧不是一步之差"
+
+    def rec(k, sd):
+        if k == 0:
+            return pyxq.fen(b, sd).split()[0] == target
+        for m in pyxq.gen_legal(b, sd):
+            cap, p = pyxq.apply_move(b, m)
+            ok = rec(k - 1, "b" if sd == "w" else "w")
+            pyxq.undo_move(b, m, cap, p)
+            if ok:
+                return True
+        return False
+
+    if rec(plies, side):
+        return True, ""
+    return False, f"与上一帧不是 {plies} 步之差"
 
 
-def _one_read(prev):
+def _one_read(prev, plies=1):
     """一次完整读取：截图 -> 识别 -> 合法 -> 与上一帧只差一步"""
     if not shot():
         return None, None, -1, "抓帧失败"
@@ -117,22 +120,22 @@ def _one_read(prev):
     if not ok:
         return None, None, -1, f"非法（{why}）"
     if prev:
-        ok2, why2 = one_move_ok(prev, fen)
+        ok2, why2 = one_move_ok(prev, fen, plies)
         if not ok2:
             return None, None, -1, why2
     return fen, grid, low, ""
 
 
-def stable_look(prev=None, tries=4):
+def stable_look(prev=None, tries=4, plies=1):
     """要求连续两帧读出一模一样的结果才采纳——单帧偶尔会把坐标数字当成棋子"""
     for k in range(tries):
-        a = _one_read(prev)
+        a = _one_read(prev, plies)
         if a[0] is None:
             log(f"  重截 {k + 1}/{tries}：{a[3]}")
             time.sleep(0.6)
             continue
         time.sleep(0.7)
-        b = _one_read(prev)
+        b = _one_read(prev, plies)
         if b[0] is not None and b[0] == a[0]:
             return b[0], b[1], b[2]
         log(f"  重截 {k + 1}/{tries}：两帧不一致（{a[0]} vs {b[0]}）")
@@ -191,6 +194,21 @@ def sq_to_px(grid, sq):
     return int(x0 + f * dx), int(y0 + row * dy)
 
 
+def restart_game():
+    """对局结束后开新局：先试点「开始对弈」，不行再按返回键回到弹窗再点"""
+    log("  检测到对局结束，尝试开新局")
+    for k in range(3):
+        subprocess.run([ADB, "shell", "input", "tap", "628", "1824"], timeout=20, capture_output=True)
+        time.sleep(3.0)
+        if shot() and look()[0]:
+            log("  新局已开始")
+            return True
+        subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=20, capture_output=True)
+        time.sleep(2.0)
+    log("  开新局失败")
+    return False
+
+
 def main():
     moves = int(sys.argv[1]) if len(sys.argv) > 1 else 4
     ms = sys.argv[2] if len(sys.argv) > 2 else "800"
@@ -201,8 +219,13 @@ def main():
         log("截图失败")
         return
 
+    restarted = False
     for i in range(moves):
         fen, grid, low = stable_look()
+        if fen is None and not restarted:
+            restarted = True
+            restart_game()
+            fen, grid, low = stable_look()
         if fen is None:
             log(f"第{i + 1}步：识别失败（没找到棋盘）")
             return
@@ -229,7 +252,7 @@ def main():
         if not shot():
             log("  复查截图失败")
             return
-        fen2, _, low2 = stable_look(prev=fen)
+        fen2, _, low2 = stable_look(prev=fen, plies=2)
         if fen2 is None:
             log("  复查识别失败")
             return

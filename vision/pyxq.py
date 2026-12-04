@@ -227,3 +227,19 @@ if __name__ == '__main__':
     print('perft1', len(gen_legal(b, side)))
     print('perft2', perft([x for x in b], side, 2))
     print('perft3', perft([x for x in b], side, 3))
+
+
+def apply_move(b, m):
+    """m = (frm, to)，返回 (被吃子, 走的子)"""
+    frm, to = m
+    cap = b[to]
+    p = b[frm]
+    b[frm] = "."
+    b[to] = p
+    return cap, p
+
+
+def undo_move(b, m, cap, p):
+    frm, to = m
+    b[frm] = p
+    b[to] = cap
