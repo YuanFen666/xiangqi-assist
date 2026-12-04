@@ -211,8 +211,9 @@ def restart_game():
     for k in range(3):
         subprocess.run([ADB, "shell", "input", "tap", "628", "1824"], timeout=20, capture_output=True)
         time.sleep(3.0)
-        if shot() and look()[0]:
-            log("  新局已开始")
+        f = look()[0] if shot() else None
+        if f and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
+            log("  新局已开始（32 子）")
             return True
         subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=20, capture_output=True)
         time.sleep(2.0)
