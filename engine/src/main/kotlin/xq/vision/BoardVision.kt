@@ -231,7 +231,8 @@ object BoardVision {
     /** 在 ±3 像素、1.00/1.05 尺度上取最高分，抵消圆心误差 */
     private fun bestMatch(
         g: FloatArray, rb: FloatArray, w: Int, h: Int,
-        cx: Int, cy: Int, R: Double, tpl: List<Template>, only: Char = ' '
+        cx: Int, cy: Int, R: Double, tpl: List<Template>, only: Char = ' ',
+        exclude: Set<Char> = emptySet()
     ): Pair<Char, Double> {
         var bc = ' '
         var bs = -2.0
@@ -243,6 +244,7 @@ object BoardVision {
                     val patch = zNormalize(feature(g, rb, w, h, px, py, R * sc))
                     for (t in tpl) {
                         if (only != ' ' && t.piece != only) continue
+                        if (t.piece in exclude) continue
                         val s = cosine(patch, t.vec)
                         if (s > bs) { bs = s; bc = t.piece }
                     }
@@ -336,6 +338,26 @@ object BoardVision {
                 if (low > 0) low--
             }
         }
+        // 子力上限约束：每方最多 1 将/2 仕/2 相/2 马/2 车/2 炮/5 兵，
+        // 超出的低分格子改判成"除该兵种外"最像的那个，专治 車/砲 这类外形相近的误判。
+        val caps = mapOf('K' to 1, 'A' to 2, 'B' to 2, 'N' to 2, 'R' to 2, 'C' to 2, 'P' to 5)
+        for (set in listOf("KABNRCP", "kabnrcp")) {
+            for (t in set) {
+                val cap = caps[t.uppercaseChar()] ?: continue
+                val idx = cells.indices.filter { cells[it].piece == t }.sortedByDescending { cells[it].score }
+                if (idx.size <= cap) continue
+                for (i in idx.drop(cap)) {
+                    val c = cells[i]
+                    val R0 = 0.40 * minOf(grid.dx, grid.dy)
+                    val alt = bestMatch(g, rb, w, h, c.cx, c.cy, R0, tpl, exclude = setOf(t))
+                    if (alt.first != ' ' && alt.second > 0.35) {
+                        cells[i] = Cell(c.file, c.rank, c.cx, c.cy, alt.first, alt.second, c.bright)
+                        board[c.rank * 9 + c.file] = alt.first
+                    }
+                }
+            }
+        }
+        low = cells.count { it.score < 0.55 }
         return Result(fen(board), grid, cells, unknown, low)
     }
 
