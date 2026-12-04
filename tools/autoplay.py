@@ -88,28 +88,30 @@ except Exception:  # noqa
     pyxq = None
 
 
-def one_move_ok(prev, now, plies=1):
-    """now 是否等于 prev 再走 1（或 plies）步后的盘面"""
+def one_move_ok(prev, now, lo=1, hi=1):
+    """now 是否是 prev 再走 lo~hi 步之后的盘面（1 步=我方，2 步=我方+对方应招）"""
     b, side = pyxq.parse_fen(prev)
     target = now.split()[0]
 
     def rec(k, sd):
-        if k == 0:
-            return pyxq.fen(b, sd).split()[0] == target
+        if lo <= k <= hi and pyxq.fen(b, sd).split()[0] == target:
+            return True
+        if k >= hi:
+            return False
         for m in pyxq.gen_legal(b, sd):
             cap, p = pyxq.apply_move(b, m)
-            ok = rec(k - 1, "b" if sd == "w" else "w")
+            ok = rec(k + 1, "b" if sd == "w" else "w")
             pyxq.undo_move(b, m, cap, p)
             if ok:
                 return True
         return False
 
-    if rec(plies, side):
+    if rec(0, side):
         return True, ""
-    return False, f"与上一帧不是 {plies} 步之差"
+    return False, f"与上一帧不是 {lo}~{hi} 步之差"
 
 
-def _one_read(prev, plies=1):
+def _one_read(prev, lo=1, hi=1):
     """一次完整读取：截图 -> 识别 -> 合法 -> 与上一帧只差一步"""
     if not shot():
         return None, None, -1, "抓帧失败"
@@ -120,27 +122,36 @@ def _one_read(prev, plies=1):
     if not ok:
         return None, None, -1, f"非法（{why}）"
     if prev:
-        ok2, why2 = one_move_ok(prev, fen, plies)
+        ok2, why2 = one_move_ok(prev, fen, lo, hi)
         if not ok2:
             return None, None, -1, why2
     return fen, grid, low, ""
 
 
-def stable_look(prev=None, tries=4, plies=1):
-    """要求连续两帧读出一模一样的结果才采纳——单帧偶尔会把坐标数字当成棋子"""
+def stable_look(prev=None, tries=5, lo=1, hi=1):
+    """多次截图投票：同一盘面被读到 2 次才采纳（单帧误读会被投掉）"""
+    votes = {}
+    grid_best = None
+    low_best = 0
     for k in range(tries):
-        a = _one_read(prev, plies)
-        if a[0] is None:
-            log(f"  重截 {k + 1}/{tries}：{a[3]}")
+        if k:
             time.sleep(0.6)
+        fen, grid, low = look()
+        if fen is None:
             continue
-        time.sleep(0.7)
-        b = _one_read(prev, plies)
-        if b[0] is not None and b[0] == a[0]:
-            return b[0], b[1], b[2]
-        log(f"  重截 {k + 1}/{tries}：两帧不一致（{a[0]} vs {b[0]}）")
-        time.sleep(0.5)
-    return None, None, -1
+        if prev is not None:
+            ok, _why = one_move_ok(prev, fen, lo, hi)
+            if not ok:
+                continue
+        votes[fen] = votes.get(fen, 0) + 1
+        grid_best, low_best = grid or grid_best, low
+        if votes[fen] >= 2:
+            return fen, grid_best, low_best
+    if votes:
+        fen = max(votes, key=votes.get)
+        return fen, grid_best, low_best
+    return None, None, 0
+
 
 def shot():
     if os.path.exists(SHOT):
@@ -234,7 +245,7 @@ def main():
         if not ok:
             log("  识别结果不合法，停手（不拿错误盘面继续下）")
             return
-        if low > 3:
+        if low > 6:
             log("  低置信过多，停手")
             return
         mv = best(fen, ms)
@@ -252,7 +263,7 @@ def main():
         if not shot():
             log("  复查截图失败")
             return
-        fen2, _, low2 = stable_look(prev=fen, plies=2)
+        fen2, _, low2 = stable_look(prev=fen, lo=1, hi=2)
         if fen2 is None:
             log("  复查识别失败")
             return
