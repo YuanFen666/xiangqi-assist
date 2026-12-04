@@ -292,8 +292,8 @@ object BoardVision {
 
         // 网格自校正：投影峰值偶尔把 dy 估小，越靠边漂移越大。用高分棋子的真实圆心反推 xs/ys 再扫一遍。
         repeat(2) {
-            val good = best.first.filter { it.score >= 0.80 }
-            if (good.size < 6) return@repeat
+            val good = best.first.filter { it.score >= 0.60 }
+            if (good.size < 10) return@repeat
             val fx = fitLine(good.map { it.file.toDouble() to it.cx.toDouble() }) ?: return@repeat
             val fy = fitLine(good.map { it.rank.toDouble() to it.cy.toDouble() }) ?: return@repeat
             val xs2 = IntArray(9) { Math.round(fx.first + fx.second * it).toInt() }
@@ -301,9 +301,11 @@ object BoardVision {
             if (xs2[0] < 0 || ys2[0] < 0 || xs2[8] >= w || ys2[9] >= h) return@repeat
             val g2 = Grid(xs2, ys2)
             if (!g2.sane()) return@repeat
-            if (Math.abs(g2.dy - grid.dy) < 1.0 && Math.abs(g2.ys[0] - grid.ys[0]) < 2.0) return@repeat
+            if (Math.abs(g2.dx - grid.dx) < 0.8 && Math.abs(g2.dy - grid.dy) < 0.8 &&
+                Math.abs(g2.xs[0] - grid.xs[0]) < 2.0 && Math.abs(g2.ys[0] - grid.ys[0]) < 2.0
+            ) return@repeat
             val cand = scan(g, rb, w, h, xs2, ys2, tpl)
-            if (cand.first.count { it.score >= 0.80 } >= good.size) {
+            if (cand.first.count { it.score >= 0.60 } >= good.size) {
                 grid = g2
                 best = cand
             }
@@ -352,7 +354,7 @@ object BoardVision {
                 var bestV = -1.0
                 var bx = xs[fi]
                 var by = ys[ri]
-                for (oy in -6..6 step 2) for (ox in -6..6 step 2) {
+                for (oy in -12..12 step 2) for (ox in -12..12 step 2) {
                     val px = (xs[fi] + ox).coerceIn(rad, w - rad - 1)
                     val py = (ys[ri] + oy).coerceIn(rad, h - rad - 1)
                     var s = 0.0; var n = 0
@@ -370,7 +372,7 @@ object BoardVision {
                     if (g[(by + ddy) * w + (bx + ddx)] > 175f) brightN++
                 }
                 val bright = if (discN > 0) brightN.toDouble() / discN else 0.0
-                if (bright < 0.30) continue
+                if (bright < 0.45) continue
 
                 var fx2 = bx; var fy2 = by; var fineV = -1.0
                 for (ddy in -3..3) for (ddx in -3..3) {

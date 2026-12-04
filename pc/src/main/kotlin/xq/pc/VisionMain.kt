@@ -27,6 +27,11 @@ fun main(args: Array<String>) {
     println("图片 ${w}x$h  模板 ${tpl.size} 个  用时 ${ms}ms")
     println("网格 x0=${res.grid.xs[0]} dx=${"%.1f".format(res.grid.dx)}  y0=${res.grid.ys[0]} dy=${"%.1f".format(res.grid.dy)}")
     println("子数=${res.cells.size} 未识别=${res.unknown} 低置信=${res.lowConfidence}")
+    if (args.size > 2 && args[2] == "debug") {
+        for (c in res.cells.sortedBy { it.score }.take(8)) {
+            println("  cell file=${c.file} rank=${c.rank} piece=${c.piece} score=${"%.3f".format(c.score)} bright=${"%.2f".format(c.bright)}")
+        }
+    }
     println("FEN: ${res.fen} w")
     for (c in res.cells.sortedWith(compareBy({ it.rank }, { it.file }))) {
         println("  (${c.file},${c.rank}) ${c.piece}  score=${"%.3f".format(c.score)}  bright=${"%.2f".format(c.bright)}")

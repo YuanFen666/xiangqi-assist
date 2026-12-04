@@ -80,11 +80,79 @@ def legal_fen(fen):
         return False, "将帅数量不对"
     return True, f"{sum(cnt.values())} 子"
 
+# ---------- 连续性约束：这一帧必须正好是上一帧走一步的结果 ----------
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vision"))
+try:
+    import pyxq
+except Exception:  # noqa
+    pyxq = None
+
+
+def one_move_ok(prev, now):
+    """now 的盘面是否等于 prev 走一步之后的盘面"""
+    if pyxq is None:
+        return True, "无 pyxq，跳过"
+    try:
+        b, side = pyxq.parse_fen(prev)
+    except Exception as e:
+        return False, f"上一帧解析失败 {e}"
+    target = now.split()[0]
+    for m in pyxq.gen_legal(b, side):
+        cap, p = pyxq.apply_move(b, m)
+        hit = pyxq.fen(b, side).split()[0] == target
+        pyxq.undo_move(b, m, cap, p)
+        if hit:
+            return True, f"{(m[0] % 9, m[0] // 9)}->{(m[1] % 9, m[1] // 9)}"
+    return False, "与上一帧不是一步之差"
+
+
+def _one_read(prev):
+    """一次完整读取：截图 -> 识别 -> 合法 -> 与上一帧只差一步"""
+    if not shot():
+        return None, None, -1, "抓帧失败"
+    fen, grid, low = look()
+    if fen is None:
+        return None, None, -1, "没读出盘面"
+    ok, why = legal_fen(fen)
+    if not ok:
+        return None, None, -1, f"非法（{why}）"
+    if prev:
+        ok2, why2 = one_move_ok(prev, fen)
+        if not ok2:
+            return None, None, -1, why2
+    return fen, grid, low, ""
+
+
+def stable_look(prev=None, tries=4):
+    """要求连续两帧读出一模一样的结果才采纳——单帧偶尔会把坐标数字当成棋子"""
+    for k in range(tries):
+        a = _one_read(prev)
+        if a[0] is None:
+            log(f"  重截 {k + 1}/{tries}：{a[3]}")
+            time.sleep(0.6)
+            continue
+        time.sleep(0.7)
+        b = _one_read(prev)
+        if b[0] is not None and b[0] == a[0]:
+            return b[0], b[1], b[2]
+        log(f"  重截 {k + 1}/{tries}：两帧不一致（{a[0]} vs {b[0]}）")
+        time.sleep(0.5)
+    return None, None, -1
+
 def shot():
     if os.path.exists(SHOT):
         os.remove(SHOT)
-    with open(SHOT, "wb") as f:
-        p = subprocess.run([ADB, "exec-out", "screencap", "-p"], stdout=f, timeout=40)
+    try:
+        with open(SHOT, "wb") as f:
+            subprocess.run([ADB, "exec-out", "screencap", "-p"], stdout=f, timeout=30)
+    except subprocess.TimeoutExpired:
+        log("  抓帧超时，重启 adb")
+        try:
+            subprocess.run([ADB, "kill-server"], timeout=10)
+            subprocess.run([ADB, "start-server"], timeout=20)
+        except Exception:
+            pass
+        return False
     return os.path.getsize(SHOT) > 100_000
 
 
@@ -134,7 +202,7 @@ def main():
         return
 
     for i in range(moves):
-        fen, grid, low = look()
+        fen, grid, low = stable_look()
         if fen is None:
             log(f"第{i + 1}步：识别失败（没找到棋盘）")
             return
@@ -161,7 +229,7 @@ def main():
         if not shot():
             log("  复查截图失败")
             return
-        fen2, _, low2 = look()
+        fen2, _, low2 = stable_look(prev=fen)
         if fen2 is None:
             log("  复查识别失败")
             return
