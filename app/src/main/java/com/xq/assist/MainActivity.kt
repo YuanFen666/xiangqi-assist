@@ -1,21 +1,18 @@
 package com.xq.assist
 
 import android.content.Context
-import android.media.projection.MediaProjectionManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,19 +23,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,21 +47,48 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import xq.Engine
-import xq.Position
 import xq.Explain
+import xq.Position
 import xq.Reason
+
+// ---- 统一视觉：深色底 + 琥珀色强调，字体固定打包的等线，避免被系统手写体覆盖 ----
+
+private val Bg = Color(0xFF0F1115)
+private val CardBg = Color(0xFF171A21)
+private val BtnBg = Color(0xFF1B2029)
+private val BtnOn = Color(0xFF2A2416)
+private val Accent = Color(0xFFFFD54F)
+private val TextMain = Color(0xFFE8EAED)
+private val TextDim = Color(0xFF9AA0A6)
+private val Link = Color(0xFF8AB4F8)
+private val Line = Color(0xFF2A303C)
+
+private val XqFont = FontFamily(Font(R.font.xq_sans))
+
+/**
+ * 全局单例：浮窗要在别的应用上层用，不能依赖主界面 Activity 还活着，
+ * 所以局面/引擎/自动落子这些状态放在这里，Activity 和浮窗共用同一份。
+ */
+object AppCore {
+    val gc = GameController()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
 
 class GameController {
     var pos by mutableStateOf(Position())
@@ -188,11 +215,34 @@ class GameController {
     }
 }
 
+/** 统一按钮：40dp 高、圆角 10dp、选中态琥珀色描边 */
+@Composable
+private fun Ctrl(label: String, on: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (on) BtnOn else BtnBg)
+            .border(1.dp, if (on) Accent else Line, RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (on) Accent else TextMain,
+            fontSize = 13.sp,
+            fontFamily = XqFont,
+            maxLines = 1,
+            overflow = TextOverflow.Clip
+        )
+    }
+}
+
 @Composable
 fun App() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val gc = remember { GameController() }
+    val scope = AppCore.scope
+    val gc = AppCore.gc
     val mpLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val d = res.data
         if (res.resultCode == android.app.Activity.RESULT_OK && d != null) {
@@ -216,151 +266,210 @@ fun App() {
         onDispose { CaptureService.listener = null }
     }
     gc.appCtx = ctx.applicationContext
+    // 浮窗只要「显示在其他应用上层」权限，和无障碍无关：一进来就挂上
+    LaunchedEffect(Unit) { FloatHost.ensure(ctx) }
     val h = gc.hint
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xFF121212))
-            .padding(10.dp)
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = Bg, surface = CardBg, primary = Accent,
+            onBackground = TextMain, onSurface = TextMain
+        )
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("象棋助手", color = Color(0xFFE8C48A), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                if (gc.thinking) "思考中…" else gc.message,
-                color = Color(0xFF9E9E9E), fontSize = 12.sp, modifier = Modifier.weight(1f)
-            )
-            Text(
-                "悬浮窗",
-                color = Color(0xFF64B5F6),
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .padding(start = 6.dp)
-                    .clickable { startOverlay(ctx) }
-                    .padding(6.dp)
-            )
-            Text(
-                "更新",
-                color = Color(0xFF64B5F6),
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .padding(start = 2.dp)
-                    .clickable {
-                        scope.launch {
-                            UpdateChecker.check(ctx)
-                                .onSuccess { info ->
-                                    if (info == null) {
-                                        Toast.makeText(ctx, "已是最新版本 v" + UpdateChecker.currentVersion(ctx), Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(ctx, "发现 " + info.version + "，开始下载…", Toast.LENGTH_SHORT).show()
-                                        runCatching { UpdateChecker.download(ctx, info) { p -> gc.message = "下载中 $p%" } }
-                                            .onSuccess { UpdateChecker.install(ctx, it) }
-                                            .onFailure { Toast.makeText(ctx, "更新失败：" + it.message, Toast.LENGTH_LONG).show() }
-                                    }
-                                }
-                                .onFailure { Toast.makeText(ctx, "检查更新失败：" + it.message, Toast.LENGTH_LONG).show() }
-                        }
-                    }
-                    .padding(6.dp)
-            )
-        }
-
-        Box(
+        Column(
             Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
+                .background(Bg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            BoardCanvas(
-                pos = gc.pos,
-                selected = gc.selected,
-                targets = gc.targets,
-                lastMove = gc.lastMove,
-                hintMove = h?.move,
-                onTap = { gc.tap(it, scope) },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+            // 标题栏
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "象棋助手",
+                    color = Accent,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = XqFont
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (gc.thinking) "思考中…" else gc.message,
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "悬浮窗",
+                    color = Link,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
+                    modifier = Modifier
+                        .clickable { startOverlay(ctx) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Text(
+                    "更新",
+                    color = Link,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
+                    modifier = Modifier
+                        .clickable {
+                            scope.launch {
+                                UpdateChecker.check(ctx)
+                                    .onSuccess { info ->
+                                        if (info == null) {
+                                            Toast.makeText(ctx, "已是最新版本 v" + UpdateChecker.currentVersion(ctx), Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(ctx, "发现 " + info.version + "，开始下载…", Toast.LENGTH_SHORT).show()
+                                            runCatching { UpdateChecker.download(ctx, info) { p -> gc.message = "下载中 $p%" } }
+                                                .onSuccess { UpdateChecker.install(ctx, it) }
+                                                .onFailure { Toast.makeText(ctx, "更新失败：" + it.message, Toast.LENGTH_LONG).show() }
+                                        }
+                                    }
+                                    .onFailure { Toast.makeText(ctx, "检查更新失败：" + it.message, Toast.LENGTH_LONG).show() }
+                            }
+                        }
+                        .padding(start = 4.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
+                )
+            }
 
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(onClick = {
-                val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                mpLauncher.launch(mpm.createScreenCaptureIntent())
-            }, modifier = Modifier.weight(1f)) { Text("读屏") }
-            Button(onClick = {
-                if (CaptureService.continuous) {
-                    CaptureService.continuous = false
-                    ctx.stopService(Intent(ctx, CaptureService::class.java))
-                    gc.message = "已停止连续读屏"
-                } else {
-                    CaptureService.continuous = true
+            Spacer(Modifier.height(6.dp))
+
+            // 棋盘
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                BoardCanvas(
+                    pos = gc.pos,
+                    selected = gc.selected,
+                    targets = gc.targets,
+                    lastMove = gc.lastMove,
+                    hintMove = h?.move,
+                    onTap = { gc.tap(it, scope) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 控制区：两行等宽按钮，视觉一致
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Ctrl("读屏", modifier = Modifier.weight(1f)) {
                     val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                     mpLauncher.launch(mpm.createScreenCaptureIntent())
                 }
-            }, modifier = Modifier.weight(1f)) { Text(if (CaptureService.continuous) "停读" else "连读") }
-            Button(onClick = {
-                gc.auto = !gc.auto
-                AutoPlayer.toggle(gc.auto)
-                if (gc.auto && !AutoPlayer.available) {
-                    gc.message = "请先开启无障碍：设置 → 无障碍 → 象棋助手"
-                    try {
-                        ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    } catch (e: Exception) {
+                Ctrl("免授权读", modifier = Modifier.weight(1f)) {
+                    gc.message = "正在免授权读屏…"
+                    val tpl = TemplateStore.load(ctx)
+                    AutoReader.readOnce(tpl) { shot, detail ->
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            if (shot == null) gc.message = "免授权读屏失败：$detail"
+                            else {
+                                gc.loadFen(shot.fen, shot.low)
+                                gc.compute(scope)
+                            }
+                        }
                     }
-                } else {
-                    gc.message = if (gc.auto) "已开启自动落子" else "已关闭自动落子"
                 }
-            }, modifier = Modifier.weight(1f)) { Text(if (gc.auto) "自动✓" else "自动") }
-            Button(onClick = { gc.compute(scope) }, modifier = Modifier.weight(1f)) { Text("求招") }
-            Button(onClick = { gc.undo() }, modifier = Modifier.weight(1f)) { Text("悔棋") }
-            Button(onClick = { gc.reset() }, modifier = Modifier.weight(1f)) { Text("新局") }
-        }
+                Ctrl(if (CaptureService.continuous) "停读" else "连读", on = CaptureService.continuous, modifier = Modifier.weight(1f)) {
+                    if (CaptureService.continuous) {
+                        CaptureService.continuous = false
+                        ctx.stopService(Intent(ctx, CaptureService::class.java))
+                        gc.message = "已停止连续读屏"
+                    } else {
+                        CaptureService.continuous = true
+                        val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        mpLauncher.launch(mpm.createScreenCaptureIntent())
+                    }
+                }
+                Ctrl(if (gc.auto) "自动✓" else "自动", on = gc.auto, modifier = Modifier.weight(1f)) {
+                    gc.auto = !gc.auto
+                    AutoPlayer.toggle(gc.auto)
+                    if (gc.auto && !AutoPlayer.available) {
+                        gc.message = "请先开启无障碍：设置 → 无障碍 → 象棋助手"
+                        try {
+                            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (e: Exception) {
+                        }
+                    } else {
+                        gc.message = if (gc.auto) "已开启自动落子" else "已关闭自动落子"
+                    }
+                }
+            }
 
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("自动提示", color = Color(0xFFBDBDBD), fontSize = 12.sp)
-            Switch(checked = gc.autoHint, onCheckedChange = { gc.autoHint = it })
-            Spacer(Modifier.width(8.dp))
-            Text("思考 ${gc.thinkMs} ms", color = Color(0xFFBDBDBD), fontSize = 12.sp)
-            Slider(
-                value = gc.thinkMs.toFloat(),
-                onValueChange = { gc.thinkMs = (it / 100f).roundToInt() * 100 },
-                valueRange = 300f..5000f,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-            )
-        }
+            Spacer(Modifier.height(8.dp))
 
-        Card(
-            Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Ctrl("求招", modifier = Modifier.weight(1f)) { gc.compute(scope) }
+                Ctrl("悔棋", modifier = Modifier.weight(1f)) { gc.undo() }
+                Ctrl("新局", modifier = Modifier.weight(1f)) { gc.reset() }
+                Spacer(Modifier.weight(1f))
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("自动提示", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Switch(
+                    checked = gc.autoHint,
+                    onCheckedChange = { gc.autoHint = it },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("思考 ${gc.thinkMs} ms", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Slider(
+                    value = gc.thinkMs.toFloat(),
+                    onValueChange = { gc.thinkMs = (it / 100f).roundToInt() * 100 },
+                    valueRange = 300f..5000f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                )
+            }
+
+            // 结论卡片
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 110.dp, max = 240.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .border(1.dp, Line, RoundedCornerShape(12.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp)
+            ) {
                 if (h == null) {
                     Text(
                         if (gc.thinking) "引擎正在计算…" else "点「求招」或直接走棋，这里会显示下一步该怎么走、为什么。",
-                        color = Color(0xFF9E9E9E), fontSize = 13.sp
+                        color = TextDim, fontSize = 13.sp, fontFamily = XqFont
                     )
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(h.chinese, color = Color(0xFFFFD54F), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            h.chinese, color = Accent, fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold, fontFamily = XqFont
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(h.ucci, color = Color(0xFF757575), fontSize = 12.sp)
-                            Text(h.scoreText, color = Color(0xFF81C784), fontSize = 13.sp)
+                            Text(h.ucci, color = Color(0xFF757575), fontSize = 12.sp, fontFamily = XqFont)
+                            Text(h.scoreText, color = Color(0xFF81C784), fontSize = 13.sp, fontFamily = XqFont)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     h.reasons.forEach { r ->
-                        Text("· $r", color = Color(0xFFE0E0E0), fontSize = 13.sp,
-                            modifier = Modifier.padding(vertical = 2.dp))
+                        Text(
+                            "· $r", color = TextMain, fontSize = 13.sp, fontFamily = XqFont,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
                     }
                     if (h.pvChinese.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        Text("预计：" + h.pvChinese.joinToString("  "), color = Color(0xFF90CAF9), fontSize = 12.sp)
+                        Text(
+                            "预计：" + h.pvChinese.joinToString("  "),
+                            color = Color(0xFF90CAF9), fontSize = 12.sp, fontFamily = XqFont
+                        )
                     }
                 }
             }
@@ -382,6 +491,6 @@ fun startOverlay(ctx: android.content.Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } else {
-        ctx.startService(Intent(ctx, OverlayService::class.java))
+        FloatHost.ensure(ctx)
     }
 }

@@ -45,6 +45,13 @@ object BoardVision {
     )
 
     private val RED_CHARS = "帥仕相俥傌炮兵帅仕相车马炮兵"
+    /** 棋子类型字母 → 红/黑两种字形，用于按红度重新定色。 */
+    private val RED_OF = mapOf(
+        'R' to '车', 'N' to '马', 'B' to '相', 'A' to '仕', 'K' to '帅', 'C' to '炮', 'P' to '兵'
+    )
+    private val BLACK_OF = mapOf(
+        'R' to '車', 'N' to '馬', 'B' to '象', 'A' to '士', 'K' to '將', 'C' to '砲', 'P' to '卒'
+    )
 
     // ---------- 模板 ----------
 
@@ -318,6 +325,28 @@ object BoardVision {
         for (c in cells) board[c.rank * 9 + c.file] = c.piece
         var unknown = best.second
         var low = cells.count { it.score < 0.55 }
+        // 颜色校正：JJ / 天天 这类棋盘的棋子字形红黑完全一样，模板匹配只能认出「是什么子」、
+        // 认不出「哪一方的子」。这里用圆盘内暗像素的 R-B 均值重新定色：
+        // 实测 JJ 红子 ≈ +145、黑子 ≈ 0、空点 ≈ -30，故 >40 判红、<20 判黑，中间保留原判。
+        run {
+            val rc = 0.40 * minOf(grid.dx, grid.dy)
+            for (i in cells.indices) {
+                val c = cells[i]
+                val t = c.piece.uppercaseChar()
+                if (t !in "RNBAKCP") continue
+                val rd = redness(argb, w, h, c.cx, c.cy, rc)
+                val isRed = when {
+                    rd > 40.0 -> true
+                    rd < 20.0 -> false
+                    else -> c.piece.isUpperCase()
+                }
+                val np = if (isRed) t else t.lowercaseChar()
+                if (np != c.piece) {
+                    cells[i] = Cell(c.file, c.rank, c.cx, c.cy, np, c.score, c.bright)
+                    board[c.rank * 9 + c.file] = np
+                }
+            }
+        }
         // 唯一性兜底：每方只有一个将/帅，少了就把"最像的那个子"改回来
         for (want in charArrayOf('K', 'k')) {
             var bi = -1
@@ -338,7 +367,6 @@ object BoardVision {
                 if (low > 0) low--
             }
         }
-        // 子力上限约束：每方最多 1 将/2 仕/2 相/2 马/2 车/2 炮/5 兵，
         // 超出的低分格子改判成"除该兵种外"最像的那个，专治 車/砲 这类外形相近的误判。
         val caps = mapOf('K' to 1, 'A' to 2, 'B' to 2, 'N' to 2, 'R' to 2, 'C' to 2, 'P' to 5)
         for (set in listOf("KABNRCP", "kabnrcp")) {
@@ -354,6 +382,21 @@ object BoardVision {
                         cells[i] = Cell(c.file, c.rank, c.cx, c.cy, alt.first, alt.second, c.bright)
                         board[c.rank * 9 + c.file] = alt.first
                     }
+                }
+            }
+        }
+        // 底线约束：0/9 行只可能是 車馬相仕帥（红黑各一套），不可能是兵/炮。
+        // JJ 的黑「車」和「卒」字形接近，常把底线两头的車读成卒，这里强制重判一次。
+        for (rank in intArrayOf(0, 9)) {
+            for (i in cells.indices) {
+                val c = cells[i]
+                if (c.rank != rank) continue
+                if (c.piece !in "PpCc") continue
+                val R0 = 0.40 * minOf(grid.dx, grid.dy)
+                val alt = bestMatch(g, rb, w, h, c.cx, c.cy, R0, tpl, exclude = setOf('P', 'p', 'C', 'c'))
+                if (alt.first != ' ' && alt.first !in "PpCc") {
+                    cells[i] = Cell(c.file, c.rank, c.cx, c.cy, alt.first, alt.second, c.bright)
+                    board[rank * 9 + c.file] = alt.first
                 }
             }
         }
