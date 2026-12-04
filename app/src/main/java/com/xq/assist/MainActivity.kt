@@ -1,5 +1,12 @@
 package com.xq.assist
 
+import android.content.Context
+import android.media.projection.MediaProjectionManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -69,6 +76,17 @@ class GameController {
     var autoHint by mutableStateOf(true)
 
     private val undoStack = ArrayList<Pair<Int, Int>>()
+
+    /** 读屏得到的局面直接装进来 */
+    fun loadFen(fen: String, low: Int = 0) {
+        pos = Position(fen)
+        hint = null
+        selected = -1
+        targets = emptySet()
+        lastMove = 0
+        undoStack.clear()
+        message = "读屏成功（低置信 $low），点「求招」"
+    }
 
     fun reset() {
         pos = Position()
@@ -165,6 +183,23 @@ fun App() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val gc = remember { GameController() }
+    val mpLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val d = res.data
+        if (res.resultCode == android.app.Activity.RESULT_OK && d != null) {
+            gc.message = "正在读屏…"
+            CaptureService.grab(ctx, res.resultCode, d)
+        } else {
+            gc.message = "没有授予读屏权限"
+        }
+    }
+    DisposableEffect(Unit) {
+        CaptureService.listener = object : CaptureService.Listener {
+            override fun onFen(fen: String?, lowConfidence: Int, detail: String) {
+                if (fen == null) gc.message = "读屏失败：$detail" else gc.loadFen(fen, lowConfidence)
+            }
+        }
+        onDispose { CaptureService.listener = null }
+    }
     gc.appCtx = ctx.applicationContext
     val h = gc.hint
 
@@ -236,6 +271,10 @@ fun App() {
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Button(onClick = {
+                val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mpLauncher.launch(mpm.createScreenCaptureIntent())
+            }, modifier = Modifier.weight(1f)) { Text("读屏") }
             Button(onClick = { gc.compute(scope) }, modifier = Modifier.weight(1f)) { Text("求招") }
             Button(onClick = { gc.undo() }, modifier = Modifier.weight(1f)) { Text("悔棋") }
             Button(onClick = { gc.reset() }, modifier = Modifier.weight(1f)) { Text("新局") }
