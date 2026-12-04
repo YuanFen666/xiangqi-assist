@@ -205,28 +205,51 @@ def sq_to_px(grid, sq):
     return int(x0 + f * dx), int(y0 + row * dy)
 
 
+def settled():
+    """结算页特征：底部「再来一局」绿色按钮（1240x2772 上 y≈2380..2500, x≈470..810）"""
+    for _ in range(3):
+        if shot():
+            break
+        time.sleep(1.0)
+    else:
+        return False
+    try:
+        from PIL import Image
+        a = Image.open(SHOT).convert("RGB")
+        hit = tot = 0
+        for y in range(2380, 2501, 20):
+            for x in range(470, 811, 40):
+                r, g, b = a.getpixel((x, y))
+                tot += 1
+                if g > r + 15 and g > b + 50:
+                    hit += 1
+        return tot > 0 and hit / tot > 0.5
+    except Exception:
+        return False
+
+
 def restart_game():
-    """对局结束开新局：结算页有「再来一局」(640,2400)，点不到再走 返回 -> 开始对弈"""
-    log("  检测到对局结束，尝试开新局")
-    # 1) 结算页「再来一局」
-    subprocess.run([ADB, "shell", "input", "tap", "640", "2400"], timeout=20, capture_output=True)
-    time.sleep(3.0)
-    if shot():
-        f = look()[0]
-        if f and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
-            log("  新局已开始（再来一局，32 子）")
-            return True
-    # 2) 返回 -> 单机练习弹窗 -> 开始对弈
+    """开新局：先按返回回到「单机练习」弹窗点开始对弈（实测最可靠），再退回点「再来一局」"""
+    log("  开新局")
     for k in range(3):
-        subprocess.run([ADB, "shell", "input", "keyevent", "4"], timeout=20, capture_output=True)
+        adb("shell", "input", "keyevent", "4")
         time.sleep(2.0)
-        subprocess.run([ADB, "shell", "input", "tap", "628", "1824"], timeout=20, capture_output=True)
+        adb("shell", "input", "tap", "628", "1824")
         time.sleep(3.0)
         if shot():
             f = look()[0]
-            if f and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
+            if f and legal_fen(f)[0] and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
                 log("  新局已开始（弹窗，32 子）")
                 return True
+        log("  第%d次重试" % (k + 1))
+    # 退回方案：结算页「再来一局」
+    adb("shell", "input", "tap", "640", "2435")
+    time.sleep(3.0)
+    if shot():
+        f = look()[0]
+        if f and legal_fen(f)[0] and sum(1 for ch in f.split()[0] if ch.isalpha()) == 32:
+            log("  新局已开始（再来一局，32 子）")
+            return True
     log("  开新局失败")
     return False
 
@@ -241,11 +264,20 @@ def main():
         log("截图失败")
         return
 
-    restarted = False
+    last_restart = -99
     for i in range(moves):
+        if settled():
+            log("  底部有再来一局按钮，开新局")
+            if restart_game():
+                continue
         fen, grid, low = stable_look()
-        if fen is None and not restarted:
-            restarted = True
+        if grid and (grid[1] < 128 or grid[0] > 110) and i - last_restart > 5:
+            log("  棋盘缩小（结算页），开新局")
+            last_restart = i
+            if restart_game():
+                continue
+        if fen is None and i - last_restart > 5:
+            last_restart = i
             restart_game()
             fen, grid, low = stable_look()
         if fen is None:
@@ -254,8 +286,8 @@ def main():
         ok, why = legal_fen(fen)
         log(f"第{i + 1}步 局面 {fen} 低置信={low} 网格 {grid} 合法={ok}({why})")
         if not ok:
-            if not restarted:
-                restarted = True
+            if i - last_restart > 5:
+                last_restart = i
                 log("  盘面不合法（可能是结算页），尝试开新局")
                 restart_game()
                 continue
@@ -271,11 +303,13 @@ def main():
             except Exception:
                 pass
         if low > 6:
-            log("  低置信过多，停手")
-            return
+            log("  低置信过多，重读一次")
+            time.sleep(1.5)
+            continue
         mv = best(fen, ms)
         if not mv:
-            return
+            log("  引擎无招，跳过本步")
+            continue
         a, b = mv
         ax, ay = sq_to_px(grid, a)
         bx, by = sq_to_px(grid, b)
@@ -288,11 +322,21 @@ def main():
         if not shot():
             log("  复查截图失败")
             return
-        fen2, _, low2 = stable_look(prev=fen, lo=1, hi=2)
+        fen2, _, low2 = None, None, None
+        for _try in range(3):
+            fen2, _, low2 = stable_look(prev=fen, lo=1, hi=2)
+            if fen2:
+                break
+            time.sleep(1.5)
         if fen2 is None:
-            log("  复查识别失败（可能是结算页），尝试续局")
+            # 连续帧对不上：多半是上一帧读错，不是对局结束。只要当前盘面自洽就继续。
+            f3, _, _ = stable_look(prev=None)
+            if f3 and legal_fen(f3):
+                log("  与上一帧对不上，但当前盘面自洽（%d 子），继续" % sum(1 for ch in f3.split()[0] if ch.isalpha()))
+                continue
+            log("  复查连读三轮失败且盘面不自洽，判定对局结束")
             if restart_game():
-                restarted = True
+                last_restart = i
                 continue
             return
         if fen2 == fen:
