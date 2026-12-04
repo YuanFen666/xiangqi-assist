@@ -287,68 +287,33 @@ object BoardVision {
             val c = argb[i]
             rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).toFloat()
         }
-        val grid = locate(g, w, h) ?: return null
-        val R = 0.40 * minOf(grid.dx, grid.dy)
-        val cells = ArrayList<Cell>(32)
-        var unknown = 0
-        var low = 0
-        val board = arrayOfNulls<Char>(90)
+        var grid = locate(g, w, h) ?: return null
+        var best = scan(g, rb, w, h, grid.xs, grid.ys, tpl)
 
-        for (fi in 0 until 9) {
-            for (ri in 0 until 10) {
-                // 在盘心附近找最亮的圆心
-                var bestV = -1.0
-                var bx = grid.xs[fi]
-                var by = grid.ys[ri]
-                val step = 2
-                val rad = R.toInt()
-                for (oy in -6..6 step step) for (ox in -6..6 step step) {
-                    val px = (grid.xs[fi] + ox).coerceIn(rad, w - rad - 1)
-                    val py = (grid.ys[ri] + oy).coerceIn(rad, h - rad - 1)
-                    var s = 0.0; var n = 0
-                    for (dy in -rad..rad) for (dx in -rad..rad) {
-                        if (dx * dx + dy * dy > R * R) continue
-                        s += g[(py + dy) * w + (px + dx)]; n++
-                    }
-                    val v = if (n > 0) s / n else 0.0
-                    if (v > bestV) { bestV = v; bx = px; by = py }
-                }
-                // 亮盘占比
-                var brightN = 0; var discN = 0
-                for (dy in -rad..rad) for (dx in -rad..rad) {
-                    if (dx * dx + dy * dy > R * R) continue
-                    discN++
-                    if (g[(by + dy) * w + (bx + dx)] > 175f) brightN++
-                }
-                val bright = if (discN > 0) brightN.toDouble() / discN else 0.0
-                if (bright < 0.30) continue
-
-                // 圆心细调：±3 像素、步长 1
-                var fx = bx
-                var fy = by
-                var fineV = -1.0
-                for (dy in -3..3) for (dx in -3..3) {
-                    val px = (bx + dx).coerceIn(rad, w - rad - 1)
-                    val py = (by + dy).coerceIn(rad, h - rad - 1)
-                    var s = 0.0
-                    var n = 0
-                    for (yy in -rad..rad) for (xx in -rad..rad) {
-                        if (xx * xx + yy * yy > R * R) continue
-                        s += g[(py + yy) * w + (px + xx)]
-                        n++
-                    }
-                    val v = if (n > 0) s / n else 0.0
-                    if (v > fineV) { fineV = v; fx = px; fy = py }
-                }
-                val m = bestMatch(g, rb, w, h, fx, fy, R, tpl)
-                val bestC = m.first
-                val bestS = m.second
-                if (bestC == ' ') { unknown++; continue }
-                if (bestS < 0.55) low++
-                board[ri * 9 + fi] = bestC
-                cells.add(Cell(fi, ri, bx, by, bestC, bestS, bright))
+        // 网格自校正：投影峰值偶尔把 dy 估小，越靠边漂移越大。用高分棋子的真实圆心反推 xs/ys 再扫一遍。
+        repeat(2) {
+            val good = best.first.filter { it.score >= 0.80 }
+            if (good.size < 6) return@repeat
+            val fx = fitLine(good.map { it.file.toDouble() to it.cx.toDouble() }) ?: return@repeat
+            val fy = fitLine(good.map { it.rank.toDouble() to it.cy.toDouble() }) ?: return@repeat
+            val xs2 = IntArray(9) { Math.round(fx.first + fx.second * it).toInt() }
+            val ys2 = IntArray(10) { Math.round(fy.first + fy.second * it).toInt() }
+            if (xs2[0] < 0 || ys2[0] < 0 || xs2[8] >= w || ys2[9] >= h) return@repeat
+            val g2 = Grid(xs2, ys2)
+            if (!g2.sane()) return@repeat
+            if (Math.abs(g2.dy - grid.dy) < 1.0 && Math.abs(g2.ys[0] - grid.ys[0]) < 2.0) return@repeat
+            val cand = scan(g, rb, w, h, xs2, ys2, tpl)
+            if (cand.first.count { it.score >= 0.80 } >= good.size) {
+                grid = g2
+                best = cand
             }
         }
+
+        val cells = best.first
+        val board = arrayOfNulls<Char>(90)
+        for (c in cells) board[c.rank * 9 + c.file] = c.piece
+        var unknown = best.second
+        var low = cells.count { it.score < 0.55 }
         // 唯一性兜底：每方只有一个将/帅，少了就把"最像的那个子"改回来
         for (want in charArrayOf('K', 'k')) {
             var bi = -1
@@ -358,9 +323,7 @@ object BoardVision {
             var bestGain = 0.0
             for (i in cells.indices) {
                 val c = cells[i]
-                if (c.piece in "Kk") continue
-                if ((c.piece in RED_CHARS) != (want == 'K')) continue
-                val kingScore = bestMatch(g, rb, w, h, c.cx, c.cy, R, tpl, want).second
+                val kingScore = bestMatch(g, rb, w, h, c.cx, c.cy, 0.40 * minOf(grid.dx, grid.dy), tpl, want).second
                 val gain = kingScore - c.score
                 if (gain > bestGain) { bestGain = gain; bestI = i }
             }
@@ -368,9 +331,80 @@ object BoardVision {
                 val c = cells[bestI]
                 cells[bestI] = Cell(c.file, c.rank, c.cx, c.cy, want, c.score, c.bright)
                 board[c.rank * 9 + c.file] = want
+                if (low > 0) low--
             }
         }
         return Result(fen(board), grid, cells, unknown, low)
+    }
+
+    private fun scan(
+        g: FloatArray, rb: FloatArray, w: Int, h: Int,
+        xs: IntArray, ys: IntArray, tpl: List<Template>
+    ): Pair<ArrayList<Cell>, Int> {
+        val dx = (xs[8] - xs[0]) / 8.0
+        val dy = (ys[9] - ys[0]) / 9.0
+        val R = 0.40 * minOf(dx, dy)
+        val rad = R.toInt()
+        val cells = ArrayList<Cell>(32)
+        var unknown = 0
+        for (fi in 0 until 9) {
+            for (ri in 0 until 10) {
+                var bestV = -1.0
+                var bx = xs[fi]
+                var by = ys[ri]
+                for (oy in -6..6 step 2) for (ox in -6..6 step 2) {
+                    val px = (xs[fi] + ox).coerceIn(rad, w - rad - 1)
+                    val py = (ys[ri] + oy).coerceIn(rad, h - rad - 1)
+                    var s = 0.0; var n = 0
+                    for (ddy in -rad..rad) for (ddx in -rad..rad) {
+                        if (ddx * ddx + ddy * ddy > R * R) continue
+                        s += g[(py + ddy) * w + (px + ddx)]; n++
+                    }
+                    val v = if (n > 0) s / n else 0.0
+                    if (v > bestV) { bestV = v; bx = px; by = py }
+                }
+                var brightN = 0; var discN = 0
+                for (ddy in -rad..rad) for (ddx in -rad..rad) {
+                    if (ddx * ddx + ddy * ddy > R * R) continue
+                    discN++
+                    if (g[(by + ddy) * w + (bx + ddx)] > 175f) brightN++
+                }
+                val bright = if (discN > 0) brightN.toDouble() / discN else 0.0
+                if (bright < 0.30) continue
+
+                var fx2 = bx; var fy2 = by; var fineV = -1.0
+                for (ddy in -3..3) for (ddx in -3..3) {
+                    val px = (bx + ddx).coerceIn(rad, w - rad - 1)
+                    val py = (by + ddy).coerceIn(rad, h - rad - 1)
+                    var s = 0.0; var n = 0
+                    for (yy in -rad..rad) for (xx in -rad..rad) {
+                        if (xx * xx + yy * yy > R * R) continue
+                        s += g[(py + yy) * w + (px + xx)]; n++
+                    }
+                    val v = if (n > 0) s / n else 0.0
+                    if (v > fineV) { fineV = v; fx2 = px; fy2 = py }
+                }
+                val m = bestMatch(g, rb, w, h, fx2, fy2, R, tpl)
+                if (m.first == ' ') { unknown++; continue }
+                cells.add(Cell(fi, ri, fx2, fy2, m.first, m.second, bright))
+            }
+        }
+        return cells to unknown
+    }
+
+    /** 最小二乘 y = a + b*i */
+    private fun fitLine(pts: List<Pair<Double, Double>>): Pair<Double, Double>? {
+        if (pts.size < 2) return null
+        val n = pts.size.toDouble()
+        val sx = pts.sumOf { it.first }
+        val sy = pts.sumOf { it.second }
+        val sxx = pts.sumOf { it.first * it.first }
+        val sxy = pts.sumOf { it.first * it.second }
+        val den = n * sxx - sx * sx
+        if (Math.abs(den) < 1e-6) return null
+        val b = (n * sxy - sx * sy) / den
+        val a = (sy - b * sx) / n
+        return a to b
     }
 
     fun fen(board: Array<Char?>): String {
