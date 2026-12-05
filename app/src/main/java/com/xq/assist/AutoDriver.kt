@@ -55,6 +55,7 @@ object AutoDriver {
 
     private var lastFen = ""
     /** 现在轮到谁：0=不知道，Pc.RED / Pc.BLACK。只在盘面真的变了时才重算 */
+    private var applied = 0
     private var turnFor = 0
     /** 上一帧→这一帧的差分结论（0=判不出），只用于日志 */
     private var lastFenMover = 0
@@ -136,6 +137,7 @@ object AutoDriver {
         tpl = TemplateStore.load(ctx)
         lastFen = ""
         retry = 0
+        applied = 0
             turnFor = 0
             lastMine = -1
         stillCount = 0
@@ -320,8 +322,20 @@ object AutoDriver {
                 // 轮到谁：**只在盘面真的变了的时候重算**，其余时候沿用上一次的结论。
                 // 以前每帧都拿 lastFen 重算，而 lastFen 只在「我方落子后」才更新，于是开局第一帧
                 // 跟一个还没画全的旧帧比，差出一个红子就永远认成「红方刚走」，执红时一步不动。
+                // 新开一局：JJ 把棋盘清回开局，上一局留下的 lastFen 跟它差一大片，
+                // 差分必然算不出来，于是「翻转轮次」兜底会把黑方误判成该走的人，
+                // 结果红方还没动我们就抢着点（22:51 实测白点一手 c6c5）。开局永远红先。
+                val pureOpening = shot.fen.substringBefore(' ') == OPENING_FEN
+                if (pureOpening) {
+                    if (turnFor != Pc.RED) {
+                        LogFile.w(TAG, "识别到开局盘面，轮次归红方先走")
+                        turnFor = Pc.RED
+                    }
+                    lastFen = shot.fen
+                    waitSince = 0L
+                }
                 lastFenMover = 0
-                if (lastFen.isNotEmpty() && shot.fen != lastFen) {
+                if (!pureOpening && lastFen.isNotEmpty() && shot.fen != lastFen) {
                     val mv = moverOf(lastFen, shot.fen)
                     when (mv) {
                         Pc.RED -> turnFor = Pc.BLACK
@@ -343,6 +357,14 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 if (turnFor == 0 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
+                // 执黑新局：必须先真看到红方走了一步才允许我们动手，否则下一帧读歪就白送一子
+                if (mine == Pc.BLACK && applied == 0 && lastFenMover != Pc.RED) {
+                    stillCount = 0
+                    lastSeenFen = shot.fen
+                    status("等红方先走")
+                    later(pollMs) { step() }
+                    return@post
+                }
                 if (turnFor != 0 && turnFor != mine) {
                     // 还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
                     stillCount = 0
@@ -870,6 +892,7 @@ object AutoDriver {
                 when {
                     fen == null -> later(900L) { verify(before, expected) }
                     fen == expected -> {
+                        applied++
                         lastFen = expected
                         if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
                         retry = 0
