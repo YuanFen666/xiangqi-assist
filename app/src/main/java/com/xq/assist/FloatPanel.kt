@@ -32,9 +32,50 @@ object FloatHost {
         return p != null
     }
 
-    fun pause() { p?.setHidden(true) }
+    /** 上一次识别到的棋盘范围（屏幕坐标），由 AutoReader 每次读盘成功后写入 */
+    @Volatile var boardRect: android.graphics.Rect? = null
 
-    fun resume() { p?.setHidden(false) }
+    private var hiddenForShot = false
+    private var movedAway = false
+
+    /**
+     * 抓屏前让路。只有浮窗真的压在棋盘上才需要藏——
+     * 之前每步都藏一次，用户看到的就是「浮窗一闪一闪」。
+     * 第一次发现压着棋盘，直接把浮窗挪到棋盘下方，之后就不再闪了。
+     */
+    fun pause() {
+        val panel = p ?: return
+        val b = boardRect
+        val r = panel.rect()
+        if (b == null || r == null) { hiddenForShot = false; return }
+        if (!android.graphics.Rect.intersects(r, b)) { hiddenForShot = false; return }
+        if (!movedAway) {
+            movedAway = true
+            panel.moveToBottom()
+            LogFile.w("AutoTap", "浮窗挡住棋盘，已挪到棋盘下方")
+            hiddenForShot = false
+            return
+        }
+        hiddenForShot = true
+        panel.setHidden(true)
+    }
+
+    fun resume() {
+        if (hiddenForShot) {
+            p?.setHidden(false)
+            hiddenForShot = false
+        }
+    }
+
+    /** 结算页检查这类「必须看清整屏」的截图：无条件藏起来 */
+    fun moveToTop() { p?.moveToTop() }
+
+    fun forceHide() { p?.setHidden(true) }
+
+    fun forceShow() { p?.setHidden(false) }
+
+    /** 用户手动拖动过浮窗 —— 让它重新参与「避让棋盘」的一次性挪动 */
+    fun notifyUserMoved() { movedAway = false }
 
     fun drop() { p?.hide(); p = null }
 }
@@ -44,6 +85,7 @@ class FloatPanel(private val ctx: Context) {
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: LinearLayout? = null
+    @Volatile private var cachedRect: android.graphics.Rect? = null
     private var title: TextView? = null
     private var body: TextView? = null
     private var btnAutoRefresh: (() -> Unit)? = null
@@ -83,7 +125,7 @@ class FloatPanel(private val ctx: Context) {
             tf?.let { setTypeface(it) }
             setLineSpacing(dp(2).toFloat(), 1f)
             // 浮窗别无限长：超过 8 行截断，完整理由回主界面卡片看
-            maxLines = 8
+            maxLines = 4
             ellipsize = android.text.TextUtils.TruncateAt.END
             text = HintBus.text.ifEmpty { "等待读盘…" }
         }
@@ -146,7 +188,8 @@ class FloatPanel(private val ctx: Context) {
                 }
             }
         }
-        val btnHint = smallBtn("求招") { core.gc.compute(core.scope) }
+        // 支招：一键读当前真机盘面 + 引擎算一手，结果直接进浮窗正文（不点棋盘）
+        val btnHint = smallBtn("求招") { Adviser.ask(ctx) }
         btnAutoRefresh = { btnAuto.text = if (core.gc.auto) "自动✓" else "自动" }
         row.addView(btnRead)
         row.addView(btnHint)
@@ -155,14 +198,16 @@ class FloatPanel(private val ctx: Context) {
 
         // 默认贴在右侧、屏幕 30% 高处；有历史位置就还原
         val defX = (dm.widthPixels - cardW).coerceAtLeast(0)
-        val defY = (dm.heightPixels * 0.30f).toInt()
+        // 默认停在棋盘下方空白处：那儿不挡棋，抓屏时不用藏，浮窗就不会闪
+        val defY = (dm.heightPixels - (150 * dm.density).toInt()).coerceAtLeast(0)
         val lp = WindowManager.LayoutParams(
             cardW,
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            // 不带 FLAG_LAYOUT_NO_LIMITS：让系统把浮窗限制在屏幕内，
+            // 否则恢复上次位置时会整排按钮掉到屏幕外（实测踩过）。
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -203,6 +248,10 @@ class FloatPanel(private val ctx: Context) {
                         snap(lp, card, dm.widthPixels, dm.heightPixels, cardW)
                         try { wm.updateViewLayout(card, lp) } catch (ex: Exception) {}
                         prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply()
+                        refreshRect(card)
+                        // 用户自己把浮窗拖回棋盘上了：解除「已经让过路」的标记，
+                        // 下次读盘会再把它挪开，否则它会一直压着棋盘闪。
+                        FloatHost.notifyUserMoved()
                     }
                     true
                 }
@@ -212,6 +261,18 @@ class FloatPanel(private val ctx: Context) {
 
         try {
             wm.addView(card, lp)
+            card.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> refreshRect(v) }
+            // 布局完成后夹一次：恢复的位置如果会让底部按钮出屏，就往上推
+            card.post {
+                refreshRect(card)
+                val maxTop = dm.heightPixels - card.height - (12 * dm.density).toInt()
+                if (card.height > 0 && lp.y > maxTop) {
+                    lp.y = maxTop.coerceAtLeast(0)
+                    try { wm.updateViewLayout(card, lp) } catch (e: Exception) {}
+                    refreshRect(card)
+                }
+            }
+            card.post { refreshRect(card) }
             root = card
             HintBus.listener = { text ->
                 body?.text = text
@@ -243,6 +304,57 @@ class FloatPanel(private val ctx: Context) {
             try {
                 r.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
                 LogFile.w("AutoTap", "浮窗可见=${!hidden}")
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** 浮窗当前在屏幕上的真实范围（不含状态栏偏移误差：用 getLocationOnScreen 现算） */
+    fun rect(): android.graphics.Rect? = cachedRect
+
+    private fun refreshRect(v: View) {
+        try {
+            if (v.width <= 0 || v.height <= 0) return
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            cachedRect = android.graphics.Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** 挪到棋盘下方空白处（一次性，用户之后还能自己拖） */
+    /**
+     * 挪到屏幕上方：结算页的「再来一局」在屏幕中下部，浮窗停在那里会正好压住它，
+     * 一局打完就把面板收到上面去，让用户自己点。
+     */
+    fun moveToTop() {
+        val r = root ?: return
+        r.post {
+            try {
+                val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@post
+                val dm = ctx.resources.displayMetrics
+                lp.y = (110 * dm.density).toInt()
+                wm.updateViewLayout(r, lp)
+                refreshRect(r)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    fun moveToBottom() {
+        val r = root ?: return
+        r.post {
+            try {
+                val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@post
+                val dm = ctx.resources.displayMetrics
+                // 用固定估值而不是实测高度：挪的这一刻面板可能正收起着，实测只有标题那么高，
+                // 于是算出来的位置偏低，展开后整排按钮被屏幕底边裁掉（实测踩过）。
+                val h = (200 * dm.density).toInt()
+                // 放在屏高 74% 处：棋盘下沿大约就在这里，再往下会被屏幕底边裁掉按钮。
+                lp.y = (dm.heightPixels - h - (8 * dm.density).toInt()).coerceAtLeast(0)
+                wm.updateViewLayout(r, lp)
+                // 这是自动挪的临时位置，不写进 prefs，免得下次启动浮窗被裁在屏幕外
+                refreshRect(r)
             } catch (e: Exception) {
             }
         }

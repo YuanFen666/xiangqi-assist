@@ -46,6 +46,9 @@ object AutoReader {
         h.postDelayed({ svc.shoot { bmp -> fin(bmp) } }, 120L)
     }
 
+    /** 上一帧读对时的网格（xs+ys 拼起来），下一帧优先用它，避免投影定位在残局盘面上跑偏 */
+    @Volatile var stickyGrid: IntArray? = null
+
     /** 已经在读屏的时长（毫秒），没在读返回 0；给看门狗用 */
     fun stuckMs(): Long = if (busy) System.currentTimeMillis() - busyAt else 0L
 
@@ -75,11 +78,21 @@ object AutoReader {
             if (!done.compareAndSet(false, true)) return
             busy = false
             LogFile.w("AutoTap", "读屏结束（$detail），恢复浮窗")
+            // 记下棋盘范围：浮窗只要不压在这块区域上，抓屏时就不用藏，浮窗也就不会闪
+            if (shot != null) {
+                val g = shot.grid
+                try {
+                    FloatHost.boardRect = android.graphics.Rect(
+                        g.xs[0] - 40, g.ys[0] - 40, g.xs[8] + 40, g.ys[9] + 40
+                    )
+                } catch (e: Throwable) {
+                }
+            }
             FloatHost.resume()
             onResult(shot, detail)
         }
 
-        LogFile.w("AutoTap", "读屏开始，隐藏浮窗")
+        LogFile.w("AutoTap", "读屏开始")
         FloatHost.pause()
 
         // 超时兜底：4 秒没结果就报失败，让调用方重来
@@ -100,13 +113,16 @@ object AutoReader {
                 bmp.recycle()
                 // 识别要 1~1.5 秒，放主线程会把界面和超时计时器一起冻住
                 recExec.execute {
+                    val t1 = System.currentTimeMillis()
+                    LogFile.w("AutoTap", "识别开始 ${w}x$hh")
                     val shot = try {
-                        val res = BoardVision.read(px, w, hh, tpl)
+                        val res = BoardVision.read(px, w, hh, tpl, stickyGrid)
                         if (res == null) null else Shot(res.fen, res.lowConfidence, w, hh, res.grid)
                     } catch (e: Throwable) {
                         LogFile.w("AutoTap", "识别异常：${e.message}")
                         null
                     }
+                    LogFile.w("AutoTap", "识别结束 ${System.currentTimeMillis() - t1}ms")
                     h.post { if (shot == null) finish(null, "没找到棋盘") else finish(shot, "ok") }
                 }
             }

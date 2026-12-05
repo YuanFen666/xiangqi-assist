@@ -34,6 +34,6 @@ fun main(args: Array<String>) {
     }
     println("FEN: ${res.fen} w")
     for (c in res.cells.sortedWith(compareBy({ it.rank }, { it.file }))) {
-        println("  (${c.file},${c.rank}) ${c.piece}  score=${"%.3f".format(c.score)}  bright=${"%.2f".format(c.bright)}")
+        println("  (${c.file},${c.rank}) ${c.piece}  cx=${c.cx} cy=${c.cy}  score=${"%.3f".format(c.score)}  bright=${"%.2f".format(c.bright)}")
     }
 }

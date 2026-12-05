@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 
@@ -24,14 +27,76 @@ import android.os.IBinder
  */
 class KeepAliveService : Service() {
 
+    private var player: MediaPlayer? = null
+    private var session: MediaSession? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIF_ID, buildNotification())
+        // 必须带类型：Android 14+ 若 startForeground 只传两参，系统会记成
+        // 「Foreground service start ... does not have any types」（实测 logcat 12:42:09 就是这句），
+        // 这种无类型前台服务不被 ColorOS 的冻结白名单认，进程照样被冻。
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIF_ID,
+                buildNotification(),
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIF_ID, buildNotification())
+        }
+        startSilentAudio()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    /**
+     * 静音循环播放 + MediaSession。
+     *
+     * 2026-12-05 13:07 实测：只挂前台服务照样被冻。读 `/sys/fs/cgroup/apps/uid_10171/cgroup.freeze`
+     * 得到 1（cgroup v2 冻结，属主是 system，应用自己改不了），日志正好断在同一分钟。
+     * ColorOS 的冻结白名单里还有一类：**正在播放媒体的应用**。放一段无声 wav、
+     * 再挂一个 STATE_PLAYING 的 MediaSession，系统就把我们当音乐应用，不参与
+     * 「切走即冻结」。声音为 0，不会有任何响动。
+     */
+    private fun startSilentAudio() {
+        try {
+            if (player == null) {
+                val p = MediaPlayer.create(this, R.raw.silence) ?: return
+                p.isLooping = true
+                p.setVolume(0.01f, 0.01f)
+                p.start()
+                player = p
+            }
+            if (session == null) {
+                val s = MediaSession(this, "xq_keep_alive")
+                s.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
+                        .build()
+                )
+                s.isActive = true
+                session = s
+            }
+            LogFile.w("KeepAlive", "静音播放已启动（防冻结）")
+        } catch (t: Throwable) {
+            LogFile.w("KeepAlive", "静音播放失败：${t.message}")
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            session?.isActive = false
+            session?.release()
+            session = null
+            player?.stop()
+            player?.release()
+            player = null
+        } catch (t: Throwable) {
+        }
+        super.onDestroy()
+    }
 
     private fun buildNotification(): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -386,9 +386,12 @@ fun App() {
                     }
                 }
                 Ctrl(if (gc.auto) "自动✓" else "自动", on = gc.auto, modifier = Modifier.weight(1f)) {
-                    gc.auto = !gc.auto
-                    AutoPlayer.toggle(gc.auto)
-                    if (gc.auto && !AutoPlayer.available) {
+                    // 这里必须真的把自动循环启停，而不是只翻个开关：
+                    // 之前只调 AutoPlayer.toggle，界面显示「已开启自动落子」，实际循环根本没跑（踩过）。
+                    AutoPlayer.toggle(true)
+                    val on = AutoDriver.toggle(ctx)
+                    gc.auto = on
+                    if (on && !AutoPlayer.available) {
                         gc.message = "请先开启无障碍：设置 → 无障碍 → 象棋助手"
                         try {
                             ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -396,7 +399,7 @@ fun App() {
                         } catch (e: Exception) {
                         }
                     } else {
-                        gc.message = if (gc.auto) "已开启自动落子" else "已关闭自动落子"
+                        gc.message = if (on) "已开启自动落子" else "已关闭自动落子"
                     }
                 }
             }

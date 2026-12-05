@@ -85,11 +85,12 @@ class UciEngine(
     /** 分析一个局面，返回最优着法与主变 */
     fun analyze(fen: String, depth: Int = 18, movetimeMs: Long = 2000): Info? {
         if (!alive.get()) return null
+        logger?.invoke("发送 position fen $fen")
         lines.clear()
         send("position fen $fen")
         send("go depth $depth movetime $movetimeMs")
         val t0 = System.currentTimeMillis()
-        val deadline = t0 + movetimeMs + 10000
+        val deadline = t0 + movetimeMs + 5000
         var lastInfo: String? = null
         var best: String? = null
         while (System.currentTimeMillis() < deadline) {

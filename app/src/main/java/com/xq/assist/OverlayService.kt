@@ -14,7 +14,14 @@ object HintBus {
         val sb = StringBuilder()
         sb.append(h.chinese).append("   (").append(h.ucci).append(")\n")
         sb.append(h.scoreText).append('\n')
-        for (r in h.reasons.take(3)) sb.append("· ").append(r).append('\n')
+        // 评分那句话在 scoreText 里已经有了，理由里重复出现会白白撑高浮窗
+        val seen = HashSet<String>()
+        seen.add(h.scoreText.trim())
+        for (r in h.reasons) {
+            if (r.isBlank() || !seen.add(r.trim())) continue
+            sb.append("· ").append(r).append('\n')
+            if (seen.size >= 3) break
+        }
         if (h.pvChinese.isNotEmpty()) sb.append("预计：").append(h.pvChinese.joinToString("  "))
         text = sb.toString()
         listener?.invoke(text)

@@ -63,6 +63,12 @@ object Watchdog {
                     if (idle > 8000L) {
                         val st = main.thread.stackTrace.joinToString("\n    at ") { it.toString() }
                         LogFile.w("Watchdog", "主线程卡住 ${idle}ms，栈：\n    at $st")
+                    } else {
+                        // 每轮都留一行状态：卡住时能看出到底是主线程停了、还是读屏线程停了
+                        LogFile.w(
+                            "Watchdog",
+                            "存活 主线程空闲=${idle}ms 读屏=${AutoReader.stuckMs()}ms 抓屏未回=${AutoTapService.current()?.pendingShots() ?: -1}"
+                        )
                     }
                 } catch (t: Throwable) {
                     return@Thread

@@ -244,15 +244,15 @@ def restart_game():
     """开新局：按「再来一局 → 返回+开始对弈 → 大厅导航」依次尝试，每步都验 32 子"""
     log("  开新局")
     adb("shell", "input", "tap", "615", "2430")     # 各类结算页的「再来一局」
-    time.sleep(3.0)
+    time.sleep(1.2)
     if fresh_board():
         log("  新局已开始（再来一局）")
         return True
     for k in range(2):
         adb("shell", "input", "keyevent", "4")
-        time.sleep(2.0)
+        time.sleep(0.8)
         adb("shell", "input", "tap", "628", "1824")  # 单机练习弹窗的「开始对弈」
-        time.sleep(3.0)
+        time.sleep(1.2)
         if fresh_board():
             log("  新局已开始（弹窗）")
             return True
@@ -324,7 +324,7 @@ def main():
         adb("shell", "input", "tap", str(ax), str(ay))
         time.sleep(0.65)
         adb("shell", "input", "tap", str(bx), str(by))
-        time.sleep(2.6)
+        time.sleep(1.0)
 
         if not shot():
             log("  复查截图失败")

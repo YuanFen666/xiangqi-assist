@@ -295,15 +295,42 @@ object BoardVision {
         return if (n < 25) 0.0 else sum / n
     }
 
-    fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>): Result? {
+    fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>): Result? = read(argb, w, h, tpl, null)
+
+    /**
+     * @param hint 上一帧成功的网格（xs[9] + ys[10] 拼成 19 个数）。
+     *   投影定位在「棋子散开」的盘面上会偏 —— 实测浅色主题下一局走到中盘，
+     *   定位出来的 dx=118.3 而真实约 134，整张盘右移一格，90 格里只认出 20 个。
+     *   所以一旦某帧读对了，就把网格记下来，后面优先用它，别每帧重新猜。
+     */
+    fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>, hint: IntArray?): Result? {
         val g = gray(argb, w, h)
         val rb = FloatArray(w * h)
         for (i in rb.indices) {
             val c = argb[i]
             rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).toFloat()
         }
-        var grid = locate(g, w, h) ?: return null
-        var best = scan(g, rb, w, h, grid.xs, grid.ys, tpl)
+        var grid: Grid
+        var best: Pair<ArrayList<Cell>, Int>
+        val hinted = if (hint != null && hint.size == 19) Grid(hint.copyOfRange(0, 9), hint.copyOfRange(9, 19)) else null
+        if (hinted != null && hinted.sane() && hinted.xs[8] < w && hinted.ys[9] < h) {
+            grid = hinted
+            best = scan(g, rb, w, h, hinted.xs, hinted.ys, tpl)
+            // 用旧网格只认出很少的子，说明盘面/窗口变了，退回投影定位
+            if (best.first.count { it.score >= 0.60 } < 12) {
+                val g0 = locate(g, w, h)
+                if (g0 != null) {
+                    val b0 = scan(g, rb, w, h, g0.xs, g0.ys, tpl)
+                    if (b0.first.count { it.score >= 0.60 } > best.first.count { it.score >= 0.60 }) {
+                        grid = g0
+                        best = b0
+                    }
+                }
+            }
+        } else {
+            grid = locate(g, w, h) ?: return null
+            best = scan(g, rb, w, h, grid.xs, grid.ys, tpl)
+        }
 
         // 网格自校正：投影峰值偶尔把 dy 估小，越靠边漂移越大。用高分棋子的真实圆心反推 xs/ys 再扫一遍。
         repeat(2) {

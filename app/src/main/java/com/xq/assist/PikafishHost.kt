@@ -53,7 +53,10 @@ object PikafishHost {
                 if (!nn.exists() || nn.length() < MIN_NNUE) extract(ctx, "pik/$NNUE", nn)
                 val e = UciEngine(bin, dir, NNUE)
                 e.logger = { m -> LogFile.w("Pikafish", m) }
-                if (!e.start(threads = 2, hashMb = 64, readyTimeoutMs = 20_000)) {
+                // 内存要省着用：JJ 是 Unity 大进程，Pikafish 再吃 64MB 哈希 + 双线程栈，
+                // 12:56 那次思考了 13 秒后直接没了（NNUE 50MB + Hash 64MB，被系统回收）。
+                // 单线程 + 16MB 哈希，d18 仍然稳，内存峰值降一半。
+                if (!e.start(threads = 1, hashMb = 16, readyTimeoutMs = 20_000)) {
                     LogFile.w("Pikafish", "引擎启动失败（uci 握手没回），改用自研引擎")
                     e.quit()
                     disabled = true
@@ -74,7 +77,15 @@ object PikafishHost {
     /** 分析一个局面，失败返回 null */
     fun analyze(ctx: Context, fen: String, ms: Long): UciEngine.Info? {
         return try {
-            engine(ctx)?.analyze(fen, depth = 22, movetimeMs = ms)
+            val e = engine(ctx) ?: return null
+            val info = e.analyze(fen, depth = 22, movetimeMs = ms)
+            // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
+            // 否则 eng 指向一个已死对象，会一直退回自研引擎。
+            if (!e.isRunning) {
+                LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
+                synchronized(this) { if (eng === e) eng = null }
+            }
+            info
         } catch (t: Throwable) {
             null
         }

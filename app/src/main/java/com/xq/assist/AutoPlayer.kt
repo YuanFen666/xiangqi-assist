@@ -33,6 +33,9 @@ class AutoTapService : AccessibilityService() {
     /** 还没回调的抓屏请求数：ColorOS 会串行化截图，堆多了必然卡住 */
     private val shotPending = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /** 抓屏未回调数（给看门狗看） */
+    fun pendingShots(): Int = shotPending.get()
+
     /**
      * 所有「读窗口树」的活都放这个线程。
      *
@@ -256,6 +259,17 @@ class AutoTapService : AccessibilityService() {
                 onResult(null)
             }
         }
+    }
+
+    /** 按系统返回键（无障碍全局动作，比注入 keyevent 更可靠） */
+    fun back(then: () -> Unit) {
+        val ok = try {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } catch (t: Throwable) {
+            false
+        }
+        LogFile.w("AutoTap", "返回键 $ok")
+        then()
     }
 
     /** 在 (x,y) 点一下，按住 holdMs 毫秒，回调无论成功失败都会触发 */

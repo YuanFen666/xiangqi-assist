@@ -37,6 +37,8 @@ object AutoDriver {
     /** 结算界面「再来一局」按钮中心（1240x2772 实测：预览 (413,1560) × 1.505） */
     private const val BTN_REMATCH_X = 621f
     private const val BTN_REMATCH_Y = 2435f
+    private const val BTN_START_X = 617f
+    private const val BTN_START_Y = 1869f
 
     @Volatile
     var running: Boolean = false
@@ -50,6 +52,9 @@ object AutoDriver {
 
     private var lastFen = ""
     private var retry = 0
+    /** 连续多少帧读到的盘面几乎没变（结算页最典型的症状：棋盘还在，但一直不动） */
+    private var stillCount = 0
+    private var lastSeenFen = ""
     private var deadCount = 0
     private var badCount = 0
     private var rematchTry = 0
@@ -88,6 +93,8 @@ object AutoDriver {
         tpl = TemplateStore.load(ctx)
         lastFen = ""
         retry = 0
+        stillCount = 0
+        lastSeenFen = ""
         deadCount = 0
         shotFail = 0
         thinkingAt = 0L
@@ -199,18 +206,42 @@ object AutoDriver {
                     return@post
                 }
                 shotFail = 0
+                // 结算页的棋盘还在画，只是永远不动；识别噪声又会让 FEN 每帧差一两个字符。
+                // 所以按「字符差」判断有没有真进展：连续 8 帧都几乎一样，就去看是不是结算页。
+                val d = fenDiff(lastSeenFen, shot.fen)
+                if (lastSeenFen.isEmpty() || d >= 4) stillCount = 0 else stillCount++
+                lastSeenFen = shot.fen
+                if (stillCount >= 8) {
+                    stillCount = 0
+                    checkSettlementOrStop()
+                    return@post
+                }
                 if (shot.fen == lastFen) {
                     // 盘面没变：不是我的回合，或者上一手没走成
                     later(pollMs) { step() }
                     return@post
                 }
                 val pos = Position(shot.fen)
+                if (!plausible(shot.fen)) {
+                    badCount++
+                    if (badCount >= 6) {
+                        badCount = 0
+                        // 结算页的棋盘会画得又小又花，子力数量经常读不对，
+                        // 所以这里也要先看有没有「再来一局」，而不是直接停。
+                        checkSettlementOrStop(hardStop = false)
+                        return@post
+                    }
+                    status("盘面不合理（子力数量不对），重读：" + shot.fen)
+                    later(900L) { step() }
+                    return@post
+                }
+                AutoReader.stickyGrid = shot.grid.xs + shot.grid.ys
                 if (!hasBothKings(pos)) {
                     badCount++
                     if (badCount >= 4) {
                         // 连续读不到完整棋盘：JJ 结算界面把棋盘压小/盖住了，本局结束
                         badCount = 0
-                        rematch()
+                        finishGame()
                         return@post
                     }
                     status("盘面不可信（缺帅或将），先不动")
@@ -231,7 +262,7 @@ object AutoDriver {
                         deadCount = 0
         shotFail = 0
                         status(if (mated) "本局结束：我方被将死" else "本局结束：我方无子可动")
-                        rematch()
+                        finishGame()
                         return@post
                     }
                     status("我方无合法着法，等待对手")
@@ -254,11 +285,25 @@ object AutoDriver {
                     badCount++
                     if (badCount >= 5) {
                         badCount = 0
-                        status("盘面连续不可信，先停一停")
-                        stop()
+                        checkSettlementOrStop()
                         return@post
                     }
                     status("对方一步都走不了，疑似识别错，重读")
+                    later(700L) { step() }
+                    return@post
+                }
+                // 更深一层：轮到我走时，对方将/帅不可能正被将军（那意味着上一步是非法着法）。
+                // 这条能把「认错一个子但双方都还能走」的盘面拦下来 —— Pikafish 收到这种 FEN
+                // 会直接退出（实测 12:37:27 连着三次 bestmove 后进程静默消失）。
+                val foeInCheck = try { pos.inCheck(foe) } catch (t: Throwable) { false }
+                if (foeInCheck) {
+                    badCount++
+                    if (badCount >= 5) {
+                        badCount = 0
+                        checkSettlementOrStop()
+                        return@post
+                    }
+                    status("对方正处于被将状态，盘面不可信，重读")
                     later(700L) { step() }
                     return@post
                 }
@@ -316,8 +361,21 @@ object AutoDriver {
      * 找不到才退回写死坐标；点两次、每次按住 150ms（瞬时点在这块 UI 上不生效）。
      * 连点 3 次都没回到棋盘就停下报错，绝不无限空点。
      */
+    /**
+     * 一局就是一个完整周期：本局结束就停自动，下一局由用户自己开（2026-12-05 需求）。
+     * 不自动点「再来一局」，避免用户想换难度/换局时被抢操作。
+     */
+    private fun finishGame() {
+        LogFile.w(TAG, "本局结束，停止自动（下一局由用户自己开）")
+        // 结算页的「再来一局」就在屏幕中下部，浮窗停在那儿会压住它，挪到上方去
+        FloatHost.moveToTop()
+        stop()
+        status("本局结束，已停自动。自己开下一局后再点「自动」")
+        HintBus.plain("本局结束，已停自动")
+    }
+
     private fun rematch() {
-        if (rematchTry >= 3) {
+        if (rematchTry >= 6) {
             stop()
             status("对局结束：连点「再来一局」也没回到棋盘，先停")
             return
@@ -330,6 +388,44 @@ object AutoDriver {
             return
         }
         status("本局结束，找「再来一局」（第 $rematchTry 次）")
+        // 实测（12:40）：结算页的「再来一局」对注入点击完全无反应（tap/swipe 各试两次都不动），
+        // 而系统返回键一定能把结算页关掉、回到「单机练习」选择框，那里「开始对弈」是吃点击的。
+        // 所以第 2 次以后直接走 返回键 + 开始对弈(617,1869) 这条路。
+        if (rematchTry >= 2) {
+            status("用返回键退出结算，再开一局")
+            svc.back {
+                later(1200L) {
+                    if (!running) return@later
+                    // 先抓一帧确认「单机练习」对话框真的在（找那块黄底「开始对弈」），
+                    // 找不到就再等 1.5 秒抓一次；两次都没有才按默认坐标硬点。
+                    fun tryTap(retry: Int) {
+                        AutoReader.grabBitmap { bmp ->
+                            val pt = bmp?.let { findStartButton(it) }
+                            try { bmp?.recycle() } catch (t: Throwable) {}
+                            main.post {
+                                if (!running) return@post
+                                if (pt == null && retry > 0) {
+                                    LogFile.w(TAG, "没看到「开始对弈」，再等一会")
+                                    later(1500L) { tryTap(retry - 1) }
+                                    return@post
+                                }
+                                val x = pt?.first ?: BTN_START_X
+                                val y = pt?.second ?: BTN_START_Y
+                                LogFile.w(TAG, "开始对弈落点 ($x, $y) 颜色定位=" + (pt != null))
+                                svc.tap(x, y, 150L) {
+                                    later(6000L) {
+                                        lastFen = ""
+                                        step()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tryTap(1)
+                }
+            }
+            return
+        }
         AutoReader.grabBitmap { bmp ->
             val pt = bmp?.let { findGreenButton(it) }
             try { bmp?.recycle() } catch (t: Throwable) {}
@@ -356,6 +452,32 @@ object AutoDriver {
      * 在屏幕下部找「再来一局」那块亮绿色胶囊，返回质心。
      * 绿：G 明显高于 R 和 B（JJ 的按钮是 #B8E24A 一类的黄绿）。
      */
+    /** 找「单机练习」对话框里那块黄底「开始对弈」，返回质心；找不到说明对话框不在 */
+    private fun findStartButton(bmp: android.graphics.Bitmap): Pair<Float, Float>? {
+        val w = bmp.width
+        val h = bmp.height
+        var sx = 0L
+        var sy = 0L
+        var n = 0
+        var y = (h * 0.62f).toInt()
+        while (y < (h * 0.74f).toInt() && y < h) {
+            var x = (w * 0.24f).toInt()
+            while (x < (w * 0.76f).toInt() && x < w) {
+                val c = bmp.getPixel(x, y)
+                val r = (c shr 16) and 255
+                val g = (c shr 8) and 255
+                val b = c and 255
+                if (r > 190 && g > 140 && b < 130 && r - b > 70) {
+                    sx += x; sy += y; n++
+                }
+                x += 4
+            }
+            y += 4
+        }
+        if (n < 900) return null
+        return Pair(sx.toFloat() / n, sy.toFloat() / n)
+    }
+
     private fun findGreenButton(bmp: android.graphics.Bitmap): Pair<Float, Float>? {
         val w = bmp.width
         val h = bmp.height
@@ -385,8 +507,83 @@ object AutoDriver {
             y += step
         }
         // 至少 300 个采样点、横向跨度 150px 以上，才算「一块按钮」而不是零散高亮
-        if (n < 300 || maxX - minX < 150) return null
+        LogFile.w(TAG, "绿采样 n=" + n + " 跨度=" + (maxX - minX) + " 尺寸=" + w + "x" + h)
+        // 浮窗偶尔还是会压住按钮一角，只剩 90px 宽的一条：放宽到 n>=150、跨度>=60 仍然算命中
+        if (n < 150 || maxX - minX < 60) return null
         return (sx.toFloat() / n) to (sy.toFloat() / n)
+    }
+
+    /**
+     * 连续好几步都没进展时调用：先看一眼是不是停在结算页。
+     * 结算页还画着完整棋盘（双方将帅都在），所以「缺帅」那条拦不住它；
+     * 唯一稳的特征是底部那颗绿色「再来一局」。
+     */
+    private fun checkSettlementOrStop(hardStop: Boolean = true) {
+        status("连续几次没进展，看看是不是结算页")
+        // 浮窗常常正压在「再来一局」上（实测被遮住后绿采样只剩 90px 跨度），先藏起来再截
+        FloatHost.forceHide()
+        // 藏起来要等一帧真正合成完，立刻截还是会拍到浮窗（实测）
+        main.postDelayed({ AutoReader.grabBitmap { bmp ->
+            main.post {
+                FloatHost.forceShow()
+                if (!running) return@post
+                LogFile.w(TAG, "结算检查：截图 " + (if (bmp == null) "null" else bmp.width.toString() + "x" + bmp.height))
+                val pt = if (bmp == null) null else findGreenButton(bmp)
+                LogFile.w(TAG, "结算检查：绿按钮 " + (if (pt == null) "没找到" else pt.first.toString() + "," + pt.second))
+                if (pt != null) {
+                    LogFile.w(TAG, "连续没进展 → 命中结算页，本局结束")
+                    finishGame()
+                } else if (hardStop) {
+                    LogFile.w(TAG, "连续没进展且没找到结算按钮，停一停")
+                    status("连续几次没进展，先停一停")
+                    stop()
+                } else {
+                    LogFile.w(TAG, "没找到结算按钮，接着读")
+                    status("盘面还没读对，接着读")
+                    later(1200L) { step() }
+                }
+            }
+        } }, 250L)
+    }
+
+    /**
+     * 子力数量体检。识别偶尔会把一个子看成两个（实测把黑士读成 3 个，
+     * FEN 片段 `3a2aa1`），这种盘面喂给 Pikafish 会让它直接退出。
+     */
+    /** 盘面体检：子力数量 + 合法性。支招那边也复用 */
+    fun plausibleFen(fen: String): Boolean = plausible(fen)
+
+    private fun plausible(fen: String): Boolean {
+        val board = fen.substringBefore(' ')
+        var kingsR = 0
+        var kingsB = 0
+        var advisor = 0
+        var elephant = 0
+        var rook = 0
+        var cannon = 0
+        var pawn = 0
+        for (ch in board) {
+            when (ch) {
+                'K' -> kingsR++
+                'k' -> kingsB++
+                'A', 'a' -> advisor++
+                'B', 'b' -> elephant++
+                'R', 'r' -> rook++
+                'C', 'c' -> cannon++
+                'P', 'p' -> pawn++
+            }
+        }
+        if (!(kingsR == 1 && kingsB == 1 &&
+                advisor <= 4 && elephant <= 4 && rook <= 4 && cannon <= 4 && pawn <= 10)) return false
+        // 子力数量对了也可能是个假盘面：轮到我们走，对方却被将军 —— 现实里不可能出现，
+        // 说明识别把某个子认错了。这种 FEN 喂给 Pikafish 会让它直接退出（实测 19 次）。
+        return try {
+            val pos = Position(fen)
+            val opp = 1 - pos.side
+            !pos.inCheck(opp)
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun play(shot: AutoReader.Shot, mv: Int, src: String = "") {
@@ -438,6 +635,15 @@ object AutoDriver {
                     fen == before -> {
                         retry++
                         lastFen = ""
+                        // 兜底：结算页不一定会被判成「将死」（比如对手赢、认输、超时），
+                        // 这时点击落在结算页上什么也不会发生，盘面永远不变。
+                        // 实测 12:56 就这样空转了一分多钟，反复推同一手 i9g9。
+                        if (retry >= 3) {
+                            retry = 0
+                            status("同一手连续 3 次没生效，多半对局已结束")
+                            finishGame()
+                            return@post
+                        }
                         status(if (retry <= 3) "这一手没走成，重试第 $retry 次" else "连续没走成，放慢节奏")
                         later(if (retry <= 3) 300L else 2500L) { step() }
                     }
@@ -451,6 +657,15 @@ object AutoDriver {
                 }
             }
         }
+    }
+
+    /** 两串 FEN 的字符差；长度不同直接当作「全变了」 */
+    private fun fenDiff(a: String, b: String): Int {
+        if (a.isEmpty() || b.isEmpty()) return 99
+        if (a.length != b.length) return 99
+        var n = 0
+        for (i in a.indices) if (a[i] != b[i]) n++
+        return n
     }
 
     private fun hasBothKings(pos: Position): Boolean {
