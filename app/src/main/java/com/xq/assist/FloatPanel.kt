@@ -117,8 +117,9 @@ class FloatPanel(private val ctx: Context) {
         }
 
         collapsed = prefs.getBoolean("collapsed", false)
-        // 浮窗上「思Ns」点过的档位要记住，重开浮窗不能跳回默认
-        AutoDriver.thinkMs = prefs.getLong("thinkMs", AutoDriver.thinkMs).coerceIn(1000L, 20000L)
+        // 浮窗上「思Ns」点过的档位要记住，重开浮窗不能跳回默认。
+        // 旧键 thinkMs 存过一版「循环顺序排错」的值（点两下反而掉到 2s），换新键直接作废。
+        AutoDriver.thinkMs = AutoDriver.snapToLevel(prefs.getLong("thinkMs2", AutoDriver.thinkMs))
         AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()
 
         val t = TextView(ctx).apply {
@@ -221,16 +222,23 @@ class FloatPanel(private val ctx: Context) {
         }
         // 支招：一键读当前真机盘面 + 引擎算一手，结果直接进浮窗正文（不点棋盘）
         val btnHint = smallBtn("求招") { expand(); Adviser.ask(ctx) }
-        // 思考时长：点一下就在 2s / 5s / 10s 之间转。时间越长搜得越深，但每步也更慢。
-        fun thinkLabel(): String = "思" + (AutoDriver.thinkMs / 1000) + "s"
+        // 思考时长档位：点一下往下走一档，转圈。时间越长搜得越深，但每步也更慢。
+        // 1.5s≈d16 3s≈d20 5s≈d25 8s≈d27 12s≈d29（真机实测，8 核 6 线程 128MB 哈希）
+        fun thinkLabel(): String {
+            val ms = AutoDriver.thinkMs
+            return if (ms % 1000L == 0L) "思" + (ms / 1000) + "s" else "思" + String.format("%.1f", ms / 1000.0) + "s"
+        }
         var btnThinkRef: TextView? = null
         val btnThink = smallBtn(thinkLabel()) {
-            AutoDriver.thinkMs = when {
-                AutoDriver.thinkMs <= 2000L -> 5000L
-                AutoDriver.thinkMs <= 5000L -> 10000L
-                else -> 2000L
+            val lv = AutoDriver.THINK_LEVELS
+            var idx = 0
+            var best = Long.MAX_VALUE
+            for (i in lv.indices) {
+                val d = Math.abs(lv[i] - AutoDriver.thinkMs)
+                if (d < best) { best = d; idx = i }
             }
-            prefs.edit().putLong("thinkMs", AutoDriver.thinkMs).apply()
+            AutoDriver.thinkMs = lv[(idx + 1) % lv.size]
+            prefs.edit().putLong("thinkMs2", AutoDriver.thinkMs).apply()
             AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()   // 支招跟自动用同一个档位
             btnThinkRef?.text = thinkLabel()
         }

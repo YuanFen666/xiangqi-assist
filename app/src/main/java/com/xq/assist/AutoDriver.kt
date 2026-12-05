@@ -87,6 +87,19 @@ object AutoDriver {
     /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
     /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
     var thinkMs: Long = 5000L
+    /** 思考时长档位（毫秒），浮窗「思 Ns」按钮就在这几档里转。 */
+    val THINK_LEVELS = longArrayOf(1500L, 3000L, 5000L, 8000L, 12000L)
+
+    /** 把任意毫秒值吸附到最接近的档位（老版本存进来的、滑杆拖出来的都归到档位上） */
+    fun snapToLevel(ms: Long): Long {
+        var best = THINK_LEVELS[0]
+        var d = Math.abs(THINK_LEVELS[0] - ms)
+        for (v in THINK_LEVELS) {
+            val e = Math.abs(v - ms)
+            if (e < d) { d = e; best = v }
+        }
+        return best
+    }
     /** 盘面没变时的轮询间隔 */
     var pollMs: Long = 1100L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */

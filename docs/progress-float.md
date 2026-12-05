@@ -463,3 +463,41 @@ AutoDriver 出招 f5f4（自研 d7）
 记住上次选的（`prefs` 键 `thinkMs`），应用里那根滑杆也同步同一档位。
 参考量级（同一开局实测）：2s/2线程≈d18–19，5s/6线程=d23，10s≈d25 但每步等待明显变长。
 JJ 的脚本/低级 AI 大概 d10–d14，d18 以上就压着打了 —— 臭棋跟时长无关。
+
+## 2026-12-05 晚：「又走臭棋」的两个真因
+
+### 1. Pikafish 因「非法兵位」自杀 → 全程退回自研 d7
+用户一句「臭棋」背后是引擎**直接退出**，日志铁证：
+`info string CRITICAL ERROR: Command position fen ... failed. Reason: Unsupported position. BLACK pawn(s) on invalid positions.` → `Pikafish 进程退出` → `出招（自研 d7）`。
+
+Pikafish 的位置校验来自 NNUE 特征表 `src/nnue/features/k6h4.h` 的 `ValidBB`，定义见
+`src/bitboard.h:63-66`：
+```
+constexpr Bitboard PawnBB[2] = {
+    HalfBB[BLACK] | ((Rank3BB | Rank4BB) & PawnFileBB),
+    HalfBB[WHITE] | ((Rank6BB | Rank5BB) & PawnFileBB)};
+```
+即 **黑卒只能在「过河前两行(行3/4)的偶数线」或「行5~9 任意线」**，红兵对称。识别偶尔把红兵认成黑卒、或兵落在奇线，引擎就 `PositionSetError` 后 `exit`。
+
+修法（`app/src/main/java/com/xq/assist/AutoDriver.kt`）：出招前先 `strictIllegalFen(fen)` 预检——
+士/将/象位置（含九宫）、兵位都查；只坏在兵上就 `repaintPawn()` 把该兵换色再验（红黑互认是识别层最常见的错），
+能修好就用修好的盘面喂引擎，修不好就 `badCount++` 重读，**绝不把非法局面交给 Pikafish**。
+支招同理：`plausibleFen = plausible && strictIllegalFen == null`。
+
+### 2. 「思」按钮循环顺序写错：点两下从 5s 掉到 2s
+第一版浮窗档位是 `<=2000→5000; <=5000→10000; else→2000`，从 5000 点两下落到 **2000ms**，还写进了 prefs，
+于是每步只有 2 秒。同机同局面实测（6 线程/128MB，`/data/local/tmp/pikafish`）：
+
+| movetime | 深度 | score |
+| --- | --- | --- |
+| 2000 ms | d20 | cp -30 |
+| 5000 ms | d23 | cp -17 |
+
+现在改成 5 档升序 `1500 / 3000 / 5000 / 8000 / 12000`（`AutoDriver.THINK_LEVELS`），默认 **5000ms**，
+按钮直接显示 `思5s`，点一下进下一档并环绕；prefs 键换成 `thinkMs2`（旧键里存着的 2000ms 直接作废），
+读回时用 `AutoDriver.snapToLevel()` 吸附到最近的档位。主界面滑杆与浮窗档位共用同一个 `thinkMs`。
+
+### 装机后自检
+- `adb install -r app/build/outputs/apk/release/app-release.apk` → `am force-stop` → `am start` → 重开无障碍（覆盖安装不会丢悬浮窗授权）。
+- 主界面应显示 `思考 5000 ms`；浮窗按钮行是 `读屏 / 求招 / 思5s / 自动` 四个。
+- 点 `思5s` 一次 → `思8s` 且主界面同步 `思考 8000 ms`（已实测通过）。
