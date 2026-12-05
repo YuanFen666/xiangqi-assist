@@ -104,13 +104,13 @@ class FloatPanel(private val ctx: Context) {
         val dm = ctx.resources.displayMetrics
         val density = dm.density
         fun dp(v: Int) = (v * density).toInt()
-        val cardW = dp(230)
+        val cardW = dp(186)
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setPadding(dp(10), dp(7), dp(10), dp(8))
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#E6181A20"))      // 半透明深色
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
@@ -120,7 +120,7 @@ class FloatPanel(private val ctx: Context) {
 
         val t = TextView(ctx).apply {
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 15f
+            textSize = 13.5f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = "象棋助手"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -128,10 +128,10 @@ class FloatPanel(private val ctx: Context) {
         // 显式的展开/收起按钮：拖动手柄和它都在标题行上，正文区域专门留给滑动
         val tog = TextView(ctx).apply {
             text = if (collapsed) "展开" else "收起"
-            textSize = 11f
+            textSize = 10.5f
             tf?.let { setTypeface(it) }
             setTextColor(Color.parseColor("#9AA0A6"))
-            setPadding(dp(10), dp(2), dp(0), dp(2))
+            setPadding(dp(8), dp(1), dp(0), dp(1))
             setOnClickListener { setCollapsed(!collapsed) }
         }
         val titleRow = LinearLayout(ctx).apply {
@@ -143,14 +143,14 @@ class FloatPanel(private val ctx: Context) {
         toggle = tog
         val b = TextView(ctx).apply {
             setTextColor(Color.parseColor("#E8EAED"))
-            textSize = 12.5f
+            textSize = 11.5f
             tf?.let { setTypeface(it) }
-            setLineSpacing(dp(2).toFloat(), 1f)
+            setLineSpacing(dp(1).toFloat(), 1f)
             // 不再截断：正文放进 ScrollView，超长就上下滑（最多 200dp 高）
             text = HintBus.text.ifEmpty { "等待读盘…" }
         }
         // 可滚动的正文：支招的主变有时很长，截断会看不全
-        val sv = MaxScrollView(ctx, dp(150)).apply {
+        val sv = MaxScrollView(ctx, dp(112)).apply {
             addView(b)
             isVerticalScrollBarEnabled = true
             visibility = if (collapsed) View.GONE else View.VISIBLE
@@ -164,17 +164,17 @@ class FloatPanel(private val ctx: Context) {
         // 一行小按钮：读屏 / 求招 / 自动 —— 让「点开应用 → 浮窗出来 → 点自动」只用两次点击
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         fun smallBtn(label: String, on: () -> Unit): TextView = TextView(ctx).apply {
             text = label
-            textSize = 11.5f
+            textSize = 10.5f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             setTextColor(Color.parseColor("#FFD54F"))
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = dp(7).toFloat()
                 setColor(Color.parseColor("#2A2416"))
                 setStroke(dp(1), Color.parseColor("#66FFD54F"))
             }
@@ -227,7 +227,7 @@ class FloatPanel(private val ctx: Context) {
         // 默认贴在右侧、屏幕 30% 高处；有历史位置就还原
         val defX = (dm.widthPixels - cardW).coerceAtLeast(0)
         // 默认停在棋盘下方空白处：那儿不挡棋，抓屏时不用藏，浮窗就不会闪
-        val defY = (dm.heightPixels - (150 * dm.density).toInt()).coerceAtLeast(0)
+        val defY = (dm.heightPixels - (172 * dm.density).toInt()).coerceAtLeast(0)
         val lp = WindowManager.LayoutParams(
             cardW,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -378,9 +378,9 @@ class FloatPanel(private val ctx: Context) {
                 val dm = ctx.resources.displayMetrics
                 // 用固定估值而不是实测高度：挪的这一刻面板可能正收起着，实测只有标题那么高，
                 // 于是算出来的位置偏低，展开后整排按钮被屏幕底边裁掉（实测踩过）。
-                val h = (200 * dm.density).toInt()
+                val h = (172 * dm.density).toInt()
                 // 放在屏高 74% 处：棋盘下沿大约就在这里，再往下会被屏幕底边裁掉按钮。
-                lp.y = (dm.heightPixels - h - (8 * dm.density).toInt()).coerceAtLeast(0)
+                lp.y = (dm.heightPixels - h - (2 * dm.density).toInt()).coerceAtLeast(0)
                 wm.updateViewLayout(r, lp)
                 // 这是自动挪的临时位置，不写进 prefs，免得下次启动浮窗被裁在屏幕外
                 refreshRect(r)

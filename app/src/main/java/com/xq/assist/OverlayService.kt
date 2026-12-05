@@ -12,18 +12,22 @@ object HintBus {
 
     fun publish(h: xq.Reason.Hint) {
         val sb = StringBuilder()
-        sb.append(h.chinese).append("   (").append(h.ucci).append(")\n")
-        sb.append(h.scoreText).append('\n')
-        // 评分那句话在 scoreText 里已经有了，理由里重复出现会白白撑高浮窗
+        // 第一行只留着法本身和一句局面判断：ucci 是给程序看的，人看只会占地方
+        sb.append(h.chinese).append("　").append(h.scoreText).append('\n')
+        // 主变放一行用箭头串起来，比原来「· 主变」和「预计」各写一遍清楚
+        if (h.pvChinese.isNotEmpty()) {
+            sb.append("主变：").append(h.pvChinese.joinToString(" → ")).append('\n')
+        }
+        // 理由只留真正补充信息的：评分那句、主变那句都已经在上面了
         val seen = HashSet<String>()
         seen.add(h.scoreText.trim())
         for (r in h.reasons) {
-            if (r.isBlank() || !seen.add(r.trim())) continue
-            sb.append("· ").append(r).append('\n')
-            if (seen.size >= 3) break
+            val k = r.trim()
+            if (k.isBlank() || k.startsWith("主变") || k.startsWith("预计") || !seen.add(k)) continue
+            sb.append("· ").append(k).append('\n')
+            if (seen.size >= 4) break
         }
-        if (h.pvChinese.isNotEmpty()) sb.append("预计：").append(h.pvChinese.joinToString("  "))
-        text = sb.toString()
+        text = sb.toString().trimEnd()
         listener?.invoke(text)
     }
 
