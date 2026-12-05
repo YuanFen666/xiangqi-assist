@@ -45,7 +45,9 @@ object BoardVision {
         val grid: Grid,
         val cells: List<Cell>,
         val unknown: Int,
-        val lowConfidence: Int
+        val lowConfidence: Int,
+        /** 上一步走的是哪个子（JJ 用白色光晕标出来）；0 表示没找到光晕 */
+        val lastMover: Char = 0.toChar()
     )
 
     private val RED_CHARS = "帥仕相俥傌炮兵帅仕相车马炮兵"
@@ -301,6 +303,11 @@ object BoardVision {
         return if (n < 25) 0.0 else sum / n
     }
 
+    /** 上一帧最亮的那圈光晕强度，调试/日志用 */
+    @Volatile
+    var lastGlow: Double = 0.0
+        private set
+
     fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>): Result? = read(argb, w, h, tpl, null)
 
     /**
@@ -517,7 +524,63 @@ object BoardVision {
         }
 
         low = cells.count { it.score < 0.55 }
-        return Result(fen(board), grid, cells, unknown, low)
+        // 上一步走的那个子带白环：分数最高的那一格就是它（其余子最多只有棋盘线的干扰）
+        var mover = 0.toChar()
+        var gBest = 0.0
+        for (c in cells) {
+            val gScore = glowAt(argb, w, h, c.cx, c.cy, 0.40 * minOf(grid.dx, grid.dy))
+            if (gScore > gBest) { gBest = gScore; mover = c.piece }
+        }
+        lastGlow = gBest
+        if (gBest < 0.15) mover = 0.toChar()
+        return Result(fen(board), grid, cells, unknown, low, mover)
+    }
+
+    /**
+     * 白色光晕强度：JJ 给「上一步走的子」套一圈浅色光环，环紧贴在棋子外沿外面。
+     *
+     * 两个坑（都实测过）：
+     *  1. 不能用绝对亮度：棋盘有明暗渐变（顶部、楚河一带偏亮），会把顶部的子全判成发光。
+     *     所以比「环上」和「环外更远一圈」的灰白比例之差 —— 光晕是局部环，背景是平的。
+     *  2. 红色环是另一种标记（可吃/被吃），强度比白环还高（实测 0.48 vs 0.31）。
+     *     用「红像素占比」把它排掉：白环 RGB 约 (125,135,145) 红占比 0%，红环红占比 50%+。
+     */
+    fun glowAt(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int, r: Double): Double {
+        fun ring(r0: Double, r1: Double): DoubleArray {
+            var gray = 0
+            var red = 0
+            var total = 0
+            var rad = r0
+            while (rad <= r1) {
+                var a = 0
+                while (a < 360) {
+                    val near = a % 90
+                    if (near > 8 && near < 82) {
+                        val x = (cx + rad * Math.cos(Math.toRadians(a.toDouble()))).toInt()
+                        val y = (cy + rad * Math.sin(Math.toRadians(a.toDouble()))).toInt()
+                        if (x in 1 until w - 1 && y in 1 until h - 1) {
+                            val c = argb[y * w + x]
+                            val cr = (c shr 16) and 0xFF
+                            val cg = (c shr 8) and 0xFF
+                            val cb = c and 0xFF
+                            val mx = maxOf(cr, cg, cb)
+                            val mn = minOf(cr, cg, cb)
+                            total++
+                            if (mn >= 100 && mx - mn <= 50) gray++
+                            if (cr - cb >= 60 && cr >= 120) red++
+                        }
+                    }
+                    a += 4
+                }
+                rad += 2.0
+            }
+            if (total == 0) return doubleArrayOf(0.0, 0.0)
+            return doubleArrayOf(gray.toDouble() / total, red.toDouble() / total)
+        }
+        val inner = ring(r * 1.24, r * 1.46)
+        val outer = ring(r * 1.70, r * 1.92)
+        if (inner[1] > 0.25) return 0.0
+        return (inner[0] - outer[0]).coerceAtLeast(0.0)
     }
 
     /**

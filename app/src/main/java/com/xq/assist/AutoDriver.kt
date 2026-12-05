@@ -35,7 +35,7 @@ object AutoDriver {
     private const val JJ_PKG = "cn.jj.chess"
 
     /** 标准开局（红在下）。执黑时第一手是红方走，我们不能抢着动 */
-    private const val OPENING_FEN = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR"
+    private const val OPENING_FEN = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR"
 
     /** 结算界面「再来一局」按钮中心（1240x2772 实测：预览 (413,1560) × 1.505） */
     private const val BTN_REMATCH_X = 621f
@@ -253,12 +253,29 @@ object AutoDriver {
                 }
                 badCount = 0
                 val mine = sideOf(shot.grid)
+                // 轮到谁：拿上一帧和这一帧比，谁的子「多出现一个」就是谁刚走完，接下来轮到另一方。
+                // 比看光晕稳：JJ 的红环（可吃/被吃）和白环（上一步）亮度差很小，图上分不开。
+                val mover = if (lastFen.isEmpty()) 0 else moverOf(lastFen, shot.fen)
+                val turn = when (mover) {
+                    Pc.RED -> Pc.BLACK
+                    Pc.BLACK -> Pc.RED
+                    else -> 0
+                }
+                if (turn != 0 && turn != mine) {
+                    // 对手刚走完、还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
+                    stillCount = 0
+                    lastSeenFen = shot.fen
+                    status("等对手走（" + (if (mover == Pc.RED) "红" else "黑") + "方刚走）")
+                    later(pollMs) { step() }
+                    return@post
+                }
                 if (mine == Pc.BLACK && lastFen.isEmpty() &&
                     shot.fen.substringBefore(' ') == OPENING_FEN
                 ) {
-                    // 执黑开局：红方还没走，先等。否则我们会去点对手的红子，JJ 拒收，
-                    // 连点 3 次就被误判成「本局结束」（2026-12-05 实测）
+                    // 开局第一帧：还没有上一帧可比，执黑时红方还没走，先等
                     lastFen = shot.fen
+                    stillCount = 0
+                    lastSeenFen = shot.fen
                     status("执黑，等红方先走")
                     later(pollMs) { step() }
                     return@post
@@ -690,6 +707,44 @@ object AutoDriver {
             if (Pc.side(p) == Pc.RED) red = true else black = true
         }
         return red && black
+    }
+
+    /**
+     * 上一帧 → 这一帧，谁走了一步。返回 Pc.RED / Pc.BLACK，判断不出来返回 0。
+     *
+     * 判据是「落点」：一步棋只有落点那一格会从空（或敌方子）变成走子方的子。
+     * 吃子时起点消失、落点的敌子消失、落点出现自己的子 —— 按「出现」计数仍然是 1:0，
+     * 按「涉及的颜色」计数就会变成 2:1 而误判。
+     */
+    private fun moverOf(prevFen: String, curFen: String): Int {
+        val a = fenBoard(prevFen)
+        val b = fenBoard(curFen)
+        if (a.size != 90 || b.size != 90) return 0
+        var red = 0
+        var black = 0
+        for (i in 0 until 90) {
+            val q = b[i]
+            if (q == ' ' || q == a[i]) continue
+            if (q.isUpperCase()) red++ else black++
+        }
+        if (red == 1 && black == 0) return Pc.RED
+        if (black == 1 && red == 0) return Pc.BLACK
+        return 0
+    }
+
+    /** FEN 的棋盘部分 → 90 格字符（第 0 格 = 黑方底线左端） */
+    private fun fenBoard(fen: String): CharArray {
+        val out = CharArray(90) { ' ' }
+        val rows = fen.substringBefore(' ').split('/')
+        if (rows.size != 10) return CharArray(0)
+        var i = 0
+        for (row in rows) {
+            for (ch in row) {
+                if (i >= 90) break
+                if (ch.isDigit()) i += ch - '0' else out[i++] = ch
+            }
+        }
+        return out
     }
 
     /**

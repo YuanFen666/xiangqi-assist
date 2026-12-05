@@ -41,6 +41,13 @@ fun main(args: Array<String>) {
         }
     }
     println("FEN: ${res.fen} w")
+    println("光晕最大=" + "%.3f".format(BoardVision.lastGlow) + " 上一步=" + (if (res.lastMover == 0.toChar()) "无" else res.lastMover.toString()))
+    if (args.size > 2 && args[2] == "glow") {
+        val rr0 = 0.40 * minOf(res.grid.dx, res.grid.dy)
+        for (c in res.cells.sortedByDescending { BoardVision.glowAt(argb, w, h, it.cx, it.cy, rr0) }.take(6)) {
+            println("  glow (" + c.file + "," + c.rank + ") " + c.piece + " = " + "%.3f".format(BoardVision.glowAt(argb, w, h, c.cx, c.cy, rr0)))
+        }
+    }
     for (c in res.cells.sortedWith(compareBy({ it.rank }, { it.file }))) {
         println("  (${c.file},${c.rank}) ${c.piece}  cx=${c.cx} cy=${c.cy}  score=${"%.3f".format(c.score)}  bright=${"%.2f".format(c.bright)}")
     }
