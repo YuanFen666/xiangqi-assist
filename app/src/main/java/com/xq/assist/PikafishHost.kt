@@ -53,10 +53,17 @@ object PikafishHost {
                 if (!nn.exists() || nn.length() < MIN_NNUE) extract(ctx, "pik/$NNUE", nn)
                 val e = UciEngine(bin, dir, NNUE)
                 e.logger = { m -> LogFile.w("Pikafish", m) }
-                // 内存要省着用：JJ 是 Unity 大进程，Pikafish 再吃 64MB 哈希 + 双线程栈，
-                // 12:56 那次思考了 13 秒后直接没了（NNUE 50MB + Hash 64MB，被系统回收）。
-                // 单线程 + 16MB 哈希，d18 仍然稳，内存峰值降一半。
-                if (!e.start(threads = 1, hashMb = 16, readyTimeoutMs = 20_000)) {
+                // 强度：8 核机器上用 4 线程（留一半给 JJ 的 Unity 渲染和你自己的操作），
+                // 64MB 哈希够开局到中局留下完整置换表。实测 d18 只要 0.8 秒，
+                // 开 4 线程 + 3 秒思考能稳定到 d22~d25，棋力比单线程 d18 高一截。
+                // 真机实测（i5 之外的这颗 8 核骁龙，5 秒一手）：
+                //   4 线程 nps 707k / 6 线程 795k / 8 线程 938k，深度 4 线程 d20、6 线程 d23、8 线程 d21。
+                // 8 线程把小核也塞满，深度反而不稳；6 线程是甜点。哈希 128MB 够开中局（hashfull 约 170/1000）。
+                val cores = Runtime.getRuntime().availableProcessors()
+                val threads = when { cores >= 8 -> 6; cores >= 6 -> 4; cores >= 4 -> 2; else -> 1 }
+                val hashMb = if (cores >= 8) 128 else if (cores >= 4) 64 else 32
+                LogFile.w("Pikafish", "启动参数：线程=$threads 哈希=${hashMb}MB 核心=$cores")
+                if (!e.start(threads = threads, hashMb = hashMb, readyTimeoutMs = 20_000)) {
                     LogFile.w("Pikafish", "引擎启动失败（uci 握手没回），改用自研引擎")
                     e.quit()
                     disabled = true
@@ -78,7 +85,8 @@ object PikafishHost {
     fun analyze(ctx: Context, fen: String, ms: Long): UciEngine.Info? {
         return try {
             val e = engine(ctx) ?: return null
-            val info = e.analyze(fen, depth = 22, movetimeMs = ms)
+            // 深度上限放到 30：正常情况下是 movetime 先到，depth 只是防呆，避免残局里无限搜
+            val info = e.analyze(fen, depth = 30, movetimeMs = ms)
             // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
             // 否则 eng 指向一个已死对象，会一直退回自研引擎。
             if (!e.isRunning) {

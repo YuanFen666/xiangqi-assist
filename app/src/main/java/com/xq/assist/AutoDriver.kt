@@ -85,7 +85,8 @@ object AutoDriver {
     private var beatNote = "空闲"
 
     /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
-    var thinkMs: Long = 800L
+    /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
+    var thinkMs: Long = 5000L
     /** 盘面没变时的轮询间隔 */
     var pollMs: Long = 1100L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
@@ -284,31 +285,11 @@ object AutoDriver {
                 val mine = sideOf(shot.grid)
                 // 合法局面里「不该走的那方」不可能被将军：对方被将军 ⇒ 现在是对手的回合（他必须应招）。
                 // 以前这种情况会被 plausible() 判成「盘面不合理」并一路重读到停，真机上就是这么卡死的。
-                val oppInCheck = try { pos.inCheck(1 - mine) } catch (t: Throwable) { false }
-                if (oppInCheck) {
-                    // 只在「同一盘面」上累计，盘面一变说明对手动过了，计数清零
-                    if (shot.fen != oppCheckFen) {
-                        oppCheckFen = shot.fen
-                        oppCheckCount = 0
-                    }
-                    oppCheckCount++
-                    if (oppCheckCount >= 25) {
-                        oppCheckCount = 0
-                        status("对方持续被将军且盘面没变（约 30 秒），多半识别有误，先停自动")
-                        finishGame()
-                        return@post
-                    }
-                    if (oppCheckCount % 12 == 0) {
-                        checkSettlementOrStop(hardStop = false)
-                        return@post
-                    }
-                    stillCount = 0
-                    lastSeenFen = shot.fen
-                    status("对方被将军，等对方应招")
-                    later(pollMs) { step() }
-                    return@post
-                }
-                oppCheckCount = 0
+                // 「将军」是最硬的轮次证据：非走子方不可能被将军，所以哪一方被将军，
+                // 就一定是那一方要走（他必须应招）。差分可能因为识别噪声出错，这条基本不会。
+                // 以前这里写成「对方被将军就等着」，一读错就白等 30 秒再停，改成用来自证轮次。
+                val chkMine = try { pos.inCheck(mine) } catch (t: Throwable) { false }
+                val chkOpp = try { pos.inCheck(1 - mine) } catch (t: Throwable) { false }
                 // 轮到谁：**只在盘面真的变了的时候重算**，其余时候沿用上一次的结论。
                 // 以前每帧都拿 lastFen 重算，而 lastFen 只在「我方落子后」才更新，于是开局第一帧
                 // 跟一个还没画全的旧帧比，差出一个红子就永远认成「红方刚走」，执红时一步不动。
@@ -324,6 +305,15 @@ object AutoDriver {
                     waitSince = 0L
                     LogFile.w(TAG, "盘面变化 mover=${if (mv == Pc.RED) "红" else if (mv == Pc.BLACK) "黑" else "?"} 轮到=${if (turnFor == Pc.RED) "红" else "黑"}")
                     lastFen = shot.fen
+                }
+                if (chkMine != chkOpp) {
+                    val byCheck = if (chkMine) mine else 1 - mine
+                    if (turnFor != byCheck) {
+                        LogFile.w(TAG, "按将军关系纠正轮次：轮到${if (byCheck == Pc.RED) "红" else "黑"}方（差分给的是${if (turnFor == Pc.RED) "红" else if (turnFor == Pc.BLACK) "黑" else "未知"}）")
+                    }
+                    turnFor = byCheck
+                    lastFen = shot.fen
+                    waitSince = 0L
                 }
                 if (turnFor == 0 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
                 if (turnFor != 0 && turnFor != mine) {

@@ -98,7 +98,7 @@ class GameController {
     var targets by mutableStateOf<Set<Int>>(emptySet())
     var lastMove by mutableStateOf(0)
     var message by mutableStateOf("点你的棋子选中，再点落点")
-    var thinkMs by mutableIntStateOf(1500)
+    var thinkMs by mutableIntStateOf(5000)
     var appCtx: android.content.Context? = null
     var autoHint by mutableStateOf(true)
     var auto by mutableStateOf(false)
@@ -427,7 +427,7 @@ fun App() {
                 Slider(
                     value = gc.thinkMs.toFloat(),
                     onValueChange = { gc.thinkMs = (it / 100f).roundToInt() * 100 },
-                    valueRange = 300f..5000f,
+                    valueRange = 300f..15000f,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
             }
