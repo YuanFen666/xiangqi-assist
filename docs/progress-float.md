@@ -240,3 +240,28 @@ java ... xq.pc.VisionMainKt <截图.png> <tpl.bin> cell 620 1553 52
 - SDK：`E:\system\Desktop\xq-tools\sdk`（platforms 34/35 + build-tools android-14）
 - 依赖仓库：`settings.gradle.kts` 里加了阿里云镜像并排在 google() 前面，否则 dl.google.com 下载 AGP 会 Read timed out
 - 签名：仓库里没有 jks，本地 `keytool -genkeypair -keystore xq-release.jks -alias xq -storepass xq2026pass -keypass xq2026pass` 生成并放到 `app/`（AGP 的 `file()` 相对 app 模块解析），签名变了所以装之前先 `adb uninstall com.xq.assist`
+
+### 2026-12-05 第三个根因：归一化之后「我方」判错了
+
+`BoardVision.read()` 把盘面归一成「红在下」之后，`mySide()` 还在按「帅/将在下面那一方就是我方」判断 ——
+归一之后红帅**永远**在下面，于是永远判成我方执红。执黑时会去点对手的红子，JJ 拒收，连点 3 次
+被 `finishGame()` 误判成「本局结束」。日志铁证：
+
+```
+AutoDriver 盘面 rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR 我方=红
+AutoDriver 出招 e2e6（自研 d6）
+AutoDriver 同一手连续 3 次没生效，多半对局已结束
+```
+
+改法（`app/src/main/java/com/xq/assist/AutoDriver.kt`）：
+
+```kotlin
+/** 翻转了就是执黑 —— 归一化时记下的 flipped 才是唯一可靠信号 */
+fun sideOf(g: BoardVision.Grid?): Int = if (g != null && g.flipped) Pc.BLACK else Pc.RED
+```
+
+- `AutoDriver.kt:252`、`AutoDriver.kt:598`、`Adviser.kt:76` 三处调用点全部换成 `sideOf(shot.grid)`。
+- 另外补一条：**执黑开局要先等红方走**。否则第一手就去动红子，同样会被拒。
+  `step()` 里判 `mine == Pc.BLACK && lastFen.isEmpty() && 盘面 == 标准开局` → 记下 `lastFen`、显示
+  「执黑，等红方先走」、继续轮询，等盘面变了再算。
+- `mySide(pos)` 保留作兜底（没有网格信息时才会用到）。

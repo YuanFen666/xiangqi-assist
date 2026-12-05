@@ -34,6 +34,9 @@ object AutoDriver {
     private const val TAG = "AutoDriver"
     private const val JJ_PKG = "cn.jj.chess"
 
+    /** 标准开局（红在下）。执黑时第一手是红方走，我们不能抢着动 */
+    private const val OPENING_FEN = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR"
+
     /** 结算界面「再来一局」按钮中心（1240x2772 实测：预览 (413,1560) × 1.505） */
     private const val BTN_REMATCH_X = 621f
     private const val BTN_REMATCH_Y = 2435f
@@ -249,7 +252,17 @@ object AutoDriver {
                     return@post
                 }
                 badCount = 0
-                val mine = mySide(pos)
+                val mine = sideOf(shot.grid)
+                if (mine == Pc.BLACK && lastFen.isEmpty() &&
+                    shot.fen.substringBefore(' ') == OPENING_FEN
+                ) {
+                    // 执黑开局：红方还没走，先等。否则我们会去点对手的红子，JJ 拒收，
+                    // 连点 3 次就被误判成「本局结束」（2026-12-05 实测）
+                    lastFen = shot.fen
+                    status("执黑，等红方先走")
+                    later(pollMs) { step() }
+                    return@post
+                }
                 pos.side = mine
                 LogFile.w(TAG, "盘面 ${shot.fen} 我方=${if (mine == Pc.RED) "红" else "黑"}")
                 val legal = IntArray(192)
@@ -595,7 +608,7 @@ object AutoDriver {
         // 会把对手走完的盘面当成基准，之后永远等不到变化，直接卡死（踩过一次）。
         val expected = try {
             val p = Position(before)
-            p.side = mySide(p)
+            p.side = sideOf(shot.grid)
             p.doMove(mv)
             p.toFen().substringBefore(' ')
         } catch (t: Throwable) {
@@ -680,7 +693,17 @@ object AutoDriver {
     }
 
     /**
-     * 底部就是我方：JJ 永远把玩家放在棋盘下方。
+     * 我方 = 屏幕下方那一方。
+     *
+     * 别再用「帅/将在下面」来判断：`BoardVision.read()` 已经把盘面归一成「红在下」（执黑时整盘
+     * 转 180°），归一之后红帅永远在下面，于是永远判成我方执红——执黑时会去走对手的红棋，
+     * JJ 拒收，连点 3 次就误判「本局结束」（2026-12-05 实测踩到）。
+     * 归一化时记下的 `flipped` 才是唯一可靠的信号：翻转了就是执黑。
+     */
+    fun sideOf(g: BoardVision.Grid?): Int = if (g != null && g.flipped) Pc.BLACK else Pc.RED
+
+    /**
+     * 兜底：没有网格信息时按帅/将位置猜（底部就是我方）。
      * 判据用「帅/将」而不是子数 —— 残局里底线可能已经空了（帅跑到宫顶），
      * 按子数数会把黑方误判成我方（踩过：帅在 rank 8、底线全空，判成黑方后连点 5 次都不成立）。
      */

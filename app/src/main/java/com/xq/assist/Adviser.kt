@@ -73,7 +73,7 @@ object Adviser {
                 return@readOnce
             }
             val pos = Position(shot.fen)
-            pos.side = mySide(pos)
+            pos.side = AutoDriver.sideOf(shot.grid)
             gc.loadFen(shot.fen, shot.low)
             gc.pos.side = pos.side
             // 粘性网格：这次读对了，自动下棋接下来可以直接复用，省一次定位
