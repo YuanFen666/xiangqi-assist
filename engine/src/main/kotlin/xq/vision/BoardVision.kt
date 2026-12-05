@@ -268,13 +268,19 @@ object BoardVision {
         return d / n
     }
 
-    /** 圆盘内红度：R-B 均值，> 阈值判红 */
+    /**
+     * 圆盘内红度：R-B 均值，> 阈值判红。
+     *
+     * 只取**内圈 62%**：JJ 的「上一步」「可吃」会在棋子外面套一圈暖色光晕，
+     * 按整圆采样会把黑子（尤其被高亮的黑车）判成红子（实测踩过）。内圈基本只有字形本身。
+     * 只统计暗像素（字形），亮像素是棋子白底。
+     */
     private fun redness(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int, R: Double): Double {
         var sum = 0.0
         var n = 0
-        val r = R.toInt()
+        val r = (R * 0.62).toInt()
         for (dy in -r..r) for (dx in -r..r) {
-            if (dx * dx + dy * dy > R * R) continue
+            if (dx * dx + dy * dy > r * r) continue
             val x = cx + dx; val y = cy + dy
             if (x < 0 || y < 0 || x >= w || y >= h) continue
             val c = argb[y * w + x]
@@ -282,11 +288,11 @@ object BoardVision {
             val g0 = (c shr 8) and 0xFF
             val b0 = c and 0xFF
             val lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
-            if (lum0 > 130) continue
+            if (lum0 > 120) continue
             sum += r0 - b0
             n++
         }
-        return if (n == 0) 0.0 else sum / n
+        return if (n < 25) 0.0 else sum / n
     }
 
     fun read(argb: IntArray, w: Int, h: Int, tpl: List<Template>): Result? {
@@ -317,6 +323,47 @@ object BoardVision {
             if (cand.first.count { it.score >= 0.60 } >= good.size) {
                 grid = g2
                 best = cand
+            }
+        }
+
+        // dy 兜底：投影偶尔把行距估大（实测 129.7 而真实约 119），最下面一两行整行漂出棋盘，
+        // 读出来就少一整行、我方被误判成对面，然后开始乱走。这里在行距附近暴力扫一遍，
+        // 取「认出来的子最多、总分最高」的那个网格。
+        run {
+            fun hits(list: List<Cell>) = list.count { it.score >= 0.60 }
+            fun sumOf(list: List<Cell>) = list.fold(0.0) { a, c -> a + c.score }
+            val broken = best.first.count { it.rank == 9 && it.score >= 0.60 } == 0 &&
+                best.first.count { it.score >= 0.60 } < 12
+            if (broken) {
+                val y0 = grid.ys[0]
+                val base = hits(best.first)
+                var bg = grid
+                var bc = best
+                var bs = -1.0
+                // 只在估计行距附近 ±12 像素扫，并且给 2.5 秒硬预算。
+                // 原来扫 100..146 全区间、每档都跑一遍完整 scan（90 格 × 32 模板 × 48×48），
+                // 残局里 broken 条件经常成立，一次 read 要几十秒——上层 9 秒超时后重发，
+                // 单线程识别队列越堆越长，整局就此停摆（这是「跑一阵突然不动」的真正原因）。
+                val dy0 = grid.dy.toInt()
+                val lo = maxOf(70, dy0 - 12)
+                val hi = minOf(170, dy0 + 12)
+                val t0 = System.currentTimeMillis()
+                for (dyi in lo..hi) {
+                    if (System.currentTimeMillis() - t0 > 2500L) break
+                    val ys = IntArray(10) { y0 + dyi * it }
+                    if (ys[9] >= h || ys[0] < 0) break
+                    val cand = scan(g, rb, w, h, grid.xs, ys, tpl)
+                    val n = hits(cand.first)
+                    if (n <= base) continue
+                    val sc = n * 2.0 + sumOf(cand.first)
+                    if (sc > bs) {
+                        bs = sc
+                        bg = Grid(grid.xs, ys)
+                        bc = cand
+                    }
+                }
+                grid = bg
+                best = bc
             }
         }
 
@@ -385,21 +432,10 @@ object BoardVision {
                 }
             }
         }
-        // 底线约束：0/9 行只可能是 車馬相仕帥（红黑各一套），不可能是兵/炮。
-        // JJ 的黑「車」和「卒」字形接近，常把底线两头的車读成卒，这里强制重判一次。
-        for (rank in intArrayOf(0, 9)) {
-            for (i in cells.indices) {
-                val c = cells[i]
-                if (c.rank != rank) continue
-                if (c.piece !in "PpCc") continue
-                val R0 = 0.40 * minOf(grid.dx, grid.dy)
-                val alt = bestMatch(g, rb, w, h, c.cx, c.cy, R0, tpl, exclude = setOf('P', 'p', 'C', 'c'))
-                if (alt.first != ' ' && alt.first !in "PpCc") {
-                    cells[i] = Cell(c.file, c.rank, c.cx, c.cy, alt.first, alt.second, c.bright)
-                    board[rank * 9 + c.file] = alt.first
-                }
-            }
-        }
+        // 这里原来有一条「底线约束」（认为 0/9 行不可能是兵/炮，强制重判），**已删除**：
+        // 红炮坐在对方底线是最常见的开局走法，那条规则会把「红炮」硬改成「車」。
+        // 实测代价：一局里 炮在 f9，被读成 R，引擎据此以为己方多一个车、还顺手把黑车判成红车，
+        // 之后连着十几步全是废棋。字形区分交给模板，位置合法性交给上层（对方无着可走就重读）。
         low = cells.count { it.score < 0.55 }
         return Result(fen(board), grid, cells, unknown, low)
     }

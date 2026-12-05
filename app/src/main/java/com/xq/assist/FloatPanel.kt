@@ -116,9 +116,19 @@ class FloatPanel(private val ctx: Context) {
         val core = AppCore
         val btnAuto = smallBtn(if (core.gc.auto) "自动✓" else "自动") {
             val c = core.gc
-            c.auto = !c.auto
-            AutoPlayer.toggle(c.auto)
-            c.message = if (c.auto) "已开启自动落子" else "已关闭自动落子"
+            // 真正的自动下棋：读盘 → 判我方 → 引擎出招 → 点屏幕 → 等对手 → 再读盘
+            AutoDriver.onStatus = { msg ->
+                c.message = msg
+                HintBus.plain(msg)
+                // 驱动自己停下（比如对局结束）时把按钮状态也复位
+                if (!AutoDriver.running && c.auto) {
+                    c.auto = false
+                    btnAutoRefresh?.invoke()
+                }
+            }
+            val on = AutoDriver.toggle(ctx)
+            c.auto = on
+            if (!on) AutoDriver.onStatus = null
             btnAutoRefresh?.invoke()
         }
         val btnRead = smallBtn("读屏") {
@@ -232,7 +242,7 @@ class FloatPanel(private val ctx: Context) {
         r.post {
             try {
                 r.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
-                android.util.Log.i("AutoTap", "浮窗可见=${!hidden}")
+                LogFile.w("AutoTap", "浮窗可见=${!hidden}")
             } catch (e: Exception) {
             }
         }

@@ -35,22 +35,36 @@ object PikafishHost {
             eng?.let { if (it.isRunning) return it }
             if (disabled) return null
             val dir = File(ctx.applicationContext.filesDir, "pik").apply { mkdirs() }
-            val bin = File(dir, BIN)
+            // Android 10 起禁止执行 app 私有目录里的文件（W^X），从 filesDir 里 exec 必失败。
+            // 所以二进制随 jniLibs 打进 APK，安装后落在 nativeLibraryDir，这个目录是可执行的。
+            val nativeBin = File(ctx.applicationContext.applicationInfo.nativeLibraryDir, "libpikafish.so")
+            val bin = if (nativeBin.exists() && nativeBin.length() > 500_000) {
+                LogFile.w("Pikafish", "用 nativeLibraryDir 里的二进制 ${nativeBin.absolutePath}")
+                nativeBin
+            } else {
+                val f = File(dir, BIN)
+                LogFile.w("Pikafish", "nativeLibraryDir 没有，退回解包到 ${f.absolutePath}")
+                if (!f.exists() || f.length() < 500_000) extract(ctx, "pik/$BIN", f)
+                f.setExecutable(true, false)
+                f
+            }
             val nn = File(dir, NNUE)
             return try {
-                if (!bin.exists() || bin.length() < 500_000) extract(ctx, "pik/$BIN", bin)
                 if (!nn.exists() || nn.length() < MIN_NNUE) extract(ctx, "pik/$NNUE", nn)
-                bin.setExecutable(true, false)
                 val e = UciEngine(bin, dir, NNUE)
+                e.logger = { m -> LogFile.w("Pikafish", m) }
                 if (!e.start(threads = 2, hashMb = 64, readyTimeoutMs = 20_000)) {
+                    LogFile.w("Pikafish", "引擎启动失败（uci 握手没回），改用自研引擎")
                     e.quit()
                     disabled = true
                     null
                 } else {
+                    LogFile.w("Pikafish", "引擎已就绪：$bin")
                     eng = e
                     e
                 }
             } catch (t: Throwable) {
+                LogFile.w("Pikafish", "引擎初始化异常：${t}")
                 disabled = true
                 null
             }

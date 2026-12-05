@@ -42,6 +42,9 @@ class UciEngine(
 
     val isRunning: Boolean get() = alive.get()
 
+    /** 调试用：引擎的非 info 输出与退出原因都往这里打（app 侧接到 LogFile） */
+    var logger: ((String) -> Unit)? = null
+
     fun start(threads: Int = 2, hashMb: Int = 64, readyTimeoutMs: Long = 15000): Boolean {
         if (alive.get()) return true
         val pb = ProcessBuilder(exe.absolutePath)
@@ -52,11 +55,20 @@ class UciEngine(
         stdin = BufferedWriter(OutputStreamWriter(p.outputStream, Charsets.UTF_8))
         lines.clear()
         Thread {
+            val tail = ArrayDeque<String>()
             try {
-                BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).forEachLine { lines.offer(it) }
+                BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).forEachLine {
+                    lines.offer(it)
+                    if (!it.startsWith("info ")) {
+                        tail.addLast(it)
+                        if (tail.size > 15) tail.removeFirst()
+                        logger?.invoke("out: $it")
+                    }
+                }
             } catch (_: Exception) {
             } finally {
                 alive.set(false)
+                logger?.invoke("进程退出，最后输出：${tail.joinToString(" | ")}")
             }
         }.apply { isDaemon = true; name = "pikafish-reader" }.start()
         alive.set(true)

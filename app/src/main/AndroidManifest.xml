@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 只用于「检查更新」：拉取 GitHub Releases 并下载新 APK，不用于下棋 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -14,6 +15,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:extractNativeLibs="true"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
@@ -36,6 +38,16 @@
         <service
             android:name=".OverlayService"
             android:exported="false" />
+
+        <!-- 防冻结：ColorOS 会把后台的我们整个停摆，前台服务是唯一的白名单途径 -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="overlay_assistant_keep_alive" />
+        </service>
 
 
         <!-- 自动落子：无障碍服务，用 dispatchGesture 点起点/终点 -->

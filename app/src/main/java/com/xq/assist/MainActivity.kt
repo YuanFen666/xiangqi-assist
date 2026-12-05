@@ -480,6 +480,8 @@ fun App() {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LogFile.init(this)
+        Watchdog.start()
         setContent { App() }
     }
 }

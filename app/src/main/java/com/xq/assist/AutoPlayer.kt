@@ -26,7 +26,26 @@ import kotlin.random.Random
  */
 class AutoTapService : AccessibilityService() {
 
+    /** 截图回调专用线程池：每次 new 一个会漏线程（实测 pool-13/14/15 越堆越多） */
+    private val shotExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** 发请求用的线程池：takeScreenshot 卡死时不连累后续请求 */
+    private val shotIssue = java.util.concurrent.Executors.newCachedThreadPool()
+    /** 还没回调的抓屏请求数：ColorOS 会串行化截图，堆多了必然卡住 */
+    private val shotPending = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /**
+     * 所有「读窗口树」的活都放这个线程。
+     *
+     * rootInActiveWindow 是**同步 binder 调用**，JJ 是 Unity 大进程，主线程上调用它
+     * 会卡到几百毫秒甚至永久（实测主线程卡死 5 分钟、日志断在「读屏开始」，就是它）。
+     * 所以：主线程一律不碰窗口树，改成缓存包名 + 后台线程读。
+     */
+    private val bgExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     private val main = Handler(Looper.getMainLooper())
+
+    /** 当前前台包名，靠无障碍事件刷新（事件在主线程但只读字符串，不碰窗口树） */
+    @Volatile private var lastPkg: String = ""
 
     /**
      * 事件不一定送达（实测 ColorOS 有时根本不发窗口事件），所以再加一条兜底：
@@ -35,16 +54,11 @@ class AutoTapService : AccessibilityService() {
      */
     private val pollRunnable = object : Runnable {
         override fun run() {
-            try {
-                val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-                if (pm.isInteractive) {
-                    val root = rootInActiveWindow
-                    val pkg = root?.packageName?.toString() ?: ""
-                    if (PROMPT_PKGS.any { pkg.contains(it) }) {
-                        if (clickKeepEnabled()) android.util.Log.i("AutoTap", "轮询点掉提示 pkg=$pkg")
-                    }
+            val pkg = lastPkg
+            if (PROMPT_PKGS.any { pkg.contains(it) }) {
+                bgExec.execute {
+                    if (clickKeepEnabled()) LogFile.w("AutoTap", "轮询点掉提示 pkg=$pkg")
                 }
-            } catch (t: Throwable) {
             }
             main.postDelayed(this, 700L)
         }
@@ -53,6 +67,8 @@ class AutoTapService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         inst = this
+        LogFile.init(this)
+        Watchdog.start()
         AutoPlayer.attach(this)
         // 浮窗走单例，和无障碍解耦：服务连上只是「顺手确认它在」，不是它存在的条件
         FloatHost.ensure(this)
@@ -61,11 +77,21 @@ class AutoTapService : AccessibilityService() {
         val h = Handler(Looper.getMainLooper())
         for (delay in longArrayOf(600L, 1500L, 3000L, 6000L)) {
             h.postDelayed({
-                if (clickKeepEnabled()) android.util.Log.i("AutoTap", "启动后主动点掉提示")
+                bgExec.execute {
+                    if (clickKeepEnabled()) LogFile.w("AutoTap", "启动后主动点掉提示")
+                }
             }, delay)
         }
         main.removeCallbacks(pollRunnable)
         main.postDelayed(pollRunnable, 500L)
+        // 事件有时不送达（尤其从桌面直接切回 JJ），每 8 秒后台补读一次前台包名
+        val refresher = object : Runnable {
+            override fun run() {
+                refreshFgPackage()
+                main.postDelayed(this, 30000L)
+            }
+        }
+        main.postDelayed(refresher, 2000L)
     }
 
     override fun onDestroy() {
@@ -87,15 +113,24 @@ class AutoTapService : AccessibilityService() {
      */
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = e.packageName?.toString() ?: return
+        // 我们自己的浮窗也会变成「活动窗口」，点一下按钮就把 lastPkg 写成 com.xq.assist，
+        // 前台守卫随即误判「不在 JJ」——所以自家包名一律不记。
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg.isNotEmpty() && pkg != packageName
+        ) {
+            lastPkg = pkg
+        }
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (PROMPT_PKGS.none { pkg.contains(it) }) return
-        android.util.Log.i("AutoTap", "收到系统窗口事件 pkg=$pkg root=${rootInActiveWindow != null}")
-        // 弹窗刚出来时窗口还没画完，rootInActiveWindow 可能还是旧窗口：多试几次
-        val h = Handler(Looper.getMainLooper())
+        LogFile.w("AutoTap", "收到系统窗口事件 pkg=$pkg")
+        // 弹窗刚出来时窗口还没画完，rootInActiveWindow 可能还是旧窗口：多试几次。
+        // 全部丢到后台线程，主线程绝不碰窗口树。
         for (delay in longArrayOf(0L, 350L, 800L, 1500L)) {
-            h.postDelayed({
-                if (clickKeepEnabled()) android.util.Log.i("AutoTap", "已点掉 ColorOS 无障碍提示")
+            main.postDelayed({
+                bgExec.execute {
+                    if (clickKeepEnabled()) LogFile.w("AutoTap", "已点掉 ColorOS 无障碍提示")
+                }
             }, delay)
         }
     }
@@ -116,7 +151,7 @@ class AutoTapService : AccessibilityService() {
                 n.getBoundsInScreen(r)
                 if (r.width() > 0 && r.height() > 0) {
                     dispatchTap(r.centerX().toFloat(), r.centerY().toFloat())
-                    android.util.Log.i("AutoTap", "按坐标点「保持开启」 ${r.centerX()},${r.centerY()}")
+                    LogFile.w("AutoTap", "按坐标点「保持开启」 ${r.centerX()},${r.centerY()}")
                     return true
                 }
                 var p: android.view.accessibility.AccessibilityNodeInfo? = n
@@ -124,7 +159,7 @@ class AutoTapService : AccessibilityService() {
                 while (p != null && depth++ < 6) {
                     if (p.isClickable) {
                         val ok = p.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                        android.util.Log.i("AutoTap", "点击「保持开启」=> $ok")
+                        LogFile.w("AutoTap", "点击「保持开启」=> $ok")
                         if (ok) return true
                     }
                     p = p.parent
@@ -146,6 +181,30 @@ class AutoTapService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    /** 当前前台包名（缓存值，不碰窗口树——主线程调用它是安全的） */
+    fun fgPackage(): String = lastPkg
+
+    /** 主动刷新一次前台包名（后台线程读窗口树，结果回主线程） */
+    fun refreshFgPackage(cb: ((String) -> Unit)? = null) {
+        bgExec.execute {
+            var p = ""
+            try {
+                // 只认「应用窗口」，跳过我们自己的无障碍浮窗（TYPE_ACCESSIBILITY_OVERLAY）
+                val ws = windows
+                val app = ws?.firstOrNull {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+                p = app?.root?.packageName?.toString() ?: ""
+            } catch (t: Throwable) {
+            }
+            if (p.isEmpty()) {
+                p = try { rootInActiveWindow?.packageName?.toString() ?: "" } catch (t: Throwable) { "" }
+            }
+            if (p.isNotEmpty() && p != packageName) lastPkg = p
+            if (cb != null) main.post { cb(p) }
+        }
+    }
+
     companion object {
         @Volatile private var inst: AutoTapService? = null
         fun current(): AutoTapService? = inst
@@ -160,18 +219,43 @@ class AutoTapService : AccessibilityService() {
         if (android.os.Build.VERSION.SDK_INT < 30) {
             onResult(null); return
         }
-        val ex = java.util.concurrent.Executors.newSingleThreadExecutor()
-        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, ex, object : TakeScreenshotCallback {
+        val left = shotPending.get()
+        if (left >= 2) {
+            // 上一次请求还没回调：ColorOS 的截图通道已经卡住，继续排队只会雪上加霜
+            LogFile.w("AutoTap", "抓屏通道卡住（未回调 $left 个），本帧跳过")
+            onResult(null); return
+        }
+        val cb = object : TakeScreenshotCallback {
             override fun onSuccess(res: ScreenshotResult) {
+                shotPending.decrementAndGet()
                 val bmp = try {
                     Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)
                         ?.copy(Bitmap.Config.ARGB_8888, false)
                 } catch (e: Exception) { null }
                 try { res.hardwareBuffer.close() } catch (e: Exception) {}
+                LogFile.w("AutoTap", "抓屏回调 成功 bmp=${bmp != null}")
                 onResult(bmp)
             }
-            override fun onFailure(errorCode: Int) { onResult(null) }
-        })
+            override fun onFailure(errorCode: Int) {
+                shotPending.decrementAndGet()
+                LogFile.w("AutoTap", "抓屏回调 失败 code=$errorCode")
+                onResult(null)
+            }
+        }
+        // takeScreenshot 的 binder 调用在 ColorOS 上会**永久阻塞**（实测主线程卡死、
+        // 连超时计时器都不执行，浮窗一直隐藏）。所以请求本身也丢到独立线程，
+        // 卡住只泄漏一个线程，不拖死整个进程。
+        shotPending.incrementAndGet()
+        shotIssue.execute {
+            try {
+                takeScreenshot(android.view.Display.DEFAULT_DISPLAY, shotExec, cb)
+            } catch (t: Throwable) {
+                shotPending.decrementAndGet()
+                // 实测 ColorOS 会在这里抛 IllegalStateException（上一次请求没回收）
+                LogFile.w("AutoTap", "抓屏请求抛异常：${t}")
+                onResult(null)
+            }
+        }
     }
 
     /** 在 (x,y) 点一下，按住 holdMs 毫秒，回调无论成功失败都会触发 */
@@ -244,9 +328,15 @@ object AutoPlayer {
         }
         val (p1, p2) = points(grid, from, to)
         val main = Handler(Looper.getMainLooper())
+        // 浮窗盖在棋盘右上角，棋子走到那一带时点击会打在浮窗上（实测会误触「自动」把循环关掉），
+        // 所以落子这两下先把浮窗藏起来，点完再放回来
+        FloatHost.pause()
         s.tap(p1.x, p1.y, holdMs) {
             main.postDelayed({
-                s.tap(p2.x, p2.y, holdMs) { onDone(true) }
+                s.tap(p2.x, p2.y, holdMs) {
+                    FloatHost.resume()
+                    onDone(true)
+                }
             }, Random.nextLong(tapGapMs.first, tapGapMs.last + 1))
         }
     }
