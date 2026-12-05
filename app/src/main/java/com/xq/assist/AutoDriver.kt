@@ -54,6 +54,14 @@ object AutoDriver {
     private var gen = 0
 
     private var lastFen = ""
+    /** 现在轮到谁：0=不知道，Pc.RED / Pc.BLACK。只在盘面真的变了时才重算 */
+    private var turnFor = 0
+    /** 上一帧→这一帧的差分结论（0=判不出），只用于日志 */
+    private var lastFenMover = 0
+    /** 我方执哪一方，落子时记一次 */
+    private var lastMine = -1
+    /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
+    private var noEffectFlip = 0
     private var retry = 0
     /** 连续多少帧读到的盘面几乎没变（结算页最典型的症状：棋盘还在，但一直不动） */
     private var stillCount = 0
@@ -98,6 +106,8 @@ object AutoDriver {
         tpl = TemplateStore.load(ctx)
         lastFen = ""
         retry = 0
+            turnFor = 0
+            lastMine = -1
         stillCount = 0
         lastSeenFen = ""
         deadCount = 0
@@ -166,12 +176,16 @@ object AutoDriver {
             thinkingAt = 0L
             status("思考超时，跳过本轮")
             lastFen = ""
+            turnFor = 0
+            lastMine = -1
             later(400L) { step() }
         } else if (idle > 30000L) {
             // 12 秒没有任何进展：不是对手在长考（单机 AI 一两秒就应招），而是循环断了
             LogFile.w(TAG, "30 秒没进展，重新拉起循环")
             lastBeat = now
             lastFen = ""
+            turnFor = 0
+            lastMine = -1
             later(200L) { step() }
         }
         main.postDelayed({
@@ -221,8 +235,8 @@ object AutoDriver {
                     checkSettlementOrStop()
                     return@post
                 }
-                if (shot.fen == lastFen) {
-                    // 盘面没变：不是我的回合，或者上一手没走成
+                if (shot.fen == lastFen && turnFor != 0 && turnFor != sideOf(shot.grid)) {
+                    // 盘面没变、且确定不是我的回合：等对手（点空了/刚开自动就轮到我们时往下走重新出招）
                     later(pollMs) { step() }
                     return@post
                 }
@@ -282,30 +296,27 @@ object AutoDriver {
                     return@post
                 }
                 oppCheckCount = 0
-                // 轮到谁：拿上一帧和这一帧比，谁的子「多出现一个」就是谁刚走完，接下来轮到另一方。
-                // 比看光晕稳：JJ 的红环（可吃/被吃）和白环（上一步）亮度差很小，图上分不开。
-                val mover = if (lastFen.isEmpty()) 0 else moverOf(lastFen, shot.fen)
-                val turn = when (mover) {
-                    Pc.RED -> Pc.BLACK
-                    Pc.BLACK -> Pc.RED
-                    else -> 0
-                }
-                if (turn != 0 && turn != mine) {
-                    // 对手刚走完、还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
-                    stillCount = 0
-                    lastSeenFen = shot.fen
-                    status("等对手走（" + (if (mover == Pc.RED) "红" else "黑") + "方刚走）")
-                    later(pollMs) { step() }
-                    return@post
-                }
-                if (mine == Pc.BLACK && lastFen.isEmpty() &&
-                    shot.fen.substringBefore(' ') == OPENING_FEN
-                ) {
-                    // 开局第一帧：还没有上一帧可比，执黑时红方还没走，先等
+                // 轮到谁：**只在盘面真的变了的时候重算**，其余时候沿用上一次的结论。
+                // 以前每帧都拿 lastFen 重算，而 lastFen 只在「我方落子后」才更新，于是开局第一帧
+                // 跟一个还没画全的旧帧比，差出一个红子就永远认成「红方刚走」，执红时一步不动。
+                lastFenMover = 0
+                if (lastFen.isNotEmpty() && shot.fen != lastFen) {
+                    val mv = moverOf(lastFen, shot.fen)
+                    when (mv) {
+                        Pc.RED -> turnFor = Pc.BLACK
+                        Pc.BLACK -> turnFor = Pc.RED
+                        else -> if (turnFor != 0) turnFor = 1 - turnFor  // 差分不成立：按轮次交替兜底
+                    }
+                    lastFenMover = mv
+                    LogFile.w(TAG, "盘面变化 mover=${if (mv == Pc.RED) "红" else if (mv == Pc.BLACK) "黑" else "?"} 轮到=${if (turnFor == Pc.RED) "红" else "黑"}")
                     lastFen = shot.fen
+                }
+                if (turnFor == 0 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
+                if (turnFor != 0 && turnFor != mine) {
+                    // 还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
                     stillCount = 0
                     lastSeenFen = shot.fen
-                    status("执黑，等红方先走")
+                    status("等对手走（轮到" + (if (turnFor == Pc.RED) "红" else "黑") + "方）")
                     later(pollMs) { step() }
                     return@post
                 }
@@ -474,6 +485,8 @@ object AutoDriver {
                                 svc.tap(x, y, 150L) {
                                     later(6000L) {
                                         lastFen = ""
+                                        turnFor = 0
+                                        lastMine = -1
                                         step()
                                     }
                                 }
@@ -498,6 +511,8 @@ object AutoDriver {
                         svc.tap(x, y, 150L) {
                             later(6000L) {
                                 lastFen = ""
+                                turnFor = 0
+                                lastMine = -1
                                 step()
                             }
                         }
@@ -659,6 +674,7 @@ object AutoDriver {
         } catch (t: Throwable) {
             ""
         }
+        lastMine = sideOf(shot.grid)
         status("出招 ${Notation.ucci(mv)}${if (src.isEmpty()) "" else "（$src）"}")
         AutoPlayer.playMove(shot.grid, from, to) { ok ->
             main.post {
@@ -686,7 +702,9 @@ object AutoDriver {
                     fen == null -> later(900L) { verify(before, expected) }
                     fen == expected -> {
                         lastFen = expected
+                        if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
                         retry = 0
+                        noEffectFlip = 0
                         status("走成了，等对手")
                         later(pollMs) { step() }
                     }
@@ -698,6 +716,16 @@ object AutoDriver {
                         // 实测 12:56 就这样空转了一分多钟，反复推同一手 i9g9。
                         if (retry >= 3) {
                             retry = 0
+                            // 点了三次都没反应，先怀疑「其实还没轮到我方」，翻一次轮次再等；
+                            // 翻过两次还是不动，才认定是结算页/对局结束。
+                            if (noEffectFlip < 2 && lastMine >= 0) {
+                                noEffectFlip++
+                                turnFor = 1 - lastMine
+                                LogFile.w(TAG, "点击无效，翻转轮次为${if (turnFor == Pc.RED) "红" else "黑"}方（第 $noEffectFlip 次）")
+                                status("这一手点了没反应，可能还没轮到我方，先等一轮")
+                                later(pollMs) { step() }
+                                return@post
+                            }
                             status("同一手连续 3 次没生效，多半对局已结束")
                             finishGame()
                             return@post
@@ -748,15 +776,26 @@ object AutoDriver {
         val a = fenBoard(prevFen)
         val b = fenBoard(curFen)
         if (a.size != 90 || b.size != 90) return 0
-        var red = 0
-        var black = 0
+        var appearRed = 0; var appearBlack = 0
+        var goneRed = 0; var goneBlack = 0
+        var changed = 0
         for (i in 0 until 90) {
+            val p = a[i]
             val q = b[i]
-            if (q == ' ' || q == a[i]) continue
-            if (q.isUpperCase()) red++ else black++
+            if (p == q) continue
+            changed++
+            if (q != ' ' && q != p) {
+                if (q.isUpperCase()) appearRed++ else appearBlack++
+            }
+            if (p != ' ' && p != q) {
+                if (p.isUpperCase()) goneRed++ else goneBlack++
+            }
         }
-        if (red == 1 && black == 0) return Pc.RED
-        if (black == 1 && red == 0) return Pc.BLACK
+        // 一步棋：落点新增己方子 1 个、起点消失己方子 1 个，另一色最多在落点少 1 个（吃子）。
+        // 变化格超过 4 个说明这一帧读错了，宁可不判也别判反。
+        if (changed > 4) return 0
+        if (appearRed == 1 && goneRed == 1 && appearBlack == 0 && goneBlack <= 1) return Pc.RED
+        if (appearBlack == 1 && goneBlack == 1 && appearRed == 0 && goneRed <= 1) return Pc.BLACK
         return 0
     }
 

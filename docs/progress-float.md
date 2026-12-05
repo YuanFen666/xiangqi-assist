@@ -346,3 +346,60 @@ export GRADLE_USER_HOME=E:/system/Desktop/xq-tools/gradle-home
 export JAVA_HOME="C:/Program Files/Microsoft/jdk-21.0.13.21-hotspot"
 MSYS_NO_PATHCONV=1 cmd.exe /c "E:\system\Desktop\xq-tools\gradle-8.9\bin\gradle.bat --no-daemon :app:assembleRelease --console=plain --offline"
 ```
+
+### 2026-12-05 晚上：「执红时一步不走」的根因与轮次状态机
+
+**症状**：勾了自动，日志里 `Adviser 读到盘面 ... 我方=红`、`AutoDriver` 却一直是
+`等对手走（红方刚走）`，随后被 `toggle` 关掉。
+
+**根因**：`AutoDriver` 每帧都拿 `lastFen` 重算「谁刚走过」，而 `lastFen` **只在我方落子成功后**
+才更新（`verify()` 里写 `lastFen = expected`）。于是开机第一帧跟一个还没画全的旧帧相减，
+差出一个红子就判「红方刚走」→ 轮到黑 → 执红时永远轮不到自己。
+
+**修法：轮次改成状态机，只在盘面真的变了时才重算。**
+
+- 新字段 `turnFor`（0=不知道 / `Pc.RED`=0 / `Pc.BLACK`=1）、`lastMine`、`lastFenMover`、`noEffectFlip`。
+- 差分成立的条件收紧（`moverOf`）：落点新增己方子 1 个 **且** 起点消失己方子 1 个，另一色不新增、
+  最多在落点少 1 个（吃子）；变化格 > 4 视为读错，返回 0。
+- 差分不成立时按「轮次交替」兜底 `turnFor = 1 - turnFor`；只有 `lastFen` 非空且盘面确实变了才进入这段。
+- `turnFor == 0` 且盘面等于 `OPENING_FEN`（去掉 ` w` 后缀再比）→ 红方先走。
+- 我方落子成功（`verify` 里 `fen == expected`）→ `turnFor = 1 - lastMine`，并把 `noEffectFlip` 清零。
+- 「点了没反应」不再直接判结束：连续 3 次无效先翻一次轮次再等（最多翻 2 次），
+  否则真结算页会被误判成「还没轮到我方」而空转。
+- 早退条件改成 `shot.fen == lastFen && turnFor != 0 && turnFor != sideOf(grid)`：
+  盘面没变但轮到我们（点空了、刚开自动）要继续出招，不再空转。
+
+### 2026-12-05 晚：Pikafish 一直「自研」的真相
+
+日志只有 `Pikafish 引擎已就绪` 紧接 `进程退出`，因为 `engine/src/main/kotlin/xq/UciEngine.kt`
+只记录不以 `info ` 开头的行，而引擎的致命错误恰好是 `info string ERROR: ...`（已改成
+`if (!it.startsWith("info ") || it.contains("ERROR"))` 才过滤）。
+
+把二进制 push 到 `/data/local/tmp` 手动喂 UCI 才看到：
+
+```
+info string ERROR: Network evaluation parameters compatible with the engine must be available.
+info string ERROR: The network file pikafish.nnue was not loaded successfully.
+```
+
+即 **权重和引擎不是同一版**：仓库自带的 `libpikafish.so` 是 Pikafish-2026-09-06，
+而从 `Networks/releases/download/master-net` 抓的 50,308,806 字节 `pikafish.nnue` 是更新版的，
+版本号/哈希校验不过，引擎直接自尽。正解是下 `Pikafish-2026-09-06.7z` 官方包，
+里面同一份 APK 二进制 + 配套权重（50,706,378 字节，md5 `43819bf90a990918a71897339b3b9cb9`）。
+换上之后真机 `bestmove a6a5` 正常。
+
+> `app/src/main/assets/pik/` 在 `.gitignore:33` 里，权重不进 git；换机器要重新放。
+
+### ColorOS 悬浮窗权限：adb 给不了，只能用 UI 自动化点
+
+`adb shell appops set com.xq.assist SYSTEM_ALERT_WINDOW allow` → `SecurityException: uid 2000
+does not have android.permission.MANAGE_APP_OPS_MODES`；`pm grant` 对 targetSdk ≥ 23 的这个权限也无效。
+可行姿势（2026-12-05 实测，重装后必做）：
+
+```bash
+adb shell am start -a android.settings.action.MANAGE_OVERLAY_PERMISSION -d package:com.xq.assist
+adb shell uiautomator dump /sdcard/ui.xml && adb shell cat /sdcard/ui.xml   # 找「象棋助手」那行 bounds
+adb shell input tap 620 1236     # 进详情页
+adb shell input tap 620 1001     # 点整行（点开关本身会先变成 deny，点整行才 allow）
+adb shell appops get com.xq.assist SYSTEM_ALERT_WINDOW    # 期望 allow
+```

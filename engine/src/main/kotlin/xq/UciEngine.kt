@@ -59,7 +59,7 @@ class UciEngine(
             try {
                 BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).forEachLine {
                     lines.offer(it)
-                    if (!it.startsWith("info ")) {
+                    if (!it.startsWith("info ") || it.contains("ERROR") || it.contains("error")) {
                         tail.addLast(it)
                         if (tail.size > 15) tail.removeFirst()
                         logger?.invoke("out: $it")
