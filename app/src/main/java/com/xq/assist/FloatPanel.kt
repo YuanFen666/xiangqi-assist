@@ -88,6 +88,9 @@ class FloatPanel(private val ctx: Context) {
     @Volatile private var cachedRect: android.graphics.Rect? = null
     private var title: TextView? = null
     private var body: TextView? = null
+    private var scroller: View? = null
+    private var toggle: TextView? = null
+    private var collapsed: Boolean = false
     private var btnAutoRefresh: (() -> Unit)? = null
 
     private val prefs = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE)
@@ -113,26 +116,50 @@ class FloatPanel(private val ctx: Context) {
             }
         }
 
+        collapsed = prefs.getBoolean("collapsed", false)
+
         val t = TextView(ctx).apply {
             setTextColor(Color.parseColor("#FFD54F"))
             textSize = 15f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = "象棋助手"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        // 显式的展开/收起按钮：拖动手柄和它都在标题行上，正文区域专门留给滑动
+        val tog = TextView(ctx).apply {
+            text = if (collapsed) "展开" else "收起"
+            textSize = 11f
+            tf?.let { setTypeface(it) }
+            setTextColor(Color.parseColor("#9AA0A6"))
+            setPadding(dp(10), dp(2), dp(0), dp(2))
+            setOnClickListener { setCollapsed(!collapsed) }
+        }
+        val titleRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(t)
+        titleRow.addView(tog)
+        toggle = tog
         val b = TextView(ctx).apply {
             setTextColor(Color.parseColor("#E8EAED"))
             textSize = 12.5f
             tf?.let { setTypeface(it) }
             setLineSpacing(dp(2).toFloat(), 1f)
-            // 浮窗别无限长：超过 8 行截断，完整理由回主界面卡片看
-            maxLines = 4
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            // 不再截断：正文放进 ScrollView，超长就上下滑（最多 200dp 高）
             text = HintBus.text.ifEmpty { "等待读盘…" }
         }
-        card.addView(t)
-        card.addView(b)
+        // 可滚动的正文：支招的主变有时很长，截断会看不全
+        val sv = MaxScrollView(ctx, dp(150)).apply {
+            addView(b)
+            isVerticalScrollBarEnabled = true
+            visibility = if (collapsed) View.GONE else View.VISIBLE
+        }
+        card.addView(titleRow)
+        card.addView(sv)
         title = t
         body = b
+        scroller = sv
 
         // 一行小按钮：读屏 / 求招 / 自动 —— 让「点开应用 → 浮窗出来 → 点自动」只用两次点击
         val row = LinearLayout(ctx).apply {
@@ -174,6 +201,7 @@ class FloatPanel(private val ctx: Context) {
             btnAutoRefresh?.invoke()
         }
         val btnRead = smallBtn("读屏") {
+            expand()
             val c = core.gc
             HintBus.plain("正在读屏…")
             AutoReader.readOnce(TemplateStore.load(ctx)) { shot, detail ->
@@ -189,7 +217,7 @@ class FloatPanel(private val ctx: Context) {
             }
         }
         // 支招：一键读当前真机盘面 + 引擎算一手，结果直接进浮窗正文（不点棋盘）
-        val btnHint = smallBtn("求招") { Adviser.ask(ctx) }
+        val btnHint = smallBtn("求招") { expand(); Adviser.ask(ctx) }
         btnAutoRefresh = { btnAuto.text = if (core.gc.auto) "自动✓" else "自动" }
         row.addView(btnRead)
         row.addView(btnHint)
@@ -220,7 +248,7 @@ class FloatPanel(private val ctx: Context) {
         var startX = 0
         var startY = 0
         var moved = false
-        card.setOnTouchListener { _, e ->
+        titleRow.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY
@@ -242,8 +270,8 @@ class FloatPanel(private val ctx: Context) {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        // 单击 = 收起/展开，只留标题，少挡棋盘
-                        b.visibility = if (b.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        // 点标题 = 收起/展开（和右边的「收起/展开」等价）
+                        setCollapsed(!collapsed)
                     } else {
                         snap(lp, card, dm.widthPixels, dm.heightPixels, cardW)
                         try { wm.updateViewLayout(card, lp) } catch (ex: Exception) {}
@@ -276,6 +304,7 @@ class FloatPanel(private val ctx: Context) {
             root = card
             HintBus.listener = { text ->
                 body?.text = text
+                (scroller as? android.widget.ScrollView)?.scrollTo(0, 0)
             }
         } catch (e: Exception) {
             root = null
@@ -368,8 +397,33 @@ class FloatPanel(private val ctx: Context) {
         HintBus.listener = null
     }
 
+    /** 展开/收起正文。收起后只剩标题和按钮，挡棋盘的面积最小 */
+    fun setCollapsed(v: Boolean) {
+        collapsed = v
+        val r = root ?: return
+        r.post {
+            scroller?.visibility = if (v) View.GONE else View.VISIBLE
+            toggle?.text = if (v) "展开" else "收起"
+            prefs.edit().putBoolean("collapsed", v).apply()
+            refreshRect(r)
+        }
+    }
+
+    /** 求招/读屏这类「马上要显示一大段」的动作：先展开，免得用户以为没反应 */
+    fun expand() { if (collapsed) setCollapsed(false) }
+
     fun setText(main: String, detail: String = "") {
         title?.text = main
         if (detail.isNotEmpty()) body?.text = detail
+    }
+}
+
+/** 有最大高度的 ScrollView：内容短就正常包裹，内容长就到上限后内部滚动 */
+private class MaxScrollView(ctx: Context, private val maxH: Int) : android.widget.ScrollView(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (maxH > 0 && measuredHeight > maxH) {
+            setMeasuredDimension(measuredWidth, maxH)
+        }
     }
 }

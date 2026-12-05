@@ -127,7 +127,7 @@ object Reason {
             val tag = if (clone.side == Pc.RED) "红" else "黑"
             pvCn.add("$tag " + Notation.move(clone, mv))
             clone.doMove(mv)
-            if (pvCn.size >= 6) break
+            if (pvCn.size >= 10) break
         }
 
         return Hint(
