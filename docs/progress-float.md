@@ -200,3 +200,43 @@ JJ 坐标（1240×2772，全部真机实测）：
 | 浮窗按钮 | 随面板走 | 贴底且正文 2 行时：读屏 (610,2365)、求招 (870,2365)、自动 (1149,2365)。面板换位置就整体平移，**别用 mAttrs 的 y 猜**（它比实际绘制位置小 139–185px）；实在不确定就跑 `java work/gb/Btn.java <截图>`，它按琥珀色描边打印按钮行的 y 和 x 范围 |
 
 结算页对注入点击**完全不响应**（tap / 150ms swipe 各两次都没反应），但 `input keyevent BACK` 一定能把结算关掉回到「单机练习」——所以 `rematch()` 第 2 次以后走「返回键 → 找黄底开始对弈 → 点」。找按钮用 `findStartButton()`（黄色 r>190,g>140,b<130,r−b>70），找不到会再等 1.5 秒重抓一次。
+
+## 2026-12-05 真人对战识别错的两个根因
+
+用户反馈「经常识别棋盘出现错误，特别是跟真人对战」。真机复现 + 日志定位到两个独立 bug，都已修。
+
+### 1. 棋盘倒置（致命，执黑时必然发生）
+
+轮到执黑时 JJ 把棋盘转 180°（红在上、黑在下），而 `BoardVision.read()` 永远按「第 0 行 = 黑方底线」拼 FEN，整盘倒置。红相/仕被写到对方阵地，Pikafish 收到非法局面**直接退出进程**（logcat 里没有任何报错，只有 UCI banner 后面一行「进程退出」），实测 17:53 连退 5 次、一步没算出来。
+
+修法（`BoardVision.kt` + `AutoPlayer.kt`）：
+- `Grid` 加 `flipped` 标志和 `xOf(file) / yOf(rank)`；
+- `read()` 末尾找红帅：`cells.firstOrNull { it.piece == 'K' }` 的 rank < 5 就说明整盘是倒的，把所有 cell 的 file/rank 翻 180°、重建 board、`Grid(..., flipped = true)`；
+- 落点统一走 `grid.xOf() / grid.yOf()`。
+
+### 2. 上一步走的子被加光晕 → 那一格认错
+
+JJ 会给「上一步走的子」套一圈红色光晕，圆心因此偏 20–30px。实测中心卒只认出 0.19 分、被当成車，黑方就成了 3 个車，同样会让引擎退出。
+
+修法（都在 `BoardVision.kt`）：
+- **子力上限自愈**：`read()` 末尾按「每一方每种子的数量上限」体检（K 1 / A 2 / B 2 / N 2 / R 2 / C 2 / P 5，**红黑分开算**，混算会把红兵当黑卒改掉）。超编就把那种棋子里分数最低的一格排除该棋子重认一次，最多 3 轮。排除时红黑两个写法要一起排，否则会在两边上限之间来回弹。
+- **低分格放宽圆心搜索**：分数 < 0.45 的格子用 ±24 的粗偏移重试一遍（原来只给 ±3，够不到被光晕带偏的圆心）。
+- 红蓝通道限幅 ±40：光晕是纯红，不加限幅会把红通道整片刷爆。
+
+离线验证工具（不需要装机）：
+```bash
+gradle :pc:jar
+java -cp "pc/build/libs/pc.jar;engine/build/libs/engine.jar;<kotlin-stdlib>" \
+     xq.pc.VisionMainKt <截图.png> app/src/main/assets/tpl/pieces.bin
+# 查某一格到底被认成什么：
+java ... xq.pc.VisionMainKt <截图.png> <tpl.bin> cell 620 1553 52
+```
+五帧实测（含执黑倒置帧、光晕帧）全部识别正确。
+
+### 构建环境（删库重建后）
+
+- JDK：`C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot`
+- Gradle：`E:\system\Desktop\xq-tools\gradle-8.9\bin\gradle.bat`，`GRADLE_USER_HOME=E:/system/Desktop/xq-tools/gradle-home`
+- SDK：`E:\system\Desktop\xq-tools\sdk`（platforms 34/35 + build-tools android-14）
+- 依赖仓库：`settings.gradle.kts` 里加了阿里云镜像并排在 google() 前面，否则 dl.google.com 下载 AGP 会 Read timed out
+- 签名：仓库里没有 jks，本地 `keytool -genkeypair -keystore xq-release.jks -alias xq -storepass xq2026pass -keypass xq2026pass` 生成并放到 `app/`（AGP 的 `file()` 相对 app 模块解析），签名变了所以装之前先 `adb uninstall com.xq.assist`

@@ -20,10 +20,14 @@ object BoardVision {
         val red: Boolean = piece in RED_CHARS
     }
 
-    class Grid(val xs: IntArray, val ys: IntArray) {
+    class Grid(val xs: IntArray, val ys: IntArray, val flipped: Boolean = false) {
         val dx: Double = (xs[8] - xs[0]) / 8.0
         val dy: Double = (ys[9] - ys[0]) / 9.0
         fun sane(): Boolean = dx in 40.0..400.0 && dy in 40.0..400.0
+        /** 棋盘坐标（0,0 = 黑方底线左端）→ 屏幕 x */
+        fun xOf(file: Int): Int = if (flipped) xs[8 - file] else xs[file]
+        /** 棋盘坐标 → 屏幕 y */
+        fun yOf(rank: Int): Int = if (flipped) ys[9 - rank] else ys[rank]
     }
 
     data class Cell(
@@ -239,13 +243,15 @@ object BoardVision {
     private fun bestMatch(
         g: FloatArray, rb: FloatArray, w: Int, h: Int,
         cx: Int, cy: Int, R: Double, tpl: List<Template>, only: Char = ' ',
-        exclude: Set<Char> = emptySet()
+        exclude: Set<Char> = emptySet(),
+        scales: DoubleArray = doubleArrayOf(1.00, 1.05),
+        offsets: IntArray = intArrayOf(0, -3, 3)
     ): Pair<Char, Double> {
         var bc = ' '
         var bs = -2.0
-        for (sc in doubleArrayOf(1.00, 1.05)) {
-            for (odx in intArrayOf(0, -3, 3)) {
-                for (ody in intArrayOf(0, -3, 3)) {
+        for (sc in scales) {
+            for (odx in offsets) {
+                for (ody in offsets) {
                     val px = (cx + odx).coerceIn(0, w - 1)
                     val py = (cy + ody).coerceIn(0, h - 1)
                     val patch = zNormalize(feature(g, rb, w, h, px, py, R * sc))
@@ -308,7 +314,7 @@ object BoardVision {
         val rb = FloatArray(w * h)
         for (i in rb.indices) {
             val c = argb[i]
-            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).toFloat()
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-40, 40).toFloat()
         }
         var grid: Grid
         var best: Pair<ArrayList<Cell>, Int>
@@ -452,7 +458,7 @@ object BoardVision {
                     val c = cells[i]
                     val R0 = 0.40 * minOf(grid.dx, grid.dy)
                     val alt = bestMatch(g, rb, w, h, c.cx, c.cy, R0, tpl, exclude = setOf(t))
-                    if (alt.first != ' ' && alt.second > 0.35) {
+                    if (alt.first != ' ' && alt.second > 0.20) {
                         cells[i] = Cell(c.file, c.rank, c.cx, c.cy, alt.first, alt.second, c.bright)
                         board[c.rank * 9 + c.file] = alt.first
                     }
@@ -463,8 +469,78 @@ object BoardVision {
         // 红炮坐在对方底线是最常见的开局走法，那条规则会把「红炮」硬改成「車」。
         // 实测代价：一局里 炮在 f9，被读成 R，引擎据此以为己方多一个车、还顺手把黑车判成红车，
         // 之后连着十几步全是废棋。字形区分交给模板，位置合法性交给上层（对方无着可走就重读）。
+        // 朝向归一：真人对战轮到执黑时，JJ 会把棋盘转 180°（红在上、黑在下）。
+        // FEN 约定第 0 行是黑方底线，所以先找红帅：帅跑到上半盘就说明整盘是倒的，
+        // 把每个子的 file/rank 翻 180°，网格标记 flipped（AutoPlayer 落点时按它换向）。
+        // 不翻的后果：红相/仕被写到对方阵地，Pikafish 判非法局面直接退出进程
+        // —— 2026-12-05 17:53 真人对战执黑实测，引擎连退 5 次、一步没算出来。
+        run {
+            val k = cells.firstOrNull { it.piece == 'K' }
+            if (k != null && k.rank < 5) {
+                for (i in cells.indices) {
+                    val c = cells[i]
+                    cells[i] = Cell(8 - c.file, 9 - c.rank, c.cx, c.cy, c.piece, c.score, c.bright)
+                }
+                board.fill(null)
+                for (c in cells) board[c.rank * 9 + c.file] = c.piece
+                grid = Grid(grid.xs, grid.ys, flipped = true)
+            }
+        }
+        // 子力超编自愈：JJ 会给「上一步走的子」套一圈红色光晕，那一格的字形被糊掉。
+        // 实测中心卒只认出 0.19 分、被当成車，黑方就成了 3 个車 —— 这种盘面喂给 Pikafish
+        // 会直接退出进程（2026-12-05 真人对战实测，引擎连退 5 次一步没算）。
+        // 这里用「每种子的数量上限」当硬约束反推：把超编那种棋子里分数最低的一格，
+        // 排除该棋子重认一次。光晕会散、约束不会错。
+        run {
+            // 数量上限必须按「每一方」算：红兵 P 和黑卒 p 各 5 个，混在一起算会把红兵当成黑卒改掉。
+            val cap = mapOf(
+                'K' to 1, 'A' to 2, 'B' to 2, 'N' to 2, 'R' to 2, 'C' to 2, 'P' to 5,
+                'k' to 1, 'a' to 2, 'b' to 2, 'n' to 2, 'r' to 2, 'c' to 2, 'p' to 5
+            )
+            val rr = 0.40 * minOf((grid.xs[8] - grid.xs[0]) / 8.0, (grid.ys[9] - grid.ys[0]) / 9.0)
+            for (pass in 0 until 3) {
+                val cnt = HashMap<Char, Int>()
+                for (c in cells) cnt[c.piece] = (cnt[c.piece] ?: 0) + 1
+                val over = cnt.entries.firstOrNull { (ch, n) -> n > (cap[ch] ?: 99) } ?: break
+                val idx = cells.indices
+                    .filter { cells[it].piece == over.key }
+                    .minByOrNull { cells[it].score } ?: break
+                val v = cells[idx]
+                // 红黑两个写法要一起排除，否则「排除黑車」会认成红車，在两边的上限之间来回弹。
+                val m = bestMatch(g, rb, w, h, v.cx, v.cy, rr, tpl,
+                    exclude = setOf(v.piece, if (v.piece.isUpperCase()) v.piece.lowercaseChar() else v.piece.uppercaseChar()),
+                    offsets = intArrayOf(0, -4, 4, -8, 8, -12, 12, -16, 16, -20, 20, -24, 24))
+                if (m.first == ' ' || m.second <= 0.05) break
+                cells[idx] = Cell(v.file, v.rank, v.cx, v.cy, m.first, m.second, v.bright)
+                board[v.rank * 9 + v.file] = m.first
+            }
+        }
+
         low = cells.count { it.score < 0.55 }
         return Result(fen(board), grid, cells, unknown, low)
+    }
+
+    /**
+     * 调试用：给一个格子坐标，返回每种棋子在该格的匹配分（从高到低）。
+     * 用来查「这颗子到底被认成了什么、差多少分」，别靠猜。
+     */
+    fun scoresAt(
+        argb: IntArray, w: Int, h: Int, tpl: List<Template>,
+        cx: Int, cy: Int, r: Double
+    ): List<Pair<Char, Double>> {
+        val g = gray(argb, w, h)
+        val rb = FloatArray(w * h)
+        for (i in rb.indices) {
+            val c = argb[i]
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-40, 40).toFloat()
+        }
+        val out = ArrayList<Pair<Char, Double>>()
+        for (p in tpl.map { it.piece }.distinct()) {
+            val m = bestMatch(g, rb, w, h, cx, cy, r, tpl, only = p)
+            out.add(p to m.second)
+        }
+        out.sortByDescending { it.second }
+        return out
     }
 
     private fun scan(
@@ -514,7 +590,21 @@ object BoardVision {
                     val v = if (n > 0) s / n else 0.0
                     if (v > fineV) { fineV = v; fx2 = px; fy2 = py }
                 }
-                val m = bestMatch(g, rb, w, h, fx2, fy2, R, tpl)
+                var m = bestMatch(g, rb, w, h, fx2, fy2, R, tpl)
+                // 分数太低说明这颗子的渲染尺寸不对（JJ 给「上一步走的子」加光晕并略微放大，
+                // 实测被放大的中心卒只有 0.19 分，而旁边同样的卒 0.96）。放宽采样半径再试一遍。
+                if (m.second < 0.45) {
+                    val m2 = bestMatch(g, rb, w, h, fx2, fy2, R, tpl,
+                        scales = doubleArrayOf(1.00),
+                        offsets = intArrayOf(0, -4, 4, -8, 8, -12, 12, -16, 16, -20, 20, -24, 24))
+                    if (System.getProperty("xq.dbg") != null) {
+                        val pp = bestMatch(g, rb, w, h, fx2, fy2 - 24, R, tpl, only = 'p')
+                        val pr = bestMatch(g, rb, w, h, fx2, fy2 - 24, R, tpl, only = 'r')
+                        println("    probe at ${fx2},${fy2 - 24}  p=${pp.second} r=${pr.second}")
+                    }
+                    if (System.getProperty("xq.dbg") != null) println("  retry ($fi,$ri) at $fx2,$fy2  m1=${m.first}/${m.second}  m2=${m2.first}/${m2.second}")
+                    if (m2.second > m.second) m = m2
+                }
                 if (m.first == ' ') { unknown++; continue }
                 cells.add(Cell(fi, ri, fx2, fy2, m.first, m.second, bright))
             }

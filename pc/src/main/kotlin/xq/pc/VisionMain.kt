@@ -16,6 +16,14 @@ fun main(args: Array<String>) {
     bi.getRGB(0, 0, w, h, argb, 0, w)
 
     val tpl = BoardVision.loadTemplates(File(args[1]))
+    if (args.size > 4 && args[2] == "cell") {
+        val cx = args[3].toInt(); val cy = args[4].toInt()
+        val rr = if (args.size > 5) args[5].toDouble() else 52.0
+        for ((pc, sc) in BoardVision.scoresAt(argb, w, h, tpl, cx, cy, rr)) {
+            println("  ${pc}  ${"%.3f".format(sc)}")
+        }
+        return
+    }
     val t0 = System.currentTimeMillis()
     val res = BoardVision.read(argb, w, h, tpl)
     val ms = System.currentTimeMillis() - t0

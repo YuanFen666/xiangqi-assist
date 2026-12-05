@@ -325,8 +325,8 @@ object AutoPlayer {
     /** 屏幕坐标下的两个落点：起点、终点。±8px 随机抖动，避免每次都点同一个像素 */
     fun points(grid: BoardVision.Grid, from: Int, to: Int): Pair<PointF, PointF> {
         fun jitter(v: Int): Float = v + Random.nextFloat() * 16f - 8f
-        val p1 = PointF(jitter(grid.xs[from % 9]), jitter(grid.ys[from / 9]))
-        val p2 = PointF(jitter(grid.xs[to % 9]), jitter(grid.ys[to / 9]))
+        val p1 = PointF(jitter(grid.xOf(from % 9)), jitter(grid.yOf(from / 9)))
+        val p2 = PointF(jitter(grid.xOf(to % 9)), jitter(grid.yOf(to / 9)))
         return p1 to p2
     }
 
