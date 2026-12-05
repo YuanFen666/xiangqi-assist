@@ -117,6 +117,9 @@ class FloatPanel(private val ctx: Context) {
         }
 
         collapsed = prefs.getBoolean("collapsed", false)
+        // 浮窗上「思Ns」点过的档位要记住，重开浮窗不能跳回默认
+        AutoDriver.thinkMs = prefs.getLong("thinkMs", AutoDriver.thinkMs).coerceIn(1000L, 20000L)
+        AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()
 
         val t = TextView(ctx).apply {
             setTextColor(Color.parseColor("#FFD54F"))
@@ -218,9 +221,24 @@ class FloatPanel(private val ctx: Context) {
         }
         // 支招：一键读当前真机盘面 + 引擎算一手，结果直接进浮窗正文（不点棋盘）
         val btnHint = smallBtn("求招") { expand(); Adviser.ask(ctx) }
+        // 思考时长：点一下就在 2s / 5s / 10s 之间转。时间越长搜得越深，但每步也更慢。
+        fun thinkLabel(): String = "思" + (AutoDriver.thinkMs / 1000) + "s"
+        var btnThinkRef: TextView? = null
+        val btnThink = smallBtn(thinkLabel()) {
+            AutoDriver.thinkMs = when {
+                AutoDriver.thinkMs <= 2000L -> 5000L
+                AutoDriver.thinkMs <= 5000L -> 10000L
+                else -> 2000L
+            }
+            prefs.edit().putLong("thinkMs", AutoDriver.thinkMs).apply()
+            AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()   // 支招跟自动用同一个档位
+            btnThinkRef?.text = thinkLabel()
+        }
+        btnThinkRef = btnThink
         btnAutoRefresh = { btnAuto.text = if (core.gc.auto) "自动✓" else "自动" }
         row.addView(btnRead)
         row.addView(btnHint)
+        row.addView(btnThink)
         row.addView(btnAuto)
         card.addView(row)
 

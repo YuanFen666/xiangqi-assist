@@ -381,6 +381,30 @@ object AutoDriver {
                     later(700L) { step() }
                     return@post
                 }
+                // Pikafish 遇到「不可能出现的盘面」不是返回错误，而是**直接杀进程**
+                // （position.cpp 里拿 NNUE 的 ValidBB 校验兵/士/象/将的位置，不合法就 exit），
+                // 日志里只留下「Pikafish 进程退出」，然后我们退回自研 d7 —— 真机上「走的都是臭棋」
+                // 就是这么来的。所以这里按同一套规则先自己体检：非法先试着修（兵/卒换色），修不好就重读。
+                var boardFen = shot.fen
+                val illeg = strictIllegalFen(shot.fen)
+                if (illeg != null) {
+                    val fixed = repaintPawn(shot.fen)
+                    if (fixed != null && strictIllegalFen(fixed) == null) {
+                        boardFen = fixed
+                        LogFile.w(TAG, "盘面违规（$illeg），兵/卒换色后合法：$fixed")
+                    } else {
+                        badCount++
+                        if (badCount >= 5) {
+                            badCount = 0
+                            checkSettlementOrStop()
+                            return@post
+                        }
+                        LogFile.w(TAG, "盘面违规（$illeg），这种 FEN 会把引擎进程直接搞死，重读：${shot.fen}")
+                        status("盘面违规（$illeg），重读")
+                        later(700L) { step() }
+                        return@post
+                    }
+                }
                 status("思考中…")
                 thinkingAt = System.currentTimeMillis()
                 val g = gen
@@ -388,7 +412,7 @@ object AutoDriver {
                 // 识别出来的 FEN 只有盘面，没有「轮到谁走」等字段。Pikafish 的 FEN 解析器
                 // 对残缺 FEN 会直接 abort（实测：uciok/readyok 都正常，一收到 position 就退出），
                 // 所以喂给外部引擎时必须补齐完整字段。
-                val fen = shot.fen.trim() + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
+                val fen = boardFen.trim() + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
                 Thread {
                     var mv = 0
                     var src = ""
@@ -629,7 +653,122 @@ object AutoDriver {
      * FEN 片段 `3a2aa1`），这种盘面喂给 Pikafish 会让它直接退出。
      */
     /** 盘面体检：子力数量 + 合法性。支招那边也复用 */
-    fun plausibleFen(fen: String): Boolean = plausible(fen)
+    fun plausibleFen(fen: String): Boolean = plausible(fen) && strictIllegalFen(fen) == null
+
+    /** 把 FEN 盘面拆成 10 行 × 9 列，null = 空位；拆不出来返回 null */
+    private fun boardCells(fen: String): Array<Array<Char?>>? {
+        val rows = fen.substringBefore(' ').split('/')
+        if (rows.size != 10) return null
+        val out = Array(10) { arrayOfNulls<Char>(9) }
+        for (r in 0 until 10) {
+            var f = 0
+            for (ch in rows[r]) {
+                if (ch.isDigit()) f += ch - '0' else {
+                    if (f > 8) return null
+                    out[r][f] = ch
+                    f++
+                }
+            }
+            if (f != 9) return null
+        }
+        return out
+    }
+
+    private fun inPalace(r: Int, f: Int, red: Boolean): Boolean =
+        f in 3..5 && (if (red) r in 7..9 else r in 0..2)
+
+    /** 士/仕只可能在九宫 5 个点上 */
+    private fun onAdvisorPoint(r: Int, f: Int, red: Boolean): Boolean {
+        if (!inPalace(r, f, red)) return false
+        return if (f == 4) r == (if (red) 8 else 1) else r == (if (red) 7 else 2) || r == (if (red) 9 else 0)
+    }
+
+    /** 相/象只可能在 7 个田字点上 */
+    private fun onElephantPoint(r: Int, f: Int, red: Boolean): Boolean = when (f) {
+        0, 8, 4 -> r == (if (red) 7 else 2)
+        2, 6 -> r == (if (red) 9 else 0) || r == (if (red) 5 else 4)
+        else -> false
+    }
+
+    /**
+     * 兵/卒只可能在半盘上能走到的格子：
+     * 红兵起点在第 6 行，过河前不会离开 A/C/E/G/I 这五条线；
+     * 黑卒起点在第 3 行，同理。这一条正是 Pikafish 用来杀掉进程的规则。
+     */
+    private fun onPawnPoint(r: Int, f: Int, red: Boolean): Boolean {
+        val origFile = f % 2 == 0
+        return if (red) when (r) {
+            5, 6 -> origFile
+            in 0..4 -> true
+            else -> false
+        } else when (r) {
+            3, 4 -> origFile
+            in 5..9 -> true
+            else -> false
+        }
+    }
+
+    /**
+     * 跟 Pikafish position.cpp 的 ValidBB 校验一致：不合法它会让引擎进程直接退出，
+     * 日志里只是「进程静默消失」，非常难查。返回 null 表示合法。
+     */
+    fun strictIllegalFen(fen: String): String? {
+        val b = boardCells(fen) ?: return "棋盘编码不对"
+        var kR = 0
+        var kB = 0
+        for (r in 0 until 10) for (f in 0 until 9) {
+            val c = b[r][f] ?: continue
+            val red = c.isUpperCase()
+            when (c.uppercaseChar()) {
+                'K' -> {
+                    if (red) kR++ else kB++
+                    if (!inPalace(r, f, red)) return "帅/将在九宫外"
+                }
+                'A' -> if (!onAdvisorPoint(r, f, red)) return "士/仕不在九宫角"
+                'B' -> if (!onElephantPoint(r, f, red)) return "相/象不在田字"
+                'P' -> if (!onPawnPoint(r, f, red)) return "兵/卒位置非法"
+                else -> {}
+            }
+        }
+        if (kR != 1 || kB != 1) return "帅/将数量不对"
+        return null
+    }
+
+    /**
+     * 只修「兵/卒」这一类违规：把位置非法的兵换成对方的兵再试一次。
+     * 两边兵的模板最像，颜色判错是实测最常见的误读；换色后合法就当作读成了对面那个兵。
+     */
+    private fun repaintPawn(fen: String): String? {
+        val b = boardCells(fen) ?: return null
+        var changed = false
+        for (r in 0 until 10) for (f in 0 until 9) {
+            val c = b[r][f] ?: continue
+            if (c != 'P' && c != 'p') continue
+            if (onPawnPoint(r, f, c == 'P')) continue
+            if (!onPawnPoint(r, f, c != 'P')) continue
+            b[r][f] = if (c == 'P') 'p' else 'P'
+            changed = true
+        }
+        if (!changed) return null
+        val sb = StringBuilder()
+        for (r in 0 until 10) {
+            var empty = 0
+            for (f in 0 until 9) {
+                val c = b[r][f]
+                if (c == null) empty++ else {
+                    if (empty > 0) {
+                        sb.append(empty)
+                        empty = 0
+                    }
+                    sb.append(c)
+                }
+            }
+            if (empty > 0) sb.append(empty)
+            if (r < 9) sb.append('/')
+        }
+        val tail = fen.substringAfter(' ', "")
+        return if (tail.isEmpty()) sb.toString() else sb.toString() + " " + tail
+    }
 
     private fun plausible(fen: String): Boolean {
         val board = fen.substringBefore(' ')

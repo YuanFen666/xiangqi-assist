@@ -430,3 +430,36 @@ adb shell appops get com.xq.assist SYSTEM_ALERT_WINDOW    # 期望 allow
   `turnFor = 被将军的一方`（差分的结论被覆盖），并写日志
   `按将军关系纠正轮次：轮到X方（差分给的是Y）`。
 - 老的「对方被将军 → 干等 25 帧 → 停自动」整段删掉——那正是把读错的盘面变成自动停摆的元凶。
+
+### 2026-12-05 「走的都是臭棋」的真因：Pikafish 被非法盘面杀死，全程退回自研 d7
+
+日志原文（`/sdcard/Android/data/com.xq.assist/files/xq.log`）：
+
+```
+Pikafish out: info string CRITICAL ERROR: Command `position fen 2bakab2/8r/2n1c2c1/p7p/2p2p3/...` failed.
+              Reason: Unsupported position. BLACK pawn(s) on invalid positions.
+Pikafish 进程退出，最后输出：bestmove ... | bestmove ...
+AutoDriver 出招 f5f4（自研 d7）
+```
+
+也就是说每读错一帧，Pikafish 就**杀自己进程**，那一步只能退回自研引擎，而自研只搜到 d7 ——
+臭棋不是「思考时间调坏了」，是专业引擎根本没参与。
+
+**校验规则（`src/position.cpp`，Pikafish 用 NNUE 的 `K6H4::ValidBB` 判）**：
+- 士/仕只可能在九宫 5 点；相/象只可能在 7 个田字点；
+- 兵/卒：红兵在第 6 行、`A C E G I` 五条线起步，**过河前不会离开原线**；
+  黑卒第 3 行同理。所以「黑卒停在 F 线（第 5 列）而还没过河」这种盘面它直接拒收。
+
+识别把红兵认成黑卒（两边兵的字形最像）就会造出这种盘面。
+
+**修法**（`AutoDriver.kt`）：
+1. `strictIllegalFen(fen)` 按同一套规则预检，返回第一条违规原因；
+2. `repaintPawn(fen)` 只修兵：把位置非法的兵换成对方的兵，合法就采用并写日志
+   `盘面违规（…），兵/卒换色后合法`；
+3. 修不好就 `重读`（5 次后查结算页），**绝不把非法 FEN 喂给引擎**，也就不会退回 d7；
+4. `plausibleFen()` 也带上了这条，支招那边同样不会喂非法盘面。
+
+**思考时长现在可以自己调**：浮窗按钮行多了一个「思5s」，点一下在 2s→5s→10s 之间转，
+记住上次选的（`prefs` 键 `thinkMs`），应用里那根滑杆也同步同一档位。
+参考量级（同一开局实测）：2s/2线程≈d18–19，5s/6线程=d23，10s≈d25 但每步等待明显变长。
+JJ 的脚本/低级 AI 大概 d10–d14，d18 以上就压着打了 —— 臭棋跟时长无关。

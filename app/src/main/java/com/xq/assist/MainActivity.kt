@@ -426,7 +426,10 @@ fun App() {
                 Text("思考 ${gc.thinkMs} ms", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
                 Slider(
                     value = gc.thinkMs.toFloat(),
-                    onValueChange = { gc.thinkMs = (it / 100f).roundToInt() * 100 },
+                    onValueChange = {
+                        gc.thinkMs = (it / 100f).roundToInt() * 100
+                        AutoDriver.thinkMs = gc.thinkMs.toLong()   // 滑杆同步到自动下棋
+                    },
                     valueRange = 300f..15000f,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
