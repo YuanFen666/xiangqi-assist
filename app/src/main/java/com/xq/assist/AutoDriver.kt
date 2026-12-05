@@ -62,6 +62,8 @@ object AutoDriver {
     private var lastMine = -1
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
     private var noEffectFlip = 0
+    /** 从什么时候开始在等对手走（0 = 没在等），用于「等太久」才去查结算页 */
+    private var waitSince = 0L
     private var retry = 0
     /** 连续多少帧读到的盘面几乎没变（结算页最典型的症状：棋盘还在，但一直不动） */
     private var stillCount = 0
@@ -236,7 +238,18 @@ object AutoDriver {
                     return@post
                 }
                 if (shot.fen == lastFen && turnFor != 0 && turnFor != sideOf(shot.grid)) {
-                    // 盘面没变、且确定不是我的回合：等对手（点空了/刚开自动就轮到我们时往下走重新出招）
+                    // 盘面没变、且确定不是我的回合：等对手。
+                    // 真人对战时对手想 30 秒很正常，所以这里**不能**记「没进展」
+                    // （以前会攒到 8 帧就去看结算页、查不到绿按钮就直接 stop，把自动停掉）。
+                    stillCount = 0
+                    lastSeenFen = shot.fen
+                    val now = System.currentTimeMillis()
+                    if (waitSince == 0L) waitSince = now
+                    if (now - waitSince > 45000L) {
+                        waitSince = 0L
+                        checkSettlementOrStop(hardStop = false)   // 等太久了：只查结算页，不轻易停
+                        return@post
+                    }
                     later(pollMs) { step() }
                     return@post
                 }
@@ -308,6 +321,7 @@ object AutoDriver {
                         else -> if (turnFor != 0) turnFor = 1 - turnFor  // 差分不成立：按轮次交替兜底
                     }
                     lastFenMover = mv
+                    waitSince = 0L
                     LogFile.w(TAG, "盘面变化 mover=${if (mv == Pc.RED) "红" else if (mv == Pc.BLACK) "黑" else "?"} 轮到=${if (turnFor == Pc.RED) "红" else "黑"}")
                     lastFen = shot.fen
                 }
@@ -705,6 +719,7 @@ object AutoDriver {
                         if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
                         retry = 0
                         noEffectFlip = 0
+                        waitSince = 0L
                         status("走成了，等对手")
                         later(pollMs) { step() }
                     }
