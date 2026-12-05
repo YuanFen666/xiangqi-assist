@@ -60,6 +60,8 @@ object AutoDriver {
     private var lastSeenFen = ""
     private var deadCount = 0
     private var badCount = 0
+    private var oppCheckCount = 0
+    private var oppCheckFen = ""
     private var rematchTry = 0
     private var shotFail = 0
     private var tpl: List<BoardVision.Template>? = null
@@ -253,6 +255,33 @@ object AutoDriver {
                 }
                 badCount = 0
                 val mine = sideOf(shot.grid)
+                // 合法局面里「不该走的那方」不可能被将军：对方被将军 ⇒ 现在是对手的回合（他必须应招）。
+                // 以前这种情况会被 plausible() 判成「盘面不合理」并一路重读到停，真机上就是这么卡死的。
+                val oppInCheck = try { pos.inCheck(1 - mine) } catch (t: Throwable) { false }
+                if (oppInCheck) {
+                    // 只在「同一盘面」上累计，盘面一变说明对手动过了，计数清零
+                    if (shot.fen != oppCheckFen) {
+                        oppCheckFen = shot.fen
+                        oppCheckCount = 0
+                    }
+                    oppCheckCount++
+                    if (oppCheckCount >= 25) {
+                        oppCheckCount = 0
+                        status("对方持续被将军且盘面没变（约 30 秒），多半识别有误，先停自动")
+                        finishGame()
+                        return@post
+                    }
+                    if (oppCheckCount % 12 == 0) {
+                        checkSettlementOrStop(hardStop = false)
+                        return@post
+                    }
+                    stillCount = 0
+                    lastSeenFen = shot.fen
+                    status("对方被将军，等对方应招")
+                    later(pollMs) { step() }
+                    return@post
+                }
+                oppCheckCount = 0
                 // 轮到谁：拿上一帧和这一帧比，谁的子「多出现一个」就是谁刚走完，接下来轮到另一方。
                 // 比看光晕稳：JJ 的红环（可吃/被吃）和白环（上一步）亮度差很小，图上分不开。
                 val mover = if (lastFen.isEmpty()) 0 else moverOf(lastFen, shot.fen)
@@ -605,12 +634,11 @@ object AutoDriver {
         }
         if (!(kingsR == 1 && kingsB == 1 &&
                 advisor <= 4 && elephant <= 4 && rook <= 4 && cannon <= 4 && pawn <= 10)) return false
-        // 子力数量对了也可能是个假盘面：轮到我们走，对方却被将军 —— 现实里不可能出现，
-        // 说明识别把某个子认错了。这种 FEN 喂给 Pikafish 会让它直接退出（实测 19 次）。
+        // 「对方被将军」不在这里判：合法局面里绝不可能轮到红走而黑被将，那是**轮次**判错了，
+        // 不是盘面读错。放在这里会把好盘面当坏盘面反复重读、最后把自动停掉（真机上就卡死过）。
         return try {
-            val pos = Position(fen)
-            val opp = 1 - pos.side
-            !pos.inCheck(opp)
+            Position(fen)
+            true
         } catch (e: Exception) {
             false
         }

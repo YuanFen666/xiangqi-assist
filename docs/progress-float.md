@@ -285,3 +285,64 @@ fun sideOf(g: BoardVision.Grid?): Int = if (g != null && g.flipped) Pc.BLACK els
 （可吃/被吃标记），两者亮度差极小 —— 实测白环 glow=0.31、红环 glow=0.48，红环反而更强；
 用「红像素占比」也分不干净（真实圆心处红占比只有 0.12）。`BoardVision.glowAt` 保留作诊断，
 不参与决策。
+
+### 2026-12-05 「又识别出问题了」：plausible 把轮次问题当成品面读错
+
+日志现场（`r1ba1ab1r/4k2R1/c5n2/p1C3p1p/4C4/9/P3P3P/N7c/9/R1BAKA3`）：
+子力数量完全合法，但 `AutoDriver` 连喊 6 次「盘面不合理（子力数量不对）」→
+重读到 `绿采样 n=0`（结算按钮也找不到）→「连续没进展，先停一停」→ 自动被关。
+
+真正的原因是 `plausible(fen)` 里那条附加判断：
+
+```kotlin
+val opp = 1 - pos.side
+!pos.inCheck(opp)   // 对方被将军 ⇒ 判「盘面错」
+```
+
+合法局面里当然不可能「轮到我走而对方被将军」——但那不是**盘面读错**，是**轮次**判错。
+把它当坏盘面反复重读，等于用一个错判据否定一个好 FEN，最后必然卡死。
+
+改法：
+1. `plausible()` 只校验「能解析 + 子力数量不超上限」，删掉 inCheck 这一条。
+2. 轮次判断之后单列一条：`pos.inCheck(1 - mine)` 为真 ⇒ **对方被将军 ⇒ 现在是对手回合**，
+   状态栏显示「对方被将军，等对方应招」，`stillCount` 清零继续轮询。
+3. 防死循环：只在同一 FEN 上累计，约 25 次（≈30 秒）还是「对方被将军且盘面没变」
+   就判定多半是识别有误，`finishGame()` 明确停下并提示，而不是无限空转。
+
+### 2026-12-05 Pikafish 终于能跑：仓库里少了 NNUE
+
+日志：`Pikafish 引擎初始化异常：java.io.FileNotFoundException: pik/pikafish.nnue`。
+`app/src/main/jniLibs/arm64-v8a/libpikafish.so` 在（2.4MB，`strings` 里能看到 `2026-09-06`，
+典型 armv8/armv8-dotprod 双架构 Stockfish 派生），但 `.gitignore:33` 把 `app/src/main/assets/pik/`
+整段排除了，权重从来没进过仓库 —— 所以一直静默退回自研引擎。
+
+补法：从官方发布页取 `master-net/pikafish.nnue`（50,308,806 字节）
+
+```bash
+curl -L -o app/src/main/assets/pik/pikafish.nnue \
+  "https://ghfast.top/https://github.com/official-pikafish/Networks/releases/download/master-net/pikafish.nnue"
+```
+
+`.nnue` 在 APK 里是 **stored（method=0）**，`AssetManager.open` 流式解包到 `filesDir/pik/` 没问题；
+APK 因此从 18.8MB 涨到 **69MB**。
+
+### 2026-12-05 编译卡 20 分钟的坑：AGP 要联网下 platform-tools
+
+`--no-daemon :app:assembleRelease` 挂了 20 分钟不动，jstack 抓到线程停在：
+
+```
+com.android.repository.impl.manager.RemoteRepoLoaderImpl.fetchPackages
+  ← DefaultSdkLoader.installSdkTool
+  ← SdkHandler.ensurePlatformToolsIsInstalledWarnOnFailure
+```
+
+即 AGP 认为 SDK 里没有 platform-tools，去 Google 的 repo 下载，而国内直连超时。
+`E:\system\Desktop\xq-tools\sdk\` 里当时只有 `build-tools / cmdline-tools / platforms`。
+补一份进去（`cp -r D:/Tools/platform-tools sdk/platform-tools`，17MB）之后，
+再用 `--offline` 编译：**1m05s 通过**。以后编译固定姿势：
+
+```bash
+export GRADLE_USER_HOME=E:/system/Desktop/xq-tools/gradle-home
+export JAVA_HOME="C:/Program Files/Microsoft/jdk-21.0.13.21-hotspot"
+MSYS_NO_PATHCONV=1 cmd.exe /c "E:\system\Desktop\xq-tools\gradle-8.9\bin\gradle.bat --no-daemon :app:assembleRelease --console=plain --offline"
+```
