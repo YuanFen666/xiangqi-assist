@@ -86,9 +86,23 @@ object AutoDriver {
 
     /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
     /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
-    var thinkMs: Long = 5000L
+    var thinkMs: Long = 4000L
     /** 思考时长档位（毫秒），浮窗「思 Ns」按钮就在这几档里转。 */
-    val THINK_LEVELS = longArrayOf(1500L, 3000L, 5000L, 8000L, 12000L)
+    val THINK_LEVELS = longArrayOf(2000L, 3000L, 4000L, 6000L, 9000L)
+    // 每一档配一个「目标深度」：`go depth D movetime T` 谁先到就停。
+    // 好处是简单的局面早早到 D 就收手（省表），难的局面上限还是 T（不会变弱）。
+    val LEVEL_DEPTHS = intArrayOf(16, 18, 20, 22, 24)
+
+    /** 按当前时间上限取同一档的目标深度 */
+    fun depthFor(ms: Long): Int {
+        var idx = 0
+        var best = Long.MAX_VALUE
+        for (i in THINK_LEVELS.indices) {
+            val d = Math.abs(THINK_LEVELS[i] - ms)
+            if (d < best) { best = d; idx = i }
+        }
+        return LEVEL_DEPTHS[idx]
+    }
 
     /** 把任意毫秒值吸附到最接近的档位（老版本存进来的、滑杆拖出来的都归到档位上） */
     fun snapToLevel(ms: Long): Long {
@@ -103,7 +117,7 @@ object AutoDriver {
     /** 盘面没变时的轮询间隔 */
     var pollMs: Long = 1100L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
-    var settleMs: Long = 1700L
+    var settleMs: Long = 600L
 
     /** 状态回调，给浮窗显示用（主线程） */
     @Volatile
@@ -426,13 +440,14 @@ object AutoDriver {
                 // 对残缺 FEN 会直接 abort（实测：uciok/readyok 都正常，一收到 position 就退出），
                 // 所以喂给外部引擎时必须补齐完整字段。
                 val fen = boardFen.trim() + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
+                LogFile.w(TAG, "思考档 thinkMs=$thinkMs 盘面=" + boardFen.trim())
                 Thread {
                     var mv = 0
                     var src = ""
                     // 先用 Pikafish（NNUE，专业级）；拿不到再退回自研引擎。
                     // 之前一直只用自研引擎，残局里搜索 1 层就收手，棋力差距非常明显。
                     if (ctx != null) {
-                        val info = try { PikafishHost.analyze(ctx, fen, thinkMs) } catch (t: Throwable) { null }
+                        val info = try { PikafishHost.analyze(ctx, fen, thinkMs, depthFor(thinkMs)) } catch (t: Throwable) { null }
                         if (info != null && info.bestMove.length >= 4) {
                             mv = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
                             if (mv != 0) src = "Pikafish d${info.depth}"
@@ -440,7 +455,7 @@ object AutoDriver {
                     }
                     if (mv == 0) {
                         val r = try {
-                            Engine(pos.clone(), ttBits = 16).think(64, thinkMs)
+                            Engine(pos.clone(), ttBits = 16).think(depthFor(thinkMs) * 4, thinkMs)
                         } catch (t: Throwable) {
                             null
                         }
@@ -784,27 +799,25 @@ object AutoDriver {
     }
 
     private fun plausible(fen: String): Boolean {
-        val board = fen.substringBefore(' ')
+        val board = fen.substringBefore(" ")
+        // 按**每一方**分别数子。引擎就是按方校验的：混着数会把「黑 3 个車 + 红 1 个車」
+        // 当成合法的 4 个車放过去，Pikafish 收到直接 exit（真机日志：BLACK has more than 2 rooks）
+        val cnt = HashMap<Char, Int>()
         var kingsR = 0
         var kingsB = 0
-        var advisor = 0
-        var elephant = 0
-        var rook = 0
-        var cannon = 0
-        var pawn = 0
         for (ch in board) {
             when (ch) {
                 'K' -> kingsR++
                 'k' -> kingsB++
-                'A', 'a' -> advisor++
-                'B', 'b' -> elephant++
-                'R', 'r' -> rook++
-                'C', 'c' -> cannon++
-                'P', 'p' -> pawn++
+                'A', 'a', 'B', 'b', 'R', 'r', 'C', 'c', 'P', 'p' -> cnt[ch] = (cnt[ch] ?: 0) + 1
             }
         }
-        if (!(kingsR == 1 && kingsB == 1 &&
-                advisor <= 4 && elephant <= 4 && rook <= 4 && cannon <= 4 && pawn <= 10)) return false
+        if (kingsR != 1 || kingsB != 1) return false
+        val cap = mapOf('A' to 2, 'B' to 2, 'R' to 2, 'C' to 2, 'P' to 5)
+        for ((k, v) in cap) {
+            if ((cnt[k] ?: 0) > v) return false
+            if ((cnt[Character.toLowerCase(k)] ?: 0) > v) return false
+        }
         // 「对方被将军」不在这里判：合法局面里绝不可能轮到红走而黑被将，那是**轮次**判错了，
         // 不是盘面读错。放在这里会把好盘面当坏盘面反复重读、最后把自动停掉（真机上就卡死过）。
         return try {
@@ -871,7 +884,7 @@ object AutoDriver {
                         // 兜底：结算页不一定会被判成「将死」（比如对手赢、认输、超时），
                         // 这时点击落在结算页上什么也不会发生，盘面永远不变。
                         // 实测 12:56 就这样空转了一分多钟，反复推同一手 i9g9。
-                        if (retry >= 3) {
+                        if (retry >= 5) {
                             retry = 0
                             // 点了三次都没反应，先怀疑「其实还没轮到我方」，翻一次轮次再等；
                             // 翻过两次还是不动，才认定是结算页/对局结束。
@@ -887,8 +900,16 @@ object AutoDriver {
                             finishGame()
                             return@post
                         }
-                        status(if (retry <= 3) "这一手没走成，重试第 $retry 次" else "连续没走成，放慢节奏")
-                        later(if (retry <= 3) 300L else 2500L) { step() }
+                        status("这一手没走成，重试第 $retry 次")
+                        // JJ 在走子动画/对方应招的瞬间会吞掉点击：第一次只等一下，
+                        // 越往后等得越久（900/1500/2200/2500），别在同一秒里反复点。
+                        val wait = when (retry) {
+                            1 -> 900L
+                            2 -> 1500L
+                            3 -> 2200L
+                            else -> 2500L
+                        }
+                        later(wait) { step() }
                     }
                     else -> {
                         // 对手已经应招了：基准留在 expected，下一轮读到新盘面自然会接着走

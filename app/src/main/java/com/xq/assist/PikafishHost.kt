@@ -82,11 +82,11 @@ object PikafishHost {
     }
 
     /** 分析一个局面，失败返回 null */
-    fun analyze(ctx: Context, fen: String, ms: Long): UciEngine.Info? {
+    fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
         return try {
             val e = engine(ctx) ?: return null
-            // 深度上限放到 30：正常情况下是 movetime 先到，depth 只是防呆，避免残局里无限搜
-            val info = e.analyze(fen, depth = 30, movetimeMs = ms)
+            // depth 是「到这儿就可以停」的目标，movetime 是硬上限，谁先到谁停
+            val info = e.analyze(fen, depth = depth, movetimeMs = ms)
             // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
             // 否则 eng 指向一个已死对象，会一直退回自研引擎。
             if (!e.isRunning) {

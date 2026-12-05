@@ -314,13 +314,13 @@ object AutoPlayer {
     }
 
     /** 两次点击之间的等待：JJ 有落子动画，点太快第二次点击会打在动画上。真机实测后再收窄 */
-    var tapGapMs: LongRange = 520L..760L
+    var tapGapMs: LongRange = 700L..950L
 
     /** 单次按住的时长，太短（<40ms）部分机型会判成滑动而不是点击 */
-    var holdMs: Long = 55L
+    var holdMs: Long = 80L
 
     /** 走完一步后，留多久再抓帧复查（等动画彻底停） */
-    var settleMs: Long = 900L
+    var settleMs: Long = 600L
 
     /** 屏幕坐标下的两个落点：起点、终点。±8px 随机抖动，避免每次都点同一个像素 */
     fun points(grid: BoardVision.Grid, from: Int, to: Int): Pair<PointF, PointF> {
@@ -345,6 +345,7 @@ object AutoPlayer {
         // 浮窗盖在棋盘右上角，棋子走到那一带时点击会打在浮窗上（实测会误触「自动」把循环关掉），
         // 所以落子这两下先把浮窗藏起来，点完再放回来
         FloatHost.pause()
+        LogFile.w("AutoTap", "点击 (" + p1.x.toInt() + "," + p1.y.toInt() + ") → (" + p2.x.toInt() + "," + p2.y.toInt() + ")")
         s.tap(p1.x, p1.y, holdMs) {
             main.postDelayed({
                 s.tap(p2.x, p2.y, holdMs) {

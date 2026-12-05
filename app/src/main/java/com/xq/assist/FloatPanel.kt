@@ -119,6 +119,7 @@ class FloatPanel(private val ctx: Context) {
         collapsed = prefs.getBoolean("collapsed", false)
         // 浮窗上「思Ns」点过的档位要记住，重开浮窗不能跳回默认。
         // 旧键 thinkMs 存过一版「循环顺序排错」的值（点两下反而掉到 2s），换新键直接作废。
+        LogFile.w("FloatPanel", "档位恢复 prefs=" + prefs.getLong("thinkMs2", -1) + " 现值=" + AutoDriver.thinkMs)
         AutoDriver.thinkMs = AutoDriver.snapToLevel(prefs.getLong("thinkMs2", AutoDriver.thinkMs))
         AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()
 
@@ -238,7 +239,7 @@ class FloatPanel(private val ctx: Context) {
                 if (d < best) { best = d; idx = i }
             }
             AutoDriver.thinkMs = lv[(idx + 1) % lv.size]
-            prefs.edit().putLong("thinkMs2", AutoDriver.thinkMs).apply()
+            prefs.edit().putLong("thinkMs2", AutoDriver.thinkMs).commit()  // 必须同步落盘：点完马上被 force-stop 会丢
             AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()   // 支招跟自动用同一个档位
             btnThinkRef?.text = thinkLabel()
         }

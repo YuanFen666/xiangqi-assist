@@ -429,6 +429,7 @@ fun App() {
                     onValueChange = {
                         gc.thinkMs = (it / 100f).roundToInt() * 100
                         AutoDriver.thinkMs = gc.thinkMs.toLong()   // 滑杆同步到自动下棋
+                        LogFile.w("MainActivity", "滑杆改档 " + gc.thinkMs)
                     },
                     valueRange = 300f..15000f,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
