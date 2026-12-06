@@ -81,4 +81,23 @@ object Notation {
 
     /** 坐标给人类看：如 "h2 → e2" */
     fun arrow(m: Int): String = "${sqName(m shr 8)} → ${sqName(m and 255)}"
+
+    /**
+     * 中文记谱反查着法：枚举这个局面的合法着法，逐个算它的中文记谱，比字符串。
+     *
+     * 比手写解析器稳得多 —— 前/后、平/进/退、马相仕按落点路数而车炮兵按步数，
+     * 这些规则 move() 已经算过一遍，解析器不用再写一遍，也就不会两处规则不一致。
+     * 记谱写错、或者不是这个局面下的着法，都返回 null。
+     *
+     * 已知局限：同一列有三个以上同种子（只有兵/卒可能）时 move() 只分前/后，
+     * 会出现两条着法记谱相同，这时取第一条。棋谱里极少见。
+     */
+    fun parseCn(pos: Position, s: String): Int? {
+        val t = s.trim()
+        if (t.isEmpty()) return null
+        val buf = IntArray(192)
+        val n = pos.generateLegal(buf)
+        for (i in 0 until n) if (move(pos, buf[i]) == t) return buf[i]
+        return null
+    }
 }

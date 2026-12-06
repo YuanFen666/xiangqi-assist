@@ -39,6 +39,7 @@ class UciEngine(
     private var stdin: BufferedWriter? = null
     private val lines = LinkedBlockingQueue<String>()
     private val alive = AtomicBoolean(false)
+    private var lastMultiPv = 1
 
     val isRunning: Boolean get() = alive.get()
 
@@ -83,24 +84,39 @@ class UciEngine(
     }
 
     /** 分析一个局面，返回最优着法与主变 */
-    fun analyze(fen: String, depth: Int = 18, movetimeMs: Long = 2000): Info? {
-        if (!alive.get()) return null
-        logger?.invoke("发送 position fen $fen")
+    fun analyze(fen: String, depth: Int = 18, movetimeMs: Long = 2000): Info? =
+        search(fen, depth, movetimeMs, 1).firstOrNull()
+
+    /**
+     * MultiPV：一次搜索返回引擎排名前 multiPv 的候选着法（按排名升序）。
+     *
+     * 预判用它猜「对手最可能的两步应招」—— 只猜主变那一步，实测命中率只有 27%，
+     * 猜两个能明显提高。对手只有一步棋可走时引擎只会吐一条，拿到几个算几个。
+     */
+    fun search(fen: String, depth: Int, movetimeMs: Long, multiPv: Int = 1): List<Info> {
+        if (!alive.get()) return emptyList()
+        logger?.invoke("发送 position fen $fen multipv=$multiPv")
         // 上一次搜索可能还在跑（预判被打断）：先 stop + isready 把数据流对齐，
         // 否则新搜索的等待器会读到上一次残留的 bestmove，拿到旧着法。
         send("stop")
         send("isready")
         waitFor("readyok", 1500)
         lines.clear()
+        if (multiPv != lastMultiPv) {
+            send("setoption name MultiPV value $multiPv")
+            lastMultiPv = multiPv
+            send("isready")
+            waitFor("readyok", 1500)
+        }
         send("position fen $fen")
         send("go depth $depth movetime $movetimeMs")
         val t0 = System.currentTimeMillis()
         val deadline = t0 + movetimeMs + 5000
-        var lastInfo: String? = null
+        val buckets = HashMap<Int, String>()   // multipv 序号 → 最后一条带 pv 的 info
         var best: String? = null
         while (System.currentTimeMillis() < deadline) {
             val l = lines.poll(100, TimeUnit.MILLISECONDS) ?: continue
-            if (l.startsWith("info ") && l.contains(" pv ")) lastInfo = l
+            if (l.startsWith("info ") && l.contains(" pv ")) buckets[multipvOf(l)] = l
             if (l.startsWith("bestmove")) { best = l; break }
         }
         if (best == null) {
@@ -111,12 +127,29 @@ class UciEngine(
                 if (l.startsWith("bestmove")) { best = l; break }
             }
         }
-        val bm = best?.split(" ")?.getOrNull(1) ?: return null
-        if (bm == "none" || bm == "0000") return null
-        val (cp, mate, d) = parseScore(lastInfo)
-        val pv = lastInfo?.substringAfter(" pv ", "")?.trim()?.split(" ")
-            ?.filter { it.length >= 4 } ?: emptyList()
-        return Info(bm, cp, mate, d, pv, System.currentTimeMillis() - t0)
+        val elapsed = System.currentTimeMillis() - t0
+        val bm = best?.split(" ")?.getOrNull(1)
+        val out = ArrayList<Info>()
+        for (mp in buckets.keys.sorted()) {
+            val line = buckets[mp] ?: continue
+            val (cp, mate, d) = parseScore(line)
+            val pv = line.substringAfter(" pv ", "").trim().split(" ").filter { it.length >= 4 }
+            val mv = pv.firstOrNull() ?: if (mp == 1) bm else null
+            if (mv == null || mv.length < 4 || mv == "none" || mv == "0000") continue
+            out.add(Info(mv, cp, mate, d, pv, elapsed))
+        }
+        if (out.isEmpty() && bm != null && bm.length >= 4 && bm != "none" && bm != "0000") {
+            // 引擎一条 info 都没吐（极少见）：至少把 bestmove 当结果，别让调用方空手
+            out.add(Info(bm, null, null, 0, listOf(bm), elapsed))
+        }
+        return out
+    }
+
+    /** info 行里的 multipv 序号；没写就是 1 */
+    private fun multipvOf(info: String): Int {
+        val t = info.split(" ")
+        for (i in t.indices) if (t[i] == "multipv") return t.getOrNull(i + 1)?.toIntOrNull() ?: 1
+        return 1
     }
 
     /** 让正在跑的搜索立刻收尾：发 stop，引擎会马上吐 bestmove */

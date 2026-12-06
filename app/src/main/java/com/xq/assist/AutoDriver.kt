@@ -249,11 +249,11 @@ object AutoDriver {
             later(2000L) { step() }
             return
         }
-        AutoReader.readOnce(t) { shot, detail ->
+        AutoReader.readOnce(t) { shot0, detail ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
-                if (shot == null) {
+                if (shot0 == null) {
                     shotFail++
                     // 抓屏连续失败说明系统的截图通道卡住了（ColorOS 实测会把回调拖到 5 秒以上），
                     // 与其每 1.5 秒空转，不如停下来提示一次
@@ -267,6 +267,18 @@ object AutoDriver {
                     return@post
                 }
                 shotFail = 0
+                var shot = shot0
+                // 同色换子修复：象棋里棋子不会变类型，同一方也不可能两个子叠在一格，
+                // 所以「同一格、同色、但类型变了」100% 是识别错（实测对手走子动画时，紧挨着的
+                // 那一格常被读成红车，差异形如 ~CR）。按旧值还原就能直接认，省一次重读（约 0.8 秒）。
+                // 只在两帧只差几格时才修：差一大片说明根本不是同一盘棋（换局/整片漏读），修了反而错。
+                if (lastFen.isNotEmpty() && cellDiff(lastFen, shot.fen) in 1..6) {
+                    val fx = repairTypeSwap(lastFen, shot.fen)
+                    if (fx != null) {
+                        LogFile.w(TAG, "同色换子识别错，按旧值还原：差异=${diffCells(lastFen, shot.fen)} → $fx")
+                        shot = shot.copy(fen = fx)
+                    }
+                }
                 // 动画中间帧不算数：JJ 走子有位移动画，抓到一半时子既不在起点也不在落点，
                 // 拿这种帧去判轮次/出招必错。要求连续两帧读到一模一样的盘面才继续。
                 if (shot.fen != stableFen) {
@@ -553,10 +565,14 @@ object AutoDriver {
                         var info: xq.UciEngine.Info? = null
                         var tag = ""
                         if (Ponder.matches(fen)) {
-                            info = Ponder.await(fen, thinkMs + 1200L)
-                            if (info != null) {
-                                tag = "预判命中 d${info.depth}"
-                                Ponder.abort()
+                            val p = Ponder.await(fen, thinkMs + 1200L)
+                            Ponder.abort()
+                            if (p != null && p.depth >= wantDepth) {
+                                info = p
+                                tag = "预判命中 d${p.depth}"
+                            } else if (p != null) {
+                                // 双候选分摊时间后深度会掉；不够本档目标深度就不采用，宁可现搜
+                                LogFile.w(TAG, "预判命中但深度 ${p.depth} 不够本档目标 $wantDepth，照常真搜")
                             }
                         }
                         if (info == null) {
@@ -1003,32 +1019,20 @@ object AutoDriver {
         // 自己先把这步走一遍，得到「走完应该长什么样」的盘面。
         // 不能等复查时读到的盘面当基准 —— 对手回得太快（单机 AI 常常 1 秒内就应招），
         // 会把对手走完的盘面当成基准，之后永远等不到变化，直接卡死（踩过一次）。
-        val expected = try {
+        // 走完这步应该长什么样（只取盘面），以及「我方落子后」的完整 FEN（预判用，轮到对手走）
+        val afterMyMove = try {
             val p = Position(before)
             p.side = sideOf(shot.grid)
             p.doMove(mv)
-            p.toFen().substringBefore(' ')
+            p.toFen()
         } catch (t: Throwable) {
             ""
         }
+        val expected = afterMyMove.substringBefore(' ')
         lastMine = sideOf(shot.grid)
         // 预判用：对手最可能的应招 = 这次搜索主变的第二步（引擎自己给的最优应法）。
-        // 算出「对手应完之后」的完整 FEN，等对手真走了这步就能直接用。
-        val ponderFen = try {
-            val opp = pv.getOrNull(1)
-            if (opp == null || opp.length < 4) "" else {
-                val p2 = Position(before)
-                p2.side = sideOf(shot.grid)
-                p2.doMove(mv)
-                val m2 = Notation.parseUcci(p2, opp)
-                if (m2 == 0) "" else {
-                    p2.doMove(m2)
-                    p2.toFen()
-                }
-            }
-        } catch (t: Throwable) {
-            ""
-        }
+        // Ponder 还会用 MultiPV 再猜一个（低档位），这里只把已知的那步传过去。
+        val knownReply = pv.getOrNull(1)?.takeIf { it.length >= 4 } ?: ""
         // 人看的是中文记谱（炮二平五 / 馬8进7）；原始坐标只进日志，方便对账。
         val cn = try { Notation.move(Position(before), mv) } catch (t: Throwable) { "" }
         val shown = if (cn.isEmpty() || cn == "??") Notation.ucci(mv) else cn
@@ -1042,7 +1046,7 @@ object AutoDriver {
                     later(pollMs) { step() }
                     return@post
                 }
-                later(settleMs) { verify(before, expected, ponderFen) }
+                later(settleMs) { verify(before, expected, afterMyMove, knownReply) }
             }
         }
     }
@@ -1053,29 +1057,36 @@ object AutoDriver {
      * 对手真走了那步（ponderFen 命中）→ 结果直接用，省一整次思考；没走 → 丢掉，只浪费电。
      * 预判时间给得比本步多 1.2 秒、深度多 4 层：对手思考时间通常比我们长，搜得更深不亏质量。
      */
-    private fun startPonder(ponderFen: String) {
-        if (ponderFen.isEmpty()) return
+    private fun startPonder(afterMyMove: String, knownReply: String) {
+        if (afterMyMove.isEmpty()) return
         val ctx = ctxRef ?: return
         val ms = thinkMs + 1200L
         val d = depthFor(thinkMs) + 4
+        // 低档位（≤4 秒）才用 MultiPV 2 猜两种应招：分摊后每次搜索变浅，
+        // 高档位的目标深度（22/24）会掉到目标以下，那就不如不预判。
+        val two = thinkMs <= 4000L
         try {
-            Ponder.start(ctx, ponderFen, ms, d)
-            LogFile.w(TAG, "预判启动 fen=$ponderFen 用时上限${ms}ms 深度上限$d")
+            Ponder.start(ctx, afterMyMove, knownReply, ms, d, two)
+            LogFile.w(TAG, "预判启动 fen=$afterMyMove 已知应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
         }
     }
 
-    private fun verify(before: String, expected: String, ponderFen: String = "") {
+    private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
         if (!running) return
         val t = tpl ?: return
         AutoReader.readOnce(t) { shot, _ ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
-                val fen = shot?.fen
+                val rawFen = shot?.fen
+                // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
+                // 否则会白判成「对手已应招」或「没走成」，多花一轮。
+                val fen = if (rawFen != null && expected.isNotEmpty() && cellDiff(expected, rawFen) in 1..6)
+                    repairTypeSwap(expected, rawFen) ?: rawFen else rawFen
                 when {
-                    fen == null -> later(900L) { verify(before, expected, ponderFen) }
+                    fen == null -> later(900L) { verify(before, expected, afterMyMove, knownReply) }
                     fen == expected -> {
                         applied++
                         lastFen = expected
@@ -1084,7 +1095,7 @@ object AutoDriver {
                         noEffectFlip = 0
                         waitSince = 0L
                         status("走成了，等对手")
-                        startPonder(ponderFen)
+                        startPonder(afterMyMove, knownReply)
                         later(pollMs) { step() }
                     }
                     fen == before -> {
@@ -1125,7 +1136,7 @@ object AutoDriver {
                         lastFen = expected
                         retry = 0
                         status("对手已应招")
-                        startPonder(ponderFen)
+                        startPonder(afterMyMove, knownReply)
                         later(200L) { step() }
                     }
                 }
@@ -1189,6 +1200,59 @@ object AutoDriver {
     }
 
     /** 两串 FEN 的字符差；长度不同直接当作「全变了」 */
+    /** 两帧差几格（按格子数，不是按字符数；FEN 里空格是数字，字符差会把 9 和 1 算成一样） */
+    private fun cellDiff(a: String, b: String): Int {
+        val x = fenBoard(a)
+        val y = fenBoard(b)
+        if (x.size != 90 || y.size != 90) return 99
+        var n = 0
+        for (i in 0 until 90) if (x[i] != y[i]) n++
+        return n
+    }
+
+    /**
+     * 同色换子修复：把 cur 里「同色但类型变了」的格按 prev 还原，返回修好的 FEN；没有可修的返回 null。
+     *
+     * 安全性：同色 = 同一方的子，而同一方的子不会被对方吃掉、也不会两个叠在一格，
+     * 所以这种差异只可能来自识别。真正危险的只有「prev 本身把空格读成了子」——
+     * 那种情况修完会剩下一个「凭空消失」，后面「一步合法着法解释不了就重读」的闸门会挡住。
+     */
+    private fun repairTypeSwap(prevFen: String, curFen: String): String? {
+        val x = fenBoard(prevFen)
+        val y = fenBoard(curFen)
+        if (x.size != 90 || y.size != 90) return null
+        var fixed = 0
+        for (i in 0 until 90) {
+            if (x[i] == y[i]) continue
+            if (x[i] != ' ' && y[i] != ' ' && x[i].isUpperCase() == y[i].isUpperCase()) {
+                y[i] = x[i]
+                fixed++
+            }
+        }
+        if (fixed == 0) return null
+        return boardToFen(y, curFen.substringAfter(' ', ""))
+    }
+
+    /** 90 格写回 FEN；tail 是「走子方 - - 0 1」那一截，没有就不补（读屏给的 FEN 只有盘面） */
+    private fun boardToFen(b: CharArray, tail: String): String {
+        val sb = StringBuilder()
+        for (r in 0 until 10) {
+            if (r > 0) sb.append('/')
+            var empty = 0
+            for (c in 0 until 9) {
+                val ch = b[r * 9 + c]
+                if (ch == ' ') {
+                    empty++
+                } else {
+                    if (empty > 0) { sb.append(empty); empty = 0 }
+                    sb.append(ch)
+                }
+            }
+            if (empty > 0) sb.append(empty)
+        }
+        return if (tail.isEmpty()) sb.toString() else sb.append(' ').append(tail).toString()
+    }
+
     private fun fenDiff(a: String, b: String): Int {
         if (a.isEmpty() || b.isEmpty()) return 99
         if (a.length != b.length) return 99

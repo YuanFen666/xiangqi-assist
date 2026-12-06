@@ -1,66 +1,125 @@
 package com.xq.assist
 
 import android.content.Context
+import xq.Notation
+import xq.Position
 import xq.UciEngine
 
 /**
- * 预判（ponder）：我方落子后，趁对手思考，先让引擎搜「对手最可能应招之后」的局面。
+ * 预判（ponder）：我方落子后，趁对手思考，先让引擎搜「对手应招之后」的局面。
  *
- * 对手真走了那步 → 结果直接能用，省掉一整次思考；没走 → 丢掉重搜，只浪费电。
- * 应招取自我们自己那次搜索的主变第二步（引擎自己给的最优应法），不用另外猜。
+ * 对手真走了预判的那步 → 结果直接能用，省掉一整次思考；没走 → 丢掉重搜，只浪费电。
  *
- * 只对手机本地引擎做「打断」；走电脑桥时打断不了（桥那头是另一个进程），
- * 桥会在超时后自己收尾，所以那种情况下预判只当「命中就白赚」。
+ * 猜应招有两条路：
+ *   - 已知应招（我们那次搜索主变的第二步，引擎自己给的最优应法）—— 实测命中率 27%；
+ *   - 再用 MultiPV 2 搜一下「我方落子后的局面」，把对手排名第二的应招也一起预判。
+ *     分摊时间会让每次搜索变浅，所以只在低档位（≤4 秒）这么做；
+ *     AutoDriver 那边还有闸门：预判结果深度不够本档目标深度就不采用，照常真搜。
+ *
+ * 只对手机本地引擎做「打断」；走电脑桥时打断不了（桥那头是另一个进程）。
  */
 object Ponder {
-    @Volatile private var token = ""
-    @Volatile private var result: UciEngine.Info? = null
+    private val lock = Any()
     @Volatile private var running = false
+    @Volatile private var aborted = false
     @Volatile private var ctxRef: Context? = null
+    private var cands: Set<String> = emptySet()
+    private val results = HashMap<String, UciEngine.Info>()
 
     val isRunning: Boolean get() = running
 
-    fun start(ctx: Context, fen: String, ms: Long, depth: Int) {
+    /**
+     * @param afterMyMove 我方落子后的完整 FEN（轮到对手走）
+     * @param knownReply 我们那次搜索主变里的对手应招（ucci），没有就传空
+     * @param twoCandidates true = 再用 MultiPV 2 多猜一个应招，两个各分一半时间
+     */
+    fun start(
+        ctx: Context,
+        afterMyMove: String,
+        knownReply: String,
+        ms: Long,
+        depth: Int,
+        twoCandidates: Boolean
+    ) {
         abort()
-        val tk = PosCache.key(fen)
-        ctxRef = ctx.applicationContext
-        token = tk
-        result = null
+        val app = ctx.applicationContext
+        ctxRef = app
+        synchronized(lock) { results.clear(); cands = emptySet() }
+        aborted = false
         running = true
         Thread {
-            val info = try { PikafishHost.analyze(ctx, fen, ms, depth) } catch (t: Throwable) { null }
-            if (tk == token) {
-                result = info
-                running = false
-                if (info != null && info.bestMove.length >= 4) {
-                    PosCache.put(fen, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
+            try {
+                val replies = ArrayList<String>()
+                if (knownReply.length >= 4) replies.add(knownReply)
+                if (twoCandidates) {
+                    val step1 = ms * 30 / 100
+                    val more = try {
+                        PikafishHost.analyzeMulti(app, afterMyMove, step1, depth, 2)
+                            .mapNotNull { it.pv.firstOrNull() }
+                    } catch (t: Throwable) {
+                        emptyList()
+                    }
+                    for (r in more) if (r.length >= 4 && r !in replies) replies.add(r)
                 }
-                LogFile.w("Ponder", "预判结束 d${info?.depth ?: 0} 用时${info?.elapsedMs ?: 0}ms")
+                val use = replies.take(if (twoCandidates) 2 else 1)
+                if (use.isEmpty()) return@Thread
+                val fens = use.mapNotNull { afterMove(afterMyMove, it) }
+                if (fens.isEmpty()) return@Thread
+                synchronized(lock) { cands = fens.map { PosCache.key(it) }.toSet() }
+                LogFile.w("Ponder", "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面）")
+                // 两个候选各分 35%（剩下 30% 已经花在 MultiPV 那一步），单个候选给全部
+                val each = if (fens.size >= 2) ms * 35 / 100 else ms
+                for (f in fens) {
+                    if (aborted) return@Thread
+                    val info = try { PikafishHost.analyze(app, f, each, depth) } catch (t: Throwable) { null }
+                    if (info == null || info.bestMove.length < 4) continue
+                    synchronized(lock) { results[PosCache.key(f)] = info }
+                    PosCache.put(f, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
+                    LogFile.w("Ponder", "预判完成 d${info.depth} 用时${info.elapsedMs}ms")
+                }
+            } finally {
+                running = false
             }
         }.apply { isDaemon = true; name = "ponder" }.start()
     }
 
-    /** 预判的就是这个局面吗 */
-    fun matches(fen: String): Boolean = PosCache.key(fen) == token
+    /** 在 fen 上走一步 ucci（必须是合法着法），返回走完的完整 FEN；不行返回 null */
+    private fun afterMove(fen: String, ucci: String): String? = try {
+        val p = Position(fen)
+        val m = Notation.parseUcci(p, ucci)
+        val buf = IntArray(192)
+        val n = p.generateLegal(buf)
+        if (m == 0 || (0 until n).none { buf[it] == m }) null else {
+            p.doMove(m)
+            p.toFen()
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** 预判的候选里有没有这个局面 */
+    fun matches(fen: String): Boolean = synchronized(lock) { PosCache.key(fen) in cands }
 
     /** 命中才给结果；没命中返回 null，调用方自己搜 */
-    fun take(fen: String): UciEngine.Info? = if (matches(fen)) result else null
+    fun take(fen: String): UciEngine.Info? = synchronized(lock) { results[PosCache.key(fen)] }
 
-    /** 还在算就等它，最多 ms 毫秒；等到就返回结果 */
+    /** 等这个局面的结果，最多 ms 毫秒。有结果就立刻返回，不等别的候选搜完。 */
     fun await(fen: String, ms: Long): UciEngine.Info? {
-        if (!matches(fen)) return null
+        val k = PosCache.key(fen)
         val end = System.currentTimeMillis() + ms
-        while (running && System.currentTimeMillis() < end) {
-            try { Thread.sleep(40) } catch (_: Exception) { }
+        while (true) {
+            synchronized(lock) { results[k]?.let { return it } }
+            if (!running || System.currentTimeMillis() >= end) break
+            try { Thread.sleep(30) } catch (_: Exception) { }
         }
-        return if (matches(fen)) result else null
+        return synchronized(lock) { results[k] }
     }
 
     fun abort() {
         val was = running
-        token = ""
+        aborted = true
+        synchronized(lock) { results.clear(); cands = emptySet() }
         running = false
-        result = null
         if (was) {
             val c = ctxRef
             if (c != null) {

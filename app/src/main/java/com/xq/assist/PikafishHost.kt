@@ -215,6 +215,21 @@ object PikafishHost {
         }
     }
 
+    /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
+    fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
+        return try {
+            val e = engine(ctx) ?: return emptyList()
+            val r = synchronized(ENGINE_LOCK) { e.search(fen, depth, ms, multiPv) }
+            if (!e.isRunning) {
+                LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
+                synchronized(this) { if (eng === e) eng = null }
+            }
+            r
+        } catch (t: Throwable) {
+            emptyList()
+        }
+    }
+
     /** 是否已经因为环境问题放弃外部引擎 */
     val isDisabled: Boolean get() = disabled
 

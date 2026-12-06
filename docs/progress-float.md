@@ -588,3 +588,87 @@ constexpr Bitboard PawnBB[2] = {
   对手走了预判那步时下一步的 `出招` 标签是 `预判命中 dN`，且**没有** `引擎意见` 那一行。
 - 若再出现「读屏失败重读」，看日志里的 `差异=` 和 `浮窗=... 棋盘=... 相交=`：
   相交=true 是遮挡（浮窗位置问题），相交=false 而差异只有一两格是识别层（模板/阈值）问题。
+
+---
+
+## 2026-12-06 中午：预判命中率与识别错的第二轮优化
+
+### 上一版实测基线（一整局 33 手）
+
+| 指标 | 上一版 | 再上一版 |
+| --- | --- | --- |
+| 预判命中 | 9 / 32 = **27%** | — |
+| 「无法用一步合法着法解释」 | 11 | 30 |
+| 读屏超时 | 0 | 2 |
+| 放弃旧基准重新对齐 | 1 | 5 |
+| 出招前复查发现盘面已变 | 1 | 23 |
+
+命中时每步 **0.88s**（0.80~0.95），真搜每步 **1.99s**（中位 1.80），每次命中省 1.1s、全局省约 9.9s。
+局面缓存命中 0 次（刚装，缓存为空）。
+
+> 统计口径提醒：同一手会打两行日志（浮窗状态栏 `出招 X（预判命中 dN）` + 详细行
+> `出招 a7b9 = X（预判命中 dN）`）。用 `grep -c 预判命中` 会翻倍，必须用
+> `出招 [a-i][0-9][a-i][0-9] = ` 这种详细行统计步数。
+
+剩下 11 次重读的模式已定位：**对手走子动画期间，紧挨着移动棋子的那一格被读成红车**
+（`差异=~CR(6,4)`、`~CR(6,3)`、`~CR(6,7)`）。10 次被「一步合法着法」校验当场挡掉、重读一次即对；
+1 次连续 5 帧解释不了触发重新对齐（`差异=+.n(6,6) -n.(7,8) +.B(9,6)`，是旧盘面漏读了一个相），
+重新对齐后正确——下一手 `卒4进1` 走成验证了。全程 `浮窗=[589,2206][1240,2571] 棋盘=[41,749][1198,1998] 相交=false`，
+确认不是遮挡。
+
+### 1. MultiPV 双候选预判 + 深度闸门
+
+原来只预判主变里的那一步应招，命中率 27%。现在对「我方落子后的局面」跑 `MultiPV 2`，
+拿对手最可能的两种应招各预判一半时间，预期命中率 40~50%。
+
+- `UciEngine`：`analyze(fen, depth, ms)` 改为 `search(fen, depth, ms, 1).firstOrNull()`；
+  新增 `fun search(fen, depth, movetimeMs, multiPv: Int = 1): List<Info>`，
+  用 `HashMap<Int,String>` 按 info 行里的 `multipv N` 分桶存最后一条带 ` pv ` 的行；
+  `multiPv` 变了才发 `setoption name MultiPV value N`，发完再 `isready` 对齐一次。
+- `PikafishHost.analyzeMulti(ctx, fen, ms, depth, multiPv)`：走 `synchronized(ENGINE_LOCK) { e.search(...) }`，不走电脑桥。
+- `Ponder` 整体重写：候选从「一个 token」改成 `Set<String>` + `HashMap<key, Info>`；
+  `start(ctx, afterMyMove, knownReply, ms, depth, twoCandidates)`——
+  `knownReply`（我们自己主变的第二步）直接入列；`twoCandidates` 时先用 `ms*30/100` 跑一次 MultiPV 2 补第二个应招；
+  候选局面各搜 `ms*35/100`，只有一个候选时给全部 `ms`。
+  `await(fen, ms)` 改成**有该局面的结果就立刻返回**，不等别的候选搜完（否则对手走候选 1 还要等候选 2）。
+- **深度闸门（保质量的关键）**：分摊后每次搜索变浅（3.2s → 约 1.1s，d20 → 约 d17）。
+  `AutoDriver` 取招处改成 `if (p != null && p.depth >= wantDepth)` 才采用，
+  否则打日志 `预判命中但深度 X 不够本档目标 Y，照常真搜` 并照常真搜。
+- 双候选只在 `thinkMs <= 4000L` 时开：高档位（9s 档目标深度 24）分摊后必然掉到目标以下，开了也白开。
+
+### 2. 同色换子直接修（省一次重读）
+
+象棋里棋子不会变类型，所以「同一格、同色、但类型变了」100% 是识别错，按旧值还原即可，
+省掉一次约 0.8s 的重读（本局 11 次里有 8 次属这种）。
+
+- 新增 `cellDiff(a, b): Int`——**按格子数算，不是按字符数**（FEN 里空格是数字，
+  字符差会把 `9` 和 `1` 算成一样）。
+- 新增 `repairTypeSwap(prevFen, curFen): String?`：`x[i] != ' ' && y[i] != ' ' && x[i].isUpperCase() == y[i].isUpperCase()`
+  的格按 prev 还原；`cellDiff in 1..6` 才动手。
+- 新增 `boardToFen(b: CharArray, tail: String)`：90 格写回 FEN，tail 空则不补尾巴（与读屏 FEN 同格式）。
+- 应用点两处：`step()` 的读屏回调里（修向 `lastFen`，在 `shotFail = 0` 之后）；
+  `verify()` 比较 `fen == expected` 之前（修向 `expected`）。
+  对手落子的目标格是「空→子」或「我方子→对方子」，都不会被误修。
+- **安全性论证**：同色 = 同一方的子，同方子不会被对方吃掉、也不会两子叠在一格 ⇒ 同色换子必是误读。
+  唯一危险是 prev 本身把空格读成了子，修完会剩一个「凭空消失」，被后面
+  「一步合法着法解释不了就重读」的闸门挡掉。
+
+### 3. 棋谱来源（已找到，待写导入器）
+
+- [zhengguozi/chess_book](https://github.com/zhengguozi/chess_book)：12,405 个 `.XQF`（象棋演播室二进制），
+  已 shallow clone 到 `E:\system\Desktop\xq-tools\booksrc\zgz`。分布：`残局`6805、`布局`1674、`比赛对局`1582、
+  `大师专集`1475、`全局`592、`实战中局夺子取胜技巧150局`150、`近代国手名局`95、`未分类`21、`让子局`11。
+  仓库自带 `a.py`（依赖 `pip install cchess`）和 `XQStudio.exe`；README 提到部分文件 `no first move`。
+  XQF 头部有 XOR 混淆（实测 `58 51 12 aa …`，偏移 0x50 起是未混淆的 GBK 棋手名），
+  要么装 `cchess` 用现成解析，要么自己按规范解 XOR。
+- [CGLemon/chinese-chess-PGN](https://github.com/CGLemon/chinese-chess-PGN)：仓库只有 README，
+  棋谱本体在 Google Drive（世界象棋联合会 41,743 盘 + 东萍 99,813 盘，纯 ICCS 格式 PGN），
+  样例 `1. C3-C4 C9-E7`，头部带 `[FEN "…"]` 与 `[Format "ICCS"]`。
+- 不用：[Yvonne761/Chinese-Chess-Practical-Dataset](https://github.com/Yvonne761/Chinese-Chess-Practical-Dataset)（CCPD，58k+）、
+  [Kaggle onlinexiangqi](https://www.kaggle.com/datasets/boyofans/onlinexiangqi)（playOK 闪电战，业余质量，不适合当开局库）。
+
+两条用法：① **棋谱直接当开局库**（零引擎时间，只在开局前 10~15 步有效；门槛：同一局面 ≥3 局且该着法占比 ≥25%，
+`depth` 填 99 让它永远够用）；② **棋谱局面离线预热**（更划算：把棋谱局面批量丢给电脑版 Pikafish
+搜到 24~30 层，写 `poscache.txt` 推到手机 `/sdcard/Android/data/com.xq.assist/files/poscache.txt`，
+命中即落子、零等待、深度远高于手机 16 层 ⇒ 零质量损失还变强）。
+解析用「枚举合法着法、比对中文记谱字符串」，比手写解析器稳，前/后歧义自动对上。
