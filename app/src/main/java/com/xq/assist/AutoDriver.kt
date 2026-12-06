@@ -123,7 +123,7 @@ object AutoDriver {
         return best
     }
     /** 盘面没变时的轮询间隔 */
-    var pollMs: Long = 450L
+    var pollMs: Long = 300L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
     var settleMs: Long = 600L
 
@@ -143,6 +143,11 @@ object AutoDriver {
         ctxRef = ctx.applicationContext
         tpl = TemplateStore.load(ctx)
         PosCache.load(ctx)
+        // 预判专用的 1 号引擎实例提前在后台拉起来（首次要加载 50MB NNUE，1~3 秒），
+        // 不然第一手预判会白等这段时间。
+        Thread {
+            try { PikafishHost.engine(ctx.applicationContext, 1) } catch (_: Throwable) { }
+        }.apply { isDaemon = true; name = "engine1-warm" }.start()
         Ponder.abort()
         lastFen = ""
         retry = 0
@@ -165,6 +170,7 @@ object AutoDriver {
     }
 
     fun stop() {
+        EvalBus.clear()
         running = false
         Ponder.abort()
         gen++
@@ -612,6 +618,15 @@ object AutoDriver {
                                     TAG,
                                     "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 主变${if (pvCn.isEmpty()) info.pv.take(4).joinToString(" ") else pvCn}"
                                 )
+                                // 评分写进总线，浮窗上常驻显示。fen 的走子方就是我方，
+                                // 所以 info 里的分数/杀棋要乘上「我方是不是红方」换成红方视角。
+                                // 这一步零额外开销：分数是引擎本来就算出来的。
+                                val sgn = if (mine == Pc.RED) 1 else -1
+                                if (info.scoreCp == null && info.mateIn == null) {
+                                    EvalBus.putUnknown(tag)
+                                } else {
+                                    EvalBus.put((info.scoreCp ?: 0) * sgn, info.mateIn?.let { it * sgn }, info.depth, tag)
+                                }
                             }
                         }
                     }
@@ -624,6 +639,14 @@ object AutoDriver {
                         if (r != null && r.move != 0) {
                             mv = r.move
                             src = "自研 d${r.depth}"
+                            // 自研引擎的 score 也是走子方视角；mateInMoves 恒为正，方向要看 score 的符号
+                            val sgn = (if (r.score > 0) 1 else -1) * (if (mine == Pc.RED) 1 else -1)
+                            EvalBus.put(
+                                r.redScore(mine),
+                                if (r.isMate) r.mateInMoves * sgn else null,
+                                r.depth,
+                                "自研"
+                            )
                         }
                     }
                     val move = mv
@@ -1072,7 +1095,7 @@ object AutoDriver {
         val two = thinkMs <= 4000L
         try {
             Ponder.start(ctx, afterMyMove, knownReply, ms, d, two)
-            LogFile.w(TAG, "预判启动 fen=$afterMyMove 已知应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d")
+            LogFile.w(TAG, "预判启动 fen=$afterMyMove 已知应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1}")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
         }

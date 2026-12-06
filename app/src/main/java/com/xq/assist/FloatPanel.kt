@@ -101,6 +101,7 @@ class FloatPanel(private val ctx: Context) {
     private var title: TextView? = null
     private var body: TextView? = null
     private var scroller: View? = null
+    private var scoreTv: TextView? = null
     private var toggle: TextView? = null
     private var collapsed: Boolean = false
     private var btnAutoRefresh: (() -> Unit)? = null
@@ -172,7 +173,35 @@ class FloatPanel(private val ctx: Context) {
             isVerticalScrollBarEnabled = true
             visibility = if (collapsed) View.GONE else View.VISIBLE
         }
+        // 常驻评分行：自动下棋每一步的引擎结果都会写进 EvalBus，这里跟着刷新。
+        // 放在标题行下面、正文上面 —— 正文可以收起，评分不会跟着藏起来。
+        val sc = TextView(ctx).apply {
+            setTextColor(Color.parseColor("#C8CCD0"))
+            textSize = 11.5f
+            tf?.let { setTypeface(it, Typeface.BOLD) }
+            text = EvalBus.text
+            setPadding(0, dp(3), 0, dp(1))
+        }
+        scoreTv = sc
+        // EvalBus.put 可能来自引擎线程（自动下棋）或 Dispatchers.Default（点「算分」），
+        // TextView 只能在主线程改，所以一律 post 过去。
+        val ui = android.os.Handler(android.os.Looper.getMainLooper())
+        EvalBus.listener = { txt, cp, mate ->
+            ui.post {
+                sc.text = txt
+                sc.setTextColor(
+                    when {
+                        mate != null && mate > 0 -> Color.parseColor("#FF8A80")
+                        mate != null && mate < 0 -> Color.parseColor("#8AB4FF")
+                        cp >= 30 -> Color.parseColor("#FF8A80")
+                        cp <= -30 -> Color.parseColor("#8AB4FF")
+                        else -> Color.parseColor("#C8CCD0")
+                    }
+                )
+            }
+        }
         card.addView(titleRow)
+        card.addView(sc)
         card.addView(sv)
         title = t
         body = b
@@ -430,6 +459,8 @@ class FloatPanel(private val ctx: Context) {
 
 
     fun hide() {
+        EvalBus.listener = null
+        scoreTv = null
         val r = root ?: return
         try { wm.removeView(r) } catch (e: Exception) {}
         root = null

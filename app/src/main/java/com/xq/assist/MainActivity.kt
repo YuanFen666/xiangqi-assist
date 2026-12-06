@@ -271,6 +271,8 @@ class GameController {
                 }
             }
             evalInfo = info
+            // 浮窗上那行常驻评分也一起刷新
+            if (info != null) EvalBus.put(info.redCp, info.mateRed, info.depth, info.source)
             evaluating = false
             LogFile.w(
                 "MainActivity",

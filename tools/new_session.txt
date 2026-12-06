@@ -1,0 +1,651 @@
+1796527391847 AutoTap 读屏开始
+1796527392047 AutoTap 抓屏回调 成功 bmp=true
+1796527392078 AutoTap 识别开始 1240x2772
+1796527392701 Watchdog 存活 主线程空闲=3000ms 读屏=846ms 抓屏未回=0
+1796527392886 AutoTap 识别结束 807ms
+1796527392886 AutoTap 读屏结束（ok），恢复浮窗
+1796527392887 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527392888 AutoDriver 盘面 r1baka1r1/9/nc2b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/R1BAKABN1 我方=黑
+1796527392888 AutoDriver 思考中…
+1796527392899 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/nc2b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/R1BAKABN1
+1796527392902 Pikafish 发送 position fen r1baka1r1/9/nc2b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/R1BAKABN1 b - - 0 1
+1796527392902 Pikafish out: readyok
+1796527393606 AutoDriver 心跳 状态=思考中… 空闲=717ms lastFen=r1baka1r1/9/nc2b1nc1/p3p 思考超时=false
+1796527394903 Pikafish out: bestmove b7c7 ponder h0g2
+1796527394905 AutoDriver 引擎意见 评285 d16 用时2000ms 主变黑 炮2平3 → 红 马二进三 → 黑 车1进1 → 红 兵五进一
+1796527394906 AutoTap 读屏开始
+1796527395120 AutoTap 抓屏回调 成功 bmp=true
+1796527395174 AutoTap 识别开始 1240x2772
+1796527395704 Watchdog 存活 主线程空闲=3000ms 读屏=797ms 抓屏未回=0
+1796527395801 AutoTap 识别结束 627ms
+1796527395801 AutoTap 读屏结束（ok），恢复浮窗
+1796527395802 AutoDriver 出招 炮2平3（Pikafish d16）
+1796527395805 AutoDriver 出招 b7c7 = 炮2平3（Pikafish d16）
+1796527395805 AutoTap 点击 (1030,1705) → (895,1694)
+1796527396610 AutoDriver 心跳 状态=出招 炮2平3（Pikafish d16） 空闲=805ms lastFen=r1baka1r1/9/nc2b1nc1/p3p 思考超时=false
+1796527397505 AutoTap 读屏开始
+1796527397700 AutoTap 抓屏回调 成功 bmp=true
+1796527397737 AutoTap 识别开始 1240x2772
+1796527398370 AutoTap 识别结束 634ms
+1796527398370 AutoTap 读屏结束（ok），恢复浮窗
+1796527398371 AutoDriver 走成了，等对手
+1796527398372 AutoDriver 预判启动 fen=r1baka1r1/9/n1c1b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C1N2/8R/R1BAKAB2 b - - 0 1 用时上限3200ms 深度上限20
+1796527398373 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C1N2/8R/R1BAKAB2 b - - 0 1
+1796527398374 Pikafish out: readyok
+1796527398705 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=0
+1796527398824 AutoTap 读屏开始
+1796527398992 AutoTap 抓屏回调 成功 bmp=true
+1796527399024 AutoTap 识别开始 1240x2772
+1796527399613 AutoDriver 心跳 状态=走成了，等对手 空闲=1241ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527400400 AutoTap 识别结束 1376ms
+1796527400400 AutoTap 读屏结束（ok），恢复浮窗
+1796527400851 AutoTap 读屏开始
+1796527401032 AutoTap 抓屏回调 成功 bmp=true
+1796527401073 AutoTap 识别开始 1240x2772
+1796527401587 Pikafish out: bestmove a9a8 ponder e3e4
+1796527401587 Ponder 预判结束 d18 用时3213ms
+1796527401710 Watchdog 存活 主线程空闲=3000ms 读屏=859ms 抓屏未回=0
+1796527402615 AutoDriver 心跳 状态=走成了，等对手 空闲=2214ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527402740 AutoTap 识别结束 1667ms
+1796527402741 AutoTap 读屏结束（ok），恢复浮窗
+1796527403193 AutoTap 读屏开始
+1796527403405 AutoTap 抓屏回调 成功 bmp=true
+1796527403437 AutoTap 识别开始 1240x2772
+1796527404079 AutoTap 识别结束 641ms
+1796527404080 AutoTap 读屏结束（ok），恢复浮窗
+1796527404313 AutoTap 读屏开始
+1796527404520 AutoTap 抓屏回调 成功 bmp=true
+1796527404545 AutoTap 识别开始 1240x2772
+1796527404713 Watchdog 存活 主线程空闲=3000ms 读屏=399ms 抓屏未回=0
+1796527405193 AutoTap 识别结束 648ms
+1796527405194 AutoTap 读屏结束（ok），恢复浮窗
+1796527405202 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527405202 AutoDriver 盘面 r1baka1r1/9/n1c1b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/1RBAKABN1 我方=黑
+1796527405203 AutoDriver 思考中…
+1796527405205 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/n1c1b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/1RBAKABN1
+1796527405207 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/2p3p2/5C3/P1P1P1P1P/2N1C4/8R/1RBAKABN1 b - - 0 1
+1796527405208 Pikafish out: readyok
+1796527405615 AutoDriver 心跳 状态=思考中… 空闲=412ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527407211 Pikafish out: bestmove c5c4 ponder c2a1
+1796527407213 AutoDriver 引擎意见 评286 d16 用时2002ms 主变黑 卒3进1 → 红 马七退九 → 黑 卒3进1 → 红 马二进三
+1796527407213 AutoTap 读屏开始
+1796527407397 AutoTap 抓屏回调 成功 bmp=true
+1796527407435 AutoTap 识别开始 1240x2772
+1796527407715 Watchdog 存活 主线程空闲=3000ms 读屏=501ms 抓屏未回=0
+1796527408066 AutoTap 识别结束 630ms
+1796527408066 AutoTap 读屏结束（ok），恢复浮窗
+1796527408067 AutoDriver 出招 卒3进1（Pikafish d16）
+1796527408078 AutoDriver 出招 c5c4 = 卒3进1（Pikafish d16）
+1796527408080 AutoTap 点击 (882,1431) → (895,1312)
+1796527408617 AutoDriver 心跳 状态=出招 卒3进1（Pikafish d16） 空闲=549ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527409777 AutoTap 读屏开始
+1796527409969 AutoTap 抓屏回调 成功 bmp=true
+1796527409991 AutoTap 识别开始 1240x2772
+1796527410652 AutoTap 识别结束 661ms
+1796527410652 AutoTap 读屏结束（ok），恢复浮窗
+1796527410653 AutoDriver 走成了，等对手
+1796527410655 AutoDriver 预判启动 fen=r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/2p2C3/P1P1P1P1P/4C4/N7R/1RBAKABN1 b - - 0 1 用时上限3200ms 深度上限20
+1796527410657 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/2p2C3/P1P1P1P1P/4C4/N7R/1RBAKABN1 b - - 0 1
+1796527410659 Pikafish out: readyok
+1796527410718 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527411106 AutoTap 读屏开始
+1796527411277 AutoTap 抓屏回调 成功 bmp=true
+1796527411326 AutoTap 识别开始 1240x2772
+1796527411619 AutoDriver 心跳 状态=走成了，等对手 空闲=965ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527412653 AutoTap 识别结束 1326ms
+1796527412653 AutoTap 读屏结束（ok），恢复浮窗
+1796527413105 AutoTap 读屏开始
+1796527413286 AutoTap 抓屏回调 成功 bmp=true
+1796527413314 AutoTap 识别开始 1240x2772
+1796527413720 Watchdog 存活 主线程空闲=3000ms 读屏=614ms 抓屏未回=0
+1796527413861 Pikafish out: bestmove c4c3 ponder h0g2
+1796527413862 Ponder 预判结束 d17 用时3201ms
+1796527414194 AutoTap 识别结束 879ms
+1796527414194 AutoTap 读屏结束（ok），恢复浮窗
+1796527414620 AutoDriver 心跳 状态=走成了，等对手 空闲=426ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527414645 AutoTap 读屏开始
+1796527414837 AutoTap 抓屏回调 成功 bmp=true
+1796527414869 AutoTap 识别开始 1240x2772
+1796527415714 AutoTap 识别结束 844ms
+1796527415715 AutoTap 读屏结束（ok），恢复浮窗
+1796527416166 AutoTap 读屏开始
+1796527416359 AutoTap 抓屏回调 成功 bmp=true
+1796527416387 AutoTap 识别开始 1240x2772
+1796527416724 Watchdog 存活 主线程空闲=3002ms 读屏=557ms 抓屏未回=0
+1796527417272 AutoTap 识别结束 885ms
+1796527417273 AutoTap 读屏结束（ok），恢复浮窗
+1796527417621 AutoDriver 心跳 状态=走成了，等对手 空闲=347ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527417725 AutoTap 读屏开始
+1796527417925 AutoTap 抓屏回调 成功 bmp=true
+1796527417954 AutoTap 识别开始 1240x2772
+1796527418855 AutoTap 识别结束 902ms
+1796527418856 AutoTap 读屏结束（ok），恢复浮窗
+1796527419308 AutoTap 读屏开始
+1796527419518 AutoTap 抓屏回调 成功 bmp=true
+1796527419548 AutoTap 识别开始 1240x2772
+1796527419725 Watchdog 存活 主线程空闲=2999ms 读屏=417ms 抓屏未回=0
+1796527420623 AutoDriver 心跳 状态=走成了，等对手 空闲=1766ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527420710 AutoTap 识别结束 1162ms
+1796527420711 AutoTap 读屏结束（ok），恢复浮窗
+1796527420924 AutoTap 读屏开始
+1796527421125 AutoTap 抓屏回调 成功 bmp=true
+1796527421164 AutoTap 识别开始 1240x2772
+1796527422727 Watchdog 存活 主线程空闲=3000ms 读屏=1802ms 抓屏未回=0
+1796527423081 AutoTap 识别结束 1917ms
+1796527423082 AutoTap 读屏结束（ok），恢复浮窗
+1796527423536 AutoTap 读屏开始
+1796527423625 AutoDriver 心跳 状态=走成了，等对手 空闲=541ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527423716 AutoTap 抓屏回调 成功 bmp=true
+1796527423735 AutoTap 识别开始 1240x2772
+1796527424365 AutoTap 识别结束 631ms
+1796527424365 AutoTap 读屏结束（ok），恢复浮窗
+1796527424576 AutoTap 读屏开始
+1796527424749 AutoTap 抓屏回调 成功 bmp=true
+1796527424772 AutoTap 识别开始 1240x2772
+1796527425422 AutoTap 识别结束 650ms
+1796527425422 AutoTap 读屏结束（ok），恢复浮窗
+1796527425428 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527425429 AutoDriver 盘面 r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/2p2C3/PRP1P1P1P/2N1C4/8R/2BAKABN1 我方=黑
+1796527425429 AutoDriver 思考中…
+1796527425432 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/2p2C3/PRP1P1P1P/2N1C4/8R/2BAKABN1
+1796527425435 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/2p2C3/PRP1P1P1P/2N1C4/8R/2BAKABN1 b - - 0 1
+1796527425436 Pikafish out: readyok
+1796527425729 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527426626 AutoDriver 心跳 状态=思考中… 空闲=1196ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527427441 Pikafish out: bestmove c4d4 ponder c2e1
+1796527427443 AutoDriver 引擎意见 评354 d15 用时2004ms 主变黑 卒3平4 → 红 马七退五 → 黑 车1平2 → 红 车八进六
+1796527427444 AutoTap 读屏开始
+1796527427639 AutoTap 抓屏回调 成功 bmp=true
+1796527427671 AutoTap 识别开始 1240x2772
+1796527428287 AutoTap 识别结束 617ms
+1796527428288 AutoTap 读屏结束（ok），恢复浮窗
+1796527428289 AutoDriver 出招 卒3平4（Pikafish d15）
+1796527428302 AutoDriver 出招 c4d4 = 卒3平4（Pikafish d15）
+1796527428303 AutoTap 点击 (883,1304) → (758,1311)
+1796527428734 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527429628 AutoDriver 心跳 状态=出招 卒3平4（Pikafish d15） 空闲=1338ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527429784 AutoTap 读屏开始
+1796527430000 AutoTap 抓屏回调 成功 bmp=true
+1796527430042 AutoTap 识别开始 1240x2772
+1796527430685 AutoTap 识别结束 643ms
+1796527430685 AutoTap 读屏结束（ok），恢复浮窗
+1796527430686 AutoDriver 走成了，等对手
+1796527430689 AutoDriver 预判启动 fen=r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/3p1C3/PRP1P1P1P/4C4/4N3R/2BAKABN1 b - - 0 1 用时上限3200ms 深度上限20
+1796527430689 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/3p1C3/PRP1P1P1P/4C4/4N3R/2BAKABN1 b - - 0 1
+1796527430691 Pikafish out: readyok
+1796527431140 AutoTap 读屏开始
+1796527431305 AutoTap 抓屏回调 成功 bmp=true
+1796527431342 AutoTap 识别开始 1240x2772
+1796527431737 Watchdog 存活 主线程空闲=3000ms 读屏=597ms 抓屏未回=0
+1796527432630 AutoDriver 心跳 状态=走成了，等对手 空闲=1943ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527432639 AutoTap 识别结束 1297ms
+1796527432640 AutoTap 读屏结束（ok），恢复浮窗
+1796527433092 AutoTap 读屏开始
+1796527433289 AutoTap 抓屏回调 成功 bmp=true
+1796527433330 AutoTap 识别开始 1240x2772
+1796527433899 Pikafish out: bestmove a9a8 ponder h0g2
+1796527433899 Ponder 预判结束 d17 用时3207ms
+1796527434509 AutoTap 识别结束 1179ms
+1796527434510 AutoTap 读屏结束（ok），恢复浮窗
+1796527434739 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=0
+1796527434962 AutoTap 读屏开始
+1796527435153 AutoTap 抓屏回调 成功 bmp=true
+1796527435183 AutoTap 识别开始 1240x2772
+1796527435631 AutoDriver 心跳 状态=走成了，等对手 空闲=1121ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527436079 AutoTap 识别结束 896ms
+1796527436079 AutoTap 读屏结束（ok），恢复浮窗
+1796527436531 AutoTap 读屏开始
+1796527436728 AutoTap 抓屏回调 成功 bmp=true
+1796527436759 AutoTap 识别开始 1240x2772
+1796527437728 AutoTap 识别结束 969ms
+1796527437729 AutoTap 读屏结束（ok），恢复浮窗
+1796527437739 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527438181 AutoTap 读屏开始
+1796527438369 AutoTap 抓屏回调 成功 bmp=true
+1796527438391 AutoTap 识别开始 1240x2772
+1796527438633 AutoDriver 心跳 状态=走成了，等对手 空闲=904ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527439580 AutoTap 识别结束 1189ms
+1796527439581 AutoTap 读屏结束（ok），恢复浮窗
+1796527439786 AutoTap 读屏开始
+1796527439991 AutoTap 抓屏回调 成功 bmp=true
+1796527440021 AutoTap 识别开始 1240x2772
+1796527440651 AutoTap 识别结束 630ms
+1796527440652 AutoTap 读屏结束（ok），恢复浮窗
+1796527440741 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527440858 AutoTap 读屏开始
+1796527441046 AutoTap 抓屏回调 成功 bmp=true
+1796527441073 AutoTap 识别开始 1240x2772
+1796527441635 AutoDriver 心跳 状态=走成了，等对手 空闲=982ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527441690 AutoTap 识别结束 616ms
+1796527441690 AutoTap 读屏结束（ok），恢复浮窗
+1796527441691 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527441692 AutoDriver 盘面 r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/3p5/PRP1P1P1P/2N1CC3/8R/2BAKABN1 我方=黑
+1796527441692 AutoDriver 思考中…
+1796527441693 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/3p5/PRP1P1P1P/2N1CC3/8R/2BAKABN1
+1796527441695 Pikafish 发送 position fen r1baka1r1/9/n1c1b1nc1/p3p3p/6p2/3p5/PRP1P1P1P/2N1CC3/8R/2BAKABN1 b - - 0 1
+1796527441696 Pikafish out: readyok
+1796527442037 Pikafish out: bestmove h7h2 ponder i1h1
+1796527442039 AutoDriver 引擎意见 评391 d16 用时339ms 主变黑 炮8进5 → 红 车一平二 → 黑 炮8进2 → 红 车二进八
+1796527442040 AutoTap 读屏开始
+1796527442235 AutoTap 抓屏回调 成功 bmp=true
+1796527442276 AutoTap 识别开始 1240x2772
+1796527442891 AutoTap 识别结束 616ms
+1796527442892 AutoTap 读屏结束（ok），恢复浮窗
+1796527442893 AutoDriver 出招 炮8进5（Pikafish d16）
+1796527442895 AutoDriver 出招 h7h2 = 炮8进5（Pikafish d16）
+1796527442895 AutoTap 点击 (222,1699) → (220,1045)
+1796527443744 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527444473 AutoTap 读屏开始
+1796527444636 AutoDriver 心跳 状态=出招 炮8进5（Pikafish d16） 空闲=1742ms lastFen=r1baka1r1/9/n1c1b1nc1/p3 思考超时=false
+1796527444675 AutoTap 抓屏回调 成功 bmp=true
+1796527444706 AutoTap 识别开始 1240x2772
+1796527445343 AutoTap 识别结束 637ms
+1796527445343 AutoTap 读屏结束（ok），恢复浮窗
+1796527445344 AutoDriver 走成了，等对手
+1796527445347 AutoDriver 预判启动 fen=r1baka1r1/9/n1c1b1n2/p3p3p/6p2/3p5/PRP1P1P1P/2N1CC1c1/7R1/2BAKABN1 b - - 0 1 用时上限3200ms 深度上限20
+1796527445348 Pikafish 发送 position fen r1baka1r1/9/n1c1b1n2/p3p3p/6p2/3p5/PRP1P1P1P/2N1CC1c1/7R1/2BAKABN1 b - - 0 1
+1796527445351 Pikafish out: readyok
+1796527445798 AutoTap 读屏开始
+1796527445973 AutoTap 抓屏回调 成功 bmp=true
+1796527446005 AutoTap 识别开始 1240x2772
+1796527446745 Watchdog 存活 主线程空闲=3000ms 读屏=947ms 抓屏未回=0
+1796527447383 AutoTap 识别结束 1378ms
+1796527447384 AutoTap 读屏结束（ok），恢复浮窗
+1796527447637 AutoDriver 心跳 状态=走成了，等对手 空闲=253ms lastFen=r1baka1r1/9/n1c1b1n2/p3p 思考超时=false
+1796527447835 AutoTap 读屏开始
+1796527448011 AutoTap 抓屏回调 成功 bmp=true
+1796527448079 AutoTap 识别开始 1240x2772
+1796527448560 Pikafish out: bestmove h2h0 ponder h1h9
+1796527448561 Ponder 预判结束 d17 用时3208ms
+1796527449676 AutoTap 识别结束 1597ms
+1796527449677 AutoTap 读屏结束（ok），恢复浮窗
+1796527449747 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527450128 AutoTap 读屏开始
+1796527450340 AutoTap 抓屏回调 成功 bmp=true
+1796527450377 AutoTap 识别开始 1240x2772
+1796527450639 AutoDriver 心跳 状态=走成了，等对手 空闲=961ms lastFen=r1baka1r1/9/n1c1b1n2/p3p 思考超时=false
+1796527451772 AutoTap 识别结束 1396ms
+1796527451773 AutoTap 读屏结束（ok），恢复浮窗
+1796527452224 AutoTap 读屏开始
+1796527452420 AutoTap 抓屏回调 成功 bmp=true
+1796527452449 AutoTap 识别开始 1240x2772
+1796527452749 Watchdog 存活 主线程空闲=3000ms 读屏=525ms 抓屏未回=0
+1796527453181 AutoTap 识别结束 731ms
+1796527453181 AutoTap 读屏结束（ok），恢复浮窗
+1796527453634 AutoTap 读屏开始
+1796527453640 AutoDriver 心跳 状态=走成了，等对手 空闲=458ms lastFen=r1baka1r1/9/n1c1b1n2/p3p 思考超时=false
+1796527453821 AutoTap 抓屏回调 成功 bmp=true
+1796527453848 AutoTap 识别开始 1240x2772
+1796527454642 AutoTap 识别结束 794ms
+1796527454643 AutoTap 读屏结束（ok），恢复浮窗
+1796527454846 AutoTap 读屏开始
+1796527455059 AutoTap 抓屏回调 成功 bmp=true
+1796527455090 AutoTap 识别开始 1240x2772
+1796527455720 AutoTap 识别结束 631ms
+1796527455721 AutoTap 读屏结束（ok），恢复浮窗
+1796527455726 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527455727 AutoDriver 盘面 r1baka1r1/9/nRc1b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2N1CC1c1/8R/2BAKABN1 我方=黑
+1796527455728 AutoDriver 思考中…
+1796527455732 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/nRc1b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2N1CC1c1/8R/2BAKABN1
+1796527455735 Pikafish 发送 position fen r1baka1r1/9/nRc1b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2N1CC1c1/8R/2BAKABN1 b - - 0 1
+1796527455739 Pikafish out: readyok
+1796527455751 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527456642 AutoDriver 心跳 状态=思考中… 空闲=914ms lastFen=r1baka1r1/9/nRc1b1n2/p3p 思考超时=false
+1796527457746 Pikafish out: bestmove c7c2 ponder f2c2
+1796527457749 AutoDriver 引擎意见 评459 d16 用时2002ms 主变黑 炮3进5 → 红 炮四平七 → 黑 炮8平3 → 红 车八退五
+1796527457751 AutoTap 读屏开始
+1796527457948 AutoTap 抓屏回调 成功 bmp=true
+1796527457994 AutoTap 识别开始 1240x2772
+1796527458606 AutoTap 识别结束 613ms
+1796527458607 AutoTap 读屏结束（ok），恢复浮窗
+1796527458609 AutoDriver 出招 炮3进5（Pikafish d16）
+1796527458613 AutoDriver 出招 c7c2 = 炮3进5（Pikafish d16）
+1796527458614 AutoTap 点击 (888,1701) → (891,1047)
+1796527458753 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527459643 AutoDriver 心跳 状态=出招 炮3进5（Pikafish d16） 空闲=1034ms lastFen=r1baka1r1/9/nRc1b1n2/p3p 思考超时=false
+1796527460203 AutoTap 读屏开始
+1796527460389 AutoTap 抓屏回调 成功 bmp=true
+1796527460416 AutoTap 识别开始 1240x2772
+1796527461543 AutoTap 识别结束 1127ms
+1796527461544 AutoTap 读屏结束（ok），恢复浮窗
+1796527461544 AutoDriver 走成了，等对手
+1796527461548 AutoDriver 预判启动 fen=r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2C1C2c1/8R/2BAKABN1 b - - 0 1 用时上限3200ms 深度上限20
+1796527461548 Pikafish 发送 position fen r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2C1C2c1/8R/2BAKABN1 b - - 0 1
+1796527461553 Pikafish out: readyok
+1796527461755 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527461999 AutoTap 读屏开始
+1796527462167 AutoTap 抓屏回调 成功 bmp=true
+1796527462209 AutoTap 识别开始 1240x2772
+1796527462644 AutoDriver 心跳 状态=走成了，等对手 空闲=1099ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527463926 AutoTap 识别结束 1717ms
+1796527463927 AutoTap 读屏结束（ok），恢复浮窗
+1796527464378 AutoTap 读屏开始
+1796527464564 AutoTap 抓屏回调 成功 bmp=true
+1796527464609 AutoTap 识别开始 1240x2772
+1796527464754 Pikafish out: bestmove h2c2 ponder b7b2
+1796527464756 Watchdog 存活 主线程空闲=3001ms 读屏=379ms 抓屏未回=0
+1796527464760 Ponder 预判结束 d19 用时3201ms
+1796527465516 AutoTap 识别结束 907ms
+1796527465516 AutoTap 读屏结束（ok），恢复浮窗
+1796527465647 AutoDriver 心跳 状态=走成了，等对手 空闲=129ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527465968 AutoTap 读屏开始
+1796527466185 AutoTap 抓屏回调 成功 bmp=true
+1796527466213 AutoTap 识别开始 1240x2772
+1796527467080 AutoTap 识别结束 868ms
+1796527467081 AutoTap 读屏结束（ok），恢复浮窗
+1796527467533 AutoTap 读屏开始
+1796527467708 AutoTap 抓屏回调 成功 bmp=true
+1796527467728 AutoTap 识别开始 1240x2772
+1796527467757 Watchdog 存活 主线程空闲=3000ms 读屏=224ms 抓屏未回=0
+1796527468649 AutoDriver 心跳 状态=走成了，等对手 空闲=1566ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527468719 AutoTap 识别结束 991ms
+1796527468720 AutoTap 读屏结束（ok），恢复浮窗
+1796527469172 AutoTap 读屏开始
+1796527469373 AutoTap 抓屏回调 成功 bmp=true
+1796527469409 AutoTap 识别开始 1240x2772
+1796527470592 AutoTap 识别结束 1183ms
+1796527470593 AutoTap 读屏结束（ok），恢复浮窗
+1796527470758 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=0
+1796527470823 AutoTap 读屏开始
+1796527471045 AutoTap 抓屏回调 成功 bmp=true
+1796527471083 AutoTap 识别开始 1240x2772
+1796527471651 AutoDriver 心跳 状态=走成了，等对手 空闲=1057ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527472243 AutoTap 识别结束 1159ms
+1796527472244 AutoTap 读屏结束（ok），恢复浮窗
+1796527472245 AutoDriver 盘面不合理（子力数量不对），重读：r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1Cc1c1/8R/2BAKABN1
+1796527473153 AutoTap 读屏开始
+1796527473355 AutoTap 抓屏回调 成功 bmp=true
+1796527473378 AutoTap 识别开始 1240x2772
+1796527473760 Watchdog 存活 主线程空闲=3000ms 读屏=607ms 抓屏未回=0
+1796527474534 AutoTap 识别结束 1156ms
+1796527474535 AutoTap 读屏结束（ok），恢复浮窗
+1796527474535 AutoDriver 盘面不合理（子力数量不对），重读：r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1Cc1c1/8R/2BAKABN1
+1796527474652 AutoDriver 心跳 状态=盘面不合理（子力数量不对），重读：r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1Cc1c1/8R/2BAKABN1 空闲=116ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527475438 AutoTap 读屏开始
+1796527475631 AutoTap 抓屏回调 成功 bmp=true
+1796527475663 AutoTap 识别开始 1240x2772
+1796527476291 AutoTap 识别结束 628ms
+1796527476292 AutoTap 读屏结束（ok），恢复浮窗
+1796527476497 AutoTap 读屏开始
+1796527476706 AutoTap 抓屏回调 成功 bmp=true
+1796527476737 AutoTap 识别开始 1240x2772
+1796527476767 Watchdog 存活 主线程空闲=3000ms 读屏=265ms 抓屏未回=0
+1796527477338 AutoTap 识别结束 601ms
+1796527477339 AutoTap 读屏结束（ok），恢复浮窗
+1796527477367 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527477368 AutoDriver 盘面 r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2C1C2c1/8R/2BAKABN1 我方=黑
+1796527477370 AutoDriver 思考中…
+1796527477375 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2C1C2c1/8R/2BAKABN1
+1796527477380 AutoDriver 引擎意见 评468 d19 用时3201ms 主变黑 炮8平3 → 红 车八退五 → 黑 车8进9 → 红 车八平七
+1796527477405 AutoTap 读屏开始
+1796527477585 AutoTap 抓屏回调 成功 bmp=true
+1796527477615 AutoTap 识别开始 1240x2772
+1796527477654 AutoDriver 心跳 状态=思考中… 空闲=284ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527478250 AutoTap 识别结束 636ms
+1796527478250 AutoTap 读屏结束（ok），恢复浮窗
+1796527478251 AutoDriver 出招 炮8平3（预判命中 d19）
+1796527478252 AutoDriver 出招 h2c2 = 炮8平3（预判命中 d19）
+1796527478252 AutoTap 点击 (221,1056) → (891,1054)
+1796527479777 Watchdog 存活 主线程空闲=3008ms 读屏=0ms 抓屏未回=0
+1796527479907 AutoTap 读屏开始
+1796527480096 AutoTap 抓屏回调 成功 bmp=true
+1796527480132 AutoTap 识别开始 1240x2772
+1796527480657 AutoDriver 心跳 状态=出招 炮8平3（预判命中 d19） 空闲=2405ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527480752 AutoTap 识别结束 621ms
+1796527480753 AutoTap 读屏结束（ok），恢复浮窗
+1796527480753 AutoDriver 走成了，等对手
+1796527480756 AutoDriver 预判启动 fen=r1baka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/1Rc1C4/8R/2BAKABN1 b - - 0 1 用时上限3200ms 深度上限20
+1796527480757 Pikafish 发送 position fen r1baka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/1Rc1C4/8R/2BAKABN1 b - - 0 1
+1796527480759 Pikafish out: readyok
+1796527481207 AutoTap 读屏开始
+1796527481398 AutoTap 抓屏回调 成功 bmp=true
+1796527481464 AutoTap 识别开始 1240x2772
+1796527482764 AutoTap 识别结束 1301ms
+1796527482765 AutoTap 读屏结束（ok），恢复浮窗
+1796527482796 Watchdog 存活 主线程空闲=3017ms 读屏=0ms 抓屏未回=0
+1796527483216 AutoTap 读屏开始
+1796527483396 AutoTap 抓屏回调 成功 bmp=true
+1796527483429 AutoTap 识别开始 1240x2772
+1796527483658 AutoDriver 心跳 状态=走成了，等对手 空闲=893ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527483966 Pikafish out: bestmove a9b9 ponder b2c2
+1796527483966 Ponder 预判结束 d18 用时3205ms
+1796527484576 AutoTap 识别结束 1148ms
+1796527484577 AutoTap 读屏结束（ok），恢复浮窗
+1796527485029 AutoTap 读屏开始
+1796527485241 AutoTap 抓屏回调 成功 bmp=true
+1796527485272 AutoTap 识别开始 1240x2772
+1796527485797 Watchdog 存活 主线程空闲=3000ms 读屏=767ms 抓屏未回=0
+1796527485888 AutoTap 识别结束 614ms
+1796527485891 AutoTap 读屏结束（ok），恢复浮窗
+1796527485905 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527485905 AutoDriver 盘面 r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 我方=黑
+1796527485905 AutoDriver 思考中…
+1796527485906 AutoDriver 思考档 thinkMs=2000 盘面=r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2
+1796527485907 Pikafish 发送 position fen r1baka1r1/9/nR2b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 b - - 0 1
+1796527485909 Pikafish out: readyok
+1796527486660 AutoDriver 心跳 状态=思考中… 空闲=754ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527487917 Pikafish out: bestmove a9b9 ponder b7b9
+1796527487921 AutoDriver 引擎意见 评537 d15 用时2005ms 主变黑 车1平2 → 红 车八进二 → 黑 马1退2 → 红 车一平六
+1796527487922 AutoTap 读屏开始
+1796527488112 AutoTap 抓屏回调 成功 bmp=true
+1796527488135 AutoTap 识别开始 1240x2772
+1796527488757 AutoTap 识别结束 622ms
+1796527488758 AutoTap 读屏结束（ok），恢复浮窗
+1796527488759 AutoDriver 出招 车1平2（Pikafish d15）
+1796527488763 AutoDriver 出招 a9b9 = 车1平2（Pikafish d15）
+1796527488763 AutoTap 点击 (1153,1952) → (1017,1954)
+1796527488804 Watchdog 存活 主线程空闲=3005ms 读屏=0ms 抓屏未回=0
+1796527489661 AutoDriver 心跳 状态=出招 车1平2（Pikafish d15） 空闲=901ms lastFen=r1baka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527490344 AutoTap 读屏开始
+1796527490527 AutoTap 抓屏回调 成功 bmp=true
+1796527490554 AutoTap 识别开始 1240x2772
+1796527491259 AutoTap 识别结束 705ms
+1796527491259 AutoTap 读屏结束（ok），恢复浮窗
+1796527491260 AutoDriver 走成了，等对手
+1796527491264 AutoDriver 预判启动 fen=1Rbaka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 b - - 0 1 用时上限3200ms 深度上限20
+1796527491266 Pikafish 发送 position fen 1Rbaka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 b - - 0 1
+1796527491268 Pikafish out: readyok
+1796527491715 AutoTap 读屏开始
+1796527491806 Watchdog 存活 主线程空闲=3000ms 读屏=90ms 抓屏未回=0
+1796527491885 AutoTap 抓屏回调 成功 bmp=true
+1796527491930 AutoTap 识别开始 1240x2772
+1796527492663 AutoDriver 心跳 状态=走成了，等对手 空闲=1402ms lastFen=1rbaka1r1/9/nR2b1n2/p3p3 思考超时=false
+1796527492910 Pikafish out: bestmove a7b9 ponder i1d1
+1796527492911 Ponder 预判结束 d20 用时1641ms
+1796527493127 AutoTap 识别结束 1197ms
+1796527493128 AutoTap 读屏结束（ok），恢复浮窗
+1796527493331 AutoTap 读屏开始
+1796527493532 AutoTap 抓屏回调 成功 bmp=true
+1796527493560 AutoTap 识别开始 1240x2772
+1796527494145 AutoTap 识别结束 584ms
+1796527494145 AutoTap 读屏结束（ok），恢复浮窗
+1796527494146 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527494146 AutoDriver 盘面 1Rbaka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 我方=黑
+1796527494146 AutoDriver 思考中…
+1796527494154 AutoDriver 思考档 thinkMs=2000 盘面=1Rbaka1r1/9/n3b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2
+1796527494155 AutoDriver 引擎意见 评531 d20 用时1641ms 主变黑 马1退2 → 红 车一平六 → 黑 车8进5 → 红 马一退三
+1796527494162 AutoTap 读屏开始
+1796527494347 AutoTap 抓屏回调 成功 bmp=true
+1796527494374 AutoTap 识别开始 1240x2772
+1796527494809 Watchdog 存活 主线程空闲=3000ms 读屏=645ms 抓屏未回=0
+1796527494954 AutoTap 识别结束 580ms
+1796527494955 AutoTap 读屏结束（ok），恢复浮窗
+1796527494955 AutoDriver 出招 马1退2（预判命中 d20）
+1796527494957 AutoDriver 出招 a7b9 = 马1退2（预判命中 d20）
+1796527494958 AutoTap 点击 (1158,1698) → (1026,1961)
+1796527495665 AutoDriver 心跳 状态=出招 马1退2（预判命中 d20） 空闲=709ms lastFen=1Rbaka1r1/9/n3b1n2/p3p3p 思考超时=false
+1796527496488 AutoTap 读屏开始
+1796527496660 AutoTap 抓屏回调 成功 bmp=true
+1796527496692 AutoTap 识别开始 1240x2772
+1796527497357 AutoTap 识别结束 664ms
+1796527497358 AutoTap 读屏结束（ok），恢复浮窗
+1796527497358 AutoDriver 对手已应招
+1796527497361 AutoDriver 预判启动 fen=1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/3R5/2BAKAB2 b - - 0 1 用时上限3200ms 深度上限20
+1796527497361 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/3R5/2BAKAB2 b - - 0 1
+1796527497363 Pikafish out: readyok
+1796527497562 AutoTap 读屏开始
+1796527497732 AutoTap 抓屏回调 成功 bmp=true
+1796527497794 AutoTap 识别开始 1240x2772
+1796527497811 Watchdog 存活 主线程空闲=3001ms 读屏=248ms 抓屏未回=0
+1796527498666 AutoDriver 心跳 状态=对手已应招 空闲=1307ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527499123 AutoTap 识别结束 1329ms
+1796527499124 AutoTap 读屏结束（ok），恢复浮窗
+1796527499125 AutoDriver 盘面 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 我方=黑
+1796527499126 AutoDriver 思考中…
+1796527499128 AutoDriver 思考档 thinkMs=2000 盘面=1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2
+1796527499135 Ponder 预判被打断
+1796527499136 Pikafish out: bestmove h9h4 ponder e2e1
+1796527499136 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2 b - - 0 1
+1796527499136 Pikafish out: readyok
+1796527500814 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527500911 Pikafish out: bestmove d4d3 ponder e3e4
+1796527500912 AutoDriver 引擎意见 评552 d16 用时1774ms 主变黑 卒4进1 → 红 兵五进一 → 黑 马2进3 → 红 车一平六
+1796527500912 AutoTap 读屏开始
+1796527501093 AutoTap 抓屏回调 成功 bmp=true
+1796527501127 AutoTap 识别开始 1240x2772
+1796527501668 AutoDriver 心跳 状态=思考中… 空闲=2541ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527501728 AutoTap 识别结束 600ms
+1796527501728 AutoTap 读屏结束（ok），恢复浮窗
+1796527501730 AutoDriver 出招前复查：盘面已变（读到 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/2R6/2BAKAB2，原 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/8R/2BAKAB2），放弃这手重读
+1796527501730 AutoDriver 盘面变了，重读
+1796527502033 AutoTap 读屏开始
+1796527502210 AutoTap 抓屏回调 成功 bmp=true
+1796527502239 AutoTap 识别开始 1240x2772
+1796527502818 AutoTap 识别结束 578ms
+1796527502818 AutoTap 读屏结束（ok），恢复浮窗
+1796527503020 AutoTap 读屏开始
+1796527503225 AutoTap 抓屏回调 成功 bmp=true
+1796527503264 AutoTap 识别开始 1240x2772
+1796527503815 Watchdog 存活 主线程空闲=3000ms 读屏=794ms 抓屏未回=0
+1796527503845 AutoTap 识别结束 581ms
+1796527503845 AutoTap 读屏结束（ok），恢复浮窗
+1796527503851 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527503851 AutoDriver 盘面 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/2R6/2BAKAB2 我方=黑
+1796527503852 AutoDriver 思考中…
+1796527503854 AutoDriver 思考档 thinkMs=2000 盘面=1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/2R6/2BAKAB2
+1796527503856 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/2c1C3N/2R6/2BAKAB2 b - - 0 1
+1796527503858 Pikafish out: readyok
+1796527504467 Pikafish out: bestmove c2i2 ponder g0i2
+1796527504468 AutoDriver 引擎意见 评518 d16 用时607ms 主变黑 炮3平9 → 红 相三进一 → 黑 卒4进1 → 红 兵三进一
+1796527504469 AutoTap 读屏开始
+1796527504654 AutoTap 抓屏回调 成功 bmp=true
+1796527504670 AutoDriver 心跳 状态=思考中… 空闲=817ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527504678 AutoTap 识别开始 1240x2772
+1796527505280 AutoTap 识别结束 602ms
+1796527505281 AutoTap 读屏结束（ok），恢复浮窗
+1796527505283 AutoDriver 出招 炮3平9（Pikafish d16）
+1796527505287 AutoDriver 出招 c2i2 = 炮3平9（Pikafish d16）
+1796527505288 AutoTap 点击 (892,1041) → (86,1042)
+1796527506792 AutoTap 读屏开始
+1796527506818 Watchdog 存活 主线程空闲=3001ms 读屏=26ms 抓屏未回=0
+1796527506980 AutoTap 抓屏回调 成功 bmp=true
+1796527507008 AutoTap 识别开始 1240x2772
+1796527507673 AutoDriver 心跳 状态=出招 炮3平9（Pikafish d16） 空闲=2390ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527508007 AutoTap 识别结束 999ms
+1796527508007 AutoTap 读屏结束（ok），恢复浮窗
+1796527508007 AutoDriver 对手已应招
+1796527508012 AutoDriver 预判启动 fen=1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/4C3B/2R6/2BAKA3 b - - 0 1 用时上限3200ms 深度上限20
+1796527508012 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/4C3B/2R6/2BAKA3 b - - 0 1
+1796527508024 Pikafish out: readyok
+1796527508212 AutoTap 读屏开始
+1796527508375 AutoTap 抓屏回调 成功 bmp=true
+1796527508401 AutoTap 识别开始 1240x2772
+1796527509728 AutoTap 识别结束 1327ms
+1796527509729 AutoTap 读屏结束（ok），恢复浮窗
+1796527509821 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=0
+1796527509937 AutoTap 读屏开始
+1796527510107 Pikafish out: bestmove d4d3 ponder g3g4
+1796527510108 Ponder 预判结束 d20 用时2082ms
+1796527510119 AutoTap 抓屏回调 成功 bmp=true
+1796527510141 AutoTap 识别开始 1240x2772
+1796527510675 AutoDriver 心跳 状态=对手已应招 空闲=946ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527510806 AutoTap 识别结束 664ms
+1796527510807 AutoTap 读屏结束（ok），恢复浮窗
+1796527511011 AutoTap 读屏开始
+1796527511213 AutoTap 抓屏回调 成功 bmp=true
+1796527511238 AutoTap 识别开始 1240x2772
+1796527511898 AutoTap 识别结束 660ms
+1796527511899 AutoTap 读屏结束（ok），恢复浮窗
+1796527511907 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527511908 AutoDriver 盘面 1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/4C3B/2R6/2BAKA3 我方=黑
+1796527511909 AutoDriver 思考中…
+1796527511912 AutoDriver 思考档 thinkMs=2000 盘面=1nbaka1r1/9/4b1n2/p3p3p/6p2/3p5/P1P1P1P1P/4C3B/2R6/2BAKA3
+1796527511917 AutoDriver 引擎意见 评514 d20 用时2082ms 主变黑 卒4进1 → 红 兵三进一 → 黑 卒7进1 → 红 车七平三
+1796527511939 AutoTap 读屏开始
+1796527512137 AutoTap 抓屏回调 成功 bmp=true
+1796527512164 AutoTap 识别开始 1240x2772
+1796527512818 AutoTap 识别结束 654ms
+1796527512819 AutoTap 读屏结束（ok），恢复浮窗
+1796527512820 AutoDriver 出招 卒4进1（预判命中 d20）
+1796527512822 AutoDriver 出招 d4d3 = 卒4进1（预判命中 d20）
+1796527512823 AutoTap 点击 (753,1313) → (750,1178)
+1796527512824 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527513676 AutoDriver 心跳 状态=出招 卒4进1（预判命中 d20） 空闲=856ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527514342 AutoTap 读屏开始
+1796527514540 AutoTap 抓屏回调 成功 bmp=true
+1796527514563 AutoTap 识别开始 1240x2772
+1796527515202 AutoTap 识别结束 639ms
+1796527515202 AutoTap 读屏结束（ok），恢复浮窗
+1796527515203 AutoDriver 走成了，等对手
+1796527515205 AutoDriver 预判启动 fen=1nbaka1r1/9/4b1n2/p3p3p/6p2/6P2/P1PpP3P/4C3B/2R6/2BAKA3 b - - 0 1 用时上限3200ms 深度上限20
+1796527515205 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/6P2/P1PpP3P/4C3B/2R6/2BAKA3 b - - 0 1
+1796527515207 Pikafish out: readyok
+1796527515656 AutoTap 读屏开始
+1796527515827 Watchdog 存活 主线程空闲=2979ms 读屏=170ms 抓屏未回=0
+1796527515829 AutoTap 抓屏回调 成功 bmp=true
+1796527515873 AutoTap 识别开始 1240x2772
+1796527516678 AutoDriver 心跳 状态=走成了，等对手 空闲=1475ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527517141 AutoTap 识别结束 1269ms
+1796527517141 AutoTap 读屏结束（ok），恢复浮窗
+1796527517591 AutoTap 读屏开始
+1796527517779 AutoTap 抓屏回调 成功 bmp=true
+1796527517809 AutoTap 识别开始 1240x2772
+1796527518230 Pikafish out: bestmove g5g4 ponder i2g4
+1796527518233 Ponder 预判结束 d20 用时3024ms
+1796527518685 AutoTap 识别结束 876ms
+1796527518686 AutoTap 读屏结束（ok），恢复浮窗
+1796527518829 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527519138 AutoTap 读屏开始
+1796527519337 AutoTap 抓屏回调 成功 bmp=true
+1796527519369 AutoTap 识别开始 1240x2772
+1796527519679 AutoDriver 心跳 状态=走成了，等对手 空闲=992ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527520113 AutoTap 识别结束 745ms
+1796527520113 AutoTap 读屏结束（ok），恢复浮窗
+1796527520318 AutoTap 读屏开始
+1796527520521 AutoTap 抓屏回调 成功 bmp=true
+1796527520550 AutoTap 识别开始 1240x2772
+1796527521188 AutoTap 识别结束 638ms
+1796527521189 AutoTap 读屏结束（ok），恢复浮窗
+1796527521192 AutoDriver 盘面变化（一步合法着法验证通过） mover=红 轮到=黑
+1796527521192 AutoDriver 盘面 1nbaka1r1/9/4b1n2/p3p3p/6p2/4P4/P1Pp2P1P/4C3B/2R6/2BAKA3 我方=黑
+1796527521193 AutoDriver 思考中…
+1796527521197 AutoDriver 思考档 thinkMs=2000 盘面=1nbaka1r1/9/4b1n2/p3p3p/6p2/4P4/P1Pp2P1P/4C3B/2R6/2BAKA3
+1796527521200 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/4P4/P1Pp2P1P/4C3B/2R6/2BAKA3 b - - 0 1
+1796527521201 Pikafish out: readyok
+1796527521830 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=0
+1796527522680 AutoDriver 心跳 状态=思考中… 空闲=1487ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527523210 Pikafish out: bestmove d3d2 ponder e2f2
+1796527523216 AutoDriver 引擎意见 评540 d15 用时2007ms 主变黑 卒4进1 → 红 炮五平四 → 黑 马7进6 → 红 车七平八
+1796527523217 AutoTap 读屏开始
+1796527523419 AutoTap 抓屏回调 成功 bmp=true
+1796527523462 AutoTap 识别开始 1240x2772
+1796527524119 AutoTap 识别结束 658ms
+1796527524120 AutoTap 读屏结束（ok），恢复浮窗
+1796527524121 AutoDriver 出招 卒4进1（Pikafish d15）
+1796527524123 AutoDriver 出招 d3d2 = 卒4进1（Pikafish d15）
+1796527524124 AutoTap 点击 (748,1179) → (755,1053)
+1796527524833 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=0
+1796527525682 AutoDriver 心跳 状态=出招 卒4进1（Pikafish d15） 空闲=1560ms lastFen=1nbaka1r1/9/4b1n2/p3p3p/ 思考超时=false
+1796527525723 AutoTap 读屏开始
+1796527525926 AutoTap 抓屏回调 成功 bmp=true
+1796527525960 AutoTap 识别开始 1240x2772
+1796527526605 AutoTap 识别结束 645ms
+1796527526606 AutoTap 读屏结束（ok），恢复浮窗
+1796527526606 AutoDriver 走成了，等对手
+1796527526608 AutoDriver 预判启动 fen=1nbaka1r1/9/4b1n2/p3p3p/6p2/4P4/P1P3P1P/3p1C2B/2R6/2BAKA3 b - - 0 1 用时上限3200ms 深度上限20
+1796527526609 Pikafish 发送 position fen 1nbaka1r1/9/4b1n2/p3p3p/6p2/4P4/P1P3P1P/3p1C2B/2R6/2BAKA3 b - - 0 1
+1796527526611 Pikafish out: readyok
+1796527527059 AutoTap 读屏开始
+1796527527235 AutoTap 抓屏回调 成功 bmp=true
+1796527527274 AutoTap 识别开始 1240x2772
+1796527527836 Watchdog 存活 主线程空闲=3000ms 读屏=776ms 抓屏未回=0

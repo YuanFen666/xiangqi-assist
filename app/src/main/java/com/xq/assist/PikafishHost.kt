@@ -65,18 +65,25 @@ object PikafishHost {
     private const val NNUE = "pikafish.nnue"
     private const val MIN_NNUE = 10_000_000L
 
-    @Volatile
-    private var eng: UciEngine? = null
+    /** 引擎实例个数：0 号给「真搜 / 求招 / 算分」，1 号只给预判用。
+     *  两个实例并行搜两个候选局面，对手走哪个都能立刻拿到结果。
+     *  （单实例只能串行：第二个候选要等第一个搜完才开始，对手走得稍快就白等。） */
+    const val INSTANCES = 2
+
+    private val engs = arrayOfNulls<UciEngine>(INSTANCES)
+
+    private val locks = Array(INSTANCES) { Any() }
 
     @Volatile
     private var disabled = false
 
-    /** 拿到一个可用引擎；首次调用会解包（约 50MB，几百毫秒） */
-    fun engine(ctx: Context): UciEngine? {
-        eng?.let { if (it.isRunning) return it }
+    /** 拿到第 idx 号可用引擎；首次调用会解包（约 50MB，几百毫秒） */
+    fun engine(ctx: Context, idx: Int = 0): UciEngine? {
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        engs[i]?.let { if (it.isRunning) return it }
         if (disabled) return null
         synchronized(this) {
-            eng?.let { if (it.isRunning) return it }
+            engs[i]?.let { if (it.isRunning) return it }
             if (disabled) return null
             val dir = File(ctx.applicationContext.filesDir, "pik").apply { mkdirs() }
             // Android 10 起禁止执行 app 私有目录里的文件（W^X），从 filesDir 里 exec 必失败。
@@ -96,7 +103,8 @@ object PikafishHost {
             return try {
                 if (!nn.exists() || nn.length() < MIN_NNUE) extract(ctx, "pik/$NNUE", nn)
                 val e = UciEngine(bin, dir, NNUE)
-                e.logger = { m -> LogFile.w("Pikafish", m) }
+                val tagName = if (i == 0) "Pikafish" else "Pikafish#$i"
+                e.logger = { m -> LogFile.w(tagName, m) }
                 // 强度：8 核机器上用 4 线程（留一半给 JJ 的 Unity 渲染和你自己的操作），
                 // 64MB 哈希够开局到中局留下完整置换表。实测 d18 只要 0.8 秒，
                 // 开 4 线程 + 3 秒思考能稳定到 d22~d25，棋力比单线程 d18 高一截。
@@ -104,17 +112,24 @@ object PikafishHost {
                 //   4 线程 nps 707k / 6 线程 795k / 8 线程 938k，深度 4 线程 d20、6 线程 d23、8 线程 d21。
                 // 8 线程把小核也塞满，深度反而不稳；6 线程是甜点。哈希 128MB 够开中局（hashfull 约 170/1000）。
                 val cores = Runtime.getRuntime().availableProcessors()
-                val threads = when { cores >= 8 -> 6; cores >= 6 -> 4; cores >= 4 -> 2; else -> 1 }
-                val hashMb = if (cores >= 8) 128 else if (cores >= 4) 64 else 32
-                LogFile.w("Pikafish", "启动参数：线程=$threads 哈希=${hashMb}MB 核心=$cores")
+                // 0 号保持原来的甜点配置（8 核 6 线程 / 128MB），真搜棋力一点不变；
+                // 1 号只跑预判，给 2 线程 / 32MB，两个加起来 8 线程，塞满但不抢游戏渲染。
+                val threads = if (i == 0) {
+                    when { cores >= 8 -> 6; cores >= 6 -> 4; cores >= 4 -> 2; else -> 1 }
+                } else {
+                    when { cores >= 8 -> 2; cores >= 4 -> 1; else -> 1 }
+                }
+                val hashMb = if (i == 0) { if (cores >= 8) 128 else if (cores >= 4) 64 else 32 } else 32
+                LogFile.w(tagName, "启动参数：线程=$threads 哈希=${hashMb}MB 核心=$cores")
                 if (!e.start(threads = threads, hashMb = hashMb, readyTimeoutMs = 20_000)) {
-                    LogFile.w("Pikafish", "引擎启动失败（uci 握手没回），改用自研引擎")
+                    LogFile.w(tagName, "引擎启动失败（uci 握手没回），改用自研引擎")
                     e.quit()
-                    disabled = true
+                    // 1 号（预判专用）起不来不算致命：预判退回单实例串行即可
+                    if (i == 0) disabled = true
                     null
                 } else {
-                    LogFile.w("Pikafish", "引擎已就绪：$bin")
-                    eng = e
+                    LogFile.w(tagName, "引擎已就绪：$bin")
+                    engs[i] = e
                     e
                 }
             } catch (t: Throwable) {
@@ -183,12 +198,20 @@ object PikafishHost {
         )
     }
 
-    /** 引擎一次只跑一个搜索：预判线程和主线程都走这里，串行化避免两条命令交错写进 stdin */
-    private val ENGINE_LOCK = Any()
+    // 同一实例一次只跑一个搜索：串行化避免两条命令交错写进 stdin。每个实例一把锁（locks[i]）。
 
-    /** 打断正在跑的搜索（预判没命中时用）。电脑桥那头打断不了，靠桥自己超时收尾。 */
-    fun abort(ctx: Context) {
-        try { engine(ctx)?.abort() } catch (_: Throwable) { }
+    /** 打断第 idx 号实例正在跑的搜索（预判没命中时用）。电脑桥那头打断不了，靠桥自己超时收尾。 */
+    fun abort(ctx: Context, idx: Int = 0) {
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        // 注意不能走 engine()：那会在没起的时候把它拉起来，纯属浪费
+        try { engs[i]?.abort() } catch (_: Throwable) { }
+    }
+
+    /** 把所有实例都打断 */
+    fun abortAll() {
+        for (i in 0 until INSTANCES) {
+            try { engs[i]?.abort() } catch (_: Throwable) { }
+        }
     }
 
     fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
@@ -200,14 +223,14 @@ object PikafishHost {
         }
         if (wantPc) analyzeRemote(fen, ms, depth)?.let { return it }
         return try {
-            val e = engine(ctx) ?: return null
+            val e = engine(ctx, 0) ?: return null
             // depth 是「到这儿就可以停」的目标，movetime 是硬上限，谁先到谁停
-            val info = synchronized(ENGINE_LOCK) { e.analyze(fen, depth = depth, movetimeMs = ms) }
+            val info = synchronized(locks[0]) { e.analyze(fen, depth = depth, movetimeMs = ms) }
             // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
-            // 否则 eng 指向一个已死对象，会一直退回自研引擎。
+            // 否则 engs 指向一个已死对象，会一直退回自研引擎。
             if (!e.isRunning) {
                 LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
-                synchronized(this) { if (eng === e) eng = null }
+                synchronized(this) { if (engs[0] === e) engs[0] = null }
             }
             info
         } catch (t: Throwable) {
@@ -218,15 +241,45 @@ object PikafishHost {
     /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
     fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
         return try {
-            val e = engine(ctx) ?: return emptyList()
-            val r = synchronized(ENGINE_LOCK) { e.search(fen, depth, ms, multiPv) }
+            val e = engine(ctx, 0) ?: return emptyList()
+            val r = synchronized(locks[0]) { e.search(fen, depth, ms, multiPv) }
             if (!e.isRunning) {
                 LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
-                synchronized(this) { if (eng === e) eng = null }
+                synchronized(this) { if (engs[0] === e) engs[0] = null }
             }
             r
         } catch (t: Throwable) {
             emptyList()
+        }
+    }
+
+    /**
+     * 指定用第 idx 号实例搜一个局面（预判的两个候选各占一个实例并行搜）。
+     * gate 在拿到锁之后、真正开搜之前再问一次：预判被打断时可能正好卡在等锁上，
+     * 这时绝不能再开一次搜索把主线程堵住。
+     */
+    fun analyzeOn(
+        ctx: Context,
+        idx: Int,
+        fen: String,
+        ms: Long,
+        depth: Int,
+        gate: (() -> Boolean)? = null
+    ): UciEngine.Info? {
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        return try {
+            val e = engine(ctx, i) ?: return null
+            val info = synchronized(locks[i]) {
+                if (gate != null && !gate()) return@synchronized null
+                e.analyze(fen, depth = depth, movetimeMs = ms)
+            }
+            if (!e.isRunning) {
+                LogFile.w("Pikafish", "引擎 #$i 已退出，下次重新拉起")
+                synchronized(this) { if (engs[i] === e) engs[i] = null }
+            }
+            info
+        } catch (t: Throwable) {
+            null
         }
     }
 
@@ -235,8 +288,10 @@ object PikafishHost {
 
     fun shutdown() {
         synchronized(this) {
-            eng?.quit()
-            eng = null
+            for (i in 0 until INSTANCES) {
+                try { engs[i]?.quit() } catch (_: Throwable) { }
+                engs[i] = null
+            }
         }
     }
 

@@ -920,3 +920,147 @@ java -Dstdout.encoding=UTF-8 -Xmx2g -cp "tools/out;engine/build/libs/engine.jar;
 ```
 adb shell "settings put secure enabled_accessibility_services com.xq.assist/com.xq.assist.AutoTapService; settings put secure accessibility_enabled 1"
 ```
+
+## 2026-12-06 下午（四续）：预判改成双引擎实例并行
+
+### 为什么命中率卡在 35% 附近
+
+上一版实测（27 手）：预判启动 27、命中并采用 9、未命中 17、深度不够被拒 0，命中率 **34.6%**。未命中日志形如
+
+```
+预判未命中：猜的是 i0h0 c0e2，对手走了别的，照常真搜
+```
+
+两候选的天花板就在 35% 左右。再加候选会摊薄单次搜索深度，掉到深度闸门（`wantDepth - 2`）以下就白搜了。
+
+真正的瓶颈不是候选数量，而是**串行**：单实例时第二个候选要等第一个搜完才开始，对手走得稍快就只赶得上一个。
+
+### 改法
+
+`PikafishHost` 从单实例改成实例池：
+
+- `const val INSTANCES = 2`，`engs = arrayOfNulls<UciEngine>(INSTANCES)`，`locks = Array(INSTANCES) { Any() }`。
+- 0 号实例保持 6 线程 / 128MB 哈希（真搜棋力不变）；1 号实例 2 线程 / 32MB 哈希（只服务预判）。
+- 1 号启动失败只返回 null、**不置 `disabled`**，预判自动退回单实例。
+- 新增 `analyzeOn(ctx, idx, fen, ms, depth, gate)`：`gate` 在 `synchronized(locks[idx])` **内部**再问一次，防止「预判已被打断、线程正卡在等锁上、又开一次搜索把主线程堵住」。
+- `abort(ctx, idx)` / `abortAll()` 直接对已有实例发 `stop`，不走 `engine()`，以免把没起的实例拉起来。
+- `analyze` / `analyzeMulti` 固定用 0 号 + `locks[0]`；`shutdown()` 遍历 `engs` 全部 `quit()`。
+
+`Ponder.start()` 里候选改成 `fens.mapIndexed { i, f -> Thread { … } }`，然后 `workers.forEach { it.start() }; workers.forEach { it.join() }`。并行后每个候选都能用满剩下的时间（`each = ms * 80 / 100`），而串行时第二个只有 40%。
+
+`AutoDriver.start()` 里加了后台线程预热 1 号实例（name `engine1-warm`），免得第一手预判被引擎启动时间吃掉。
+
+预判预算、深度、闸门都**没动**（`thinkMs + 1200` / `depthFor(thinkMs) + 4` / `wantDepth - 2`），方便和上一版做 A/B 归因。
+
+### 实测
+
+装机后点「自动」，1 号实例 0.7 秒内就绪：
+
+```
+1796544099198 Pikafish#1 启动参数：线程=2 哈希=32MB 核心=8
+1796544099884 Pikafish#1 引擎已就绪：…/lib/arm64/libpikafish.so
+```
+
+**对局实测还没做**：点「自动」时 JJ 不在棋盘界面，日志连续 6 次 `读屏失败：没找到棋盘` 后自动停下了。
+
+### 手机环境
+
+8 核 / 11.7 GB RAM（可用 3.2 GB）；应用 PSS 60 MB / RSS 200 MB ⇒ 第二个实例（约 100 MB）没有内存压力。
+
+象棋应用包名 `cn.jj.chess.nearme.gamecenter`。`am start -n …/.MainActivity` 报 `Error type 3`（没有这个 Activity），要用 `adb shell monkey -p cn.jj.chess.nearme.gamecenter -c android.intent.category.LAUNCHER 1` 拉起。
+
+## 2026-12-06 傍晚：识别提速 + 常驻评分 + 预热开局库（0.3.3）
+
+### 1. 「到我回合后要等 4 秒才开始思考」
+
+用户实测每步白等约 4 秒。拆开看是**读屏太慢**，不是逻辑慢：
+
+| 环节 | 旧耗时 |
+| --- | --- |
+| 我方落子后 `settleMs` | 600ms |
+| `verify()` 读一次屏确认走成 | ~1200ms |
+| `pollMs` | 450ms |
+| `step()` 再读一次屏 | ~1200ms |
+| 非马/相/仕/帅的着法要稳定帧闸门再读一帧 | 200ms + ~1200ms |
+| 合计 | **≈ 4.85s** |
+
+一次读屏 = 抓屏回调 ~200ms + 识别 ~755ms（中位，181 个样本）。识别慢在
+`engine/src/main/kotlin/xq/vision/BoardVision.kt`：
+
+- `scan()` 粗定位：169 个候选位置 × 整块圆盘（R≈53、约 8800 像素）= **1.34 亿次读**
+- 细定位：7×7=49 个候选 × 8800 = **3900 万次**
+- `bestMatch()`：2 尺度 × 3×3 偏移 = **18 个采样窗口**，每窗口 2×2304 次双线性采样
+  + 2 次 z 归一化，再加 32 模板 × 4608 维余弦 ⇒ 每格约 290 万次运算
+- `read()` 里 `scan()` 会被调 1~3 次（初次 + 最多 2 次网格自校正）
+
+三处改动（补丁 `tools/patch-fast.js`，原文件备份 `/tmp/BoardVision.kt.bak`）：
+
+1. **`bestMatch` 快路**：默认参数下先只试「零偏移、1.00 尺度」一个窗口，分数 ≥ 0.70
+   就直接返回；不够高才退回原来 18 窗口的完整搜索。结果与原来一致，省掉白试的 17 个窗口。
+2. **粗定位改成行前缀和 + 等半径方框**：每格开一个 `(2*rad+25)×(2*rad+26)` 的 `DoubleArray`
+   （整个 scan 复用一份），先算 133×133 局部窗口的行前缀和，再对 169 个候选各做
+   `span=2*rad+1` 行的两次查表（每候选 ~214 次运算，快约 40 倍）。方框代替圆盘只会让定位
+   差 1 像素以内，后面的细搜仍用精确圆盘，会修回来。窗口贴边放不下时退回原算法。
+3. **耗时打点**：新增 `@Volatile var lastPhases`，`read()`/`scan()` 首尾打点，
+   `AutoReader` 的「识别结束」日志会带上 `灰度=… 红度=… 扫描=…(N次) 其余=… 总=…`。
+
+另外 `AutoDriver.pollMs` 450 → 300（识别变快之后轮询间隔成了主要等待）。
+`tools/patch-poll.js` 里把声明写成了 `private var`（实际是 `var`）所以那一处 MISS，
+最后用 `sed -i` 改的。
+
+> **尚未实测**：JJ 不在对局界面时 `read()` 在找棋盘阶段就早退（92~98ms），
+> 拿不到真实耗时。**要用户开一局验证**：看日志里 `识别结束 Xms 灰度=… 扫描=…` 的数字，
+> 以及 `走成了，等对手` 到下一次 `思考档 thinkMs=` 的间隔。
+
+### 2. 局面评分改成常驻（`EvalBus`）
+
+用户要求「把算分改成常驻，这样自动下棋我就能直接看到分数」。
+
+**没有另外再跑一次搜索** —— 自动下棋每一步的引擎结果里本来就带评分
+（预判命中 / 局面缓存 / 真搜都有），直接拿来显示是零额外开销；要是每步再跑一次「算分」，
+要多等一整个档位的时间。
+
+- 新增 `app/src/main/java/com/xq/assist/EvalBus.kt`：
+  `object EvalBus { fun winRate(redCp: Int): Int; fun put(redCp, mateRed, depth, src); fun putUnknown(src); fun clear(); var listener: ((String, Int, Int?) -> Unit)? }`。
+  分数统一换算成**红方视角**；杀棋显示「红方 N 步杀 / 黑方 N 步杀」；
+  `listener` 的 setter 会立刻回放一次当前值，浮窗一建出来就能显示上一步的评分。
+- `AutoDriver`：拿到 `info` 后 `EvalBus.put((info.scoreCp ?: 0) * sgn, info.mateIn?.let { it * sgn }, info.depth, tag)`
+  （`sgn = if (mine == Pc.RED) 1 else -1`，因为 `fen` 的走子方就是我方）；
+  自研引擎兜底也写（`r.redScore(mine)`，`mateInMoves` 恒为正所以方向要乘 `score` 的符号）;
+  `stop()` 里 `EvalBus.clear()`，免得下一局开头显示上一局的残局分数。
+- `FloatPanel`：标题行下面加一行常驻评分（正文收起时也照样看得见），
+  红方优势 / 黑方优势 / 均势三种颜色。
+- `MainActivity`：手动点「算分」的结果也写进 `EvalBus`，浮窗跟着刷新。
+
+**踩的坑**：`EvalBus.put` 在自动下棋时来自引擎线程、点「算分」时来自 `Dispatchers.Default`，
+`TextView` 只能在主线程改 —— 监听器里一律 `Handler(Looper.getMainLooper()).post`。
+（`tools/patch-evalbus.js` 第一版直接改 TextView，装机后才发现。）
+
+**装机验证**：点「算分」后日志 `1796547807003 MainActivity 算分 Pikafish d15 红方视角=30 杀=null 候选=3`，
+浮窗显示「红方 +0.30 胜率 53% / d15 Pikafish」（红色）。
+
+### 3. 预热开局库合并进 0.3.3
+
+预热全部跑完：3260 / 3260，跨分片重复 key 0，全部 6 字段，深度 d20×3187 + d24×73。
+
+```
+node tools/merge-preheat.js E:/system/Desktop/xq2/tools/poscache-book.txt \
+     E:/system/Desktop/xq2/tools/poscache-book-merged.txt \
+     E:/system/Desktop/xq-tools/preheat-s{0,1,2,3}.txt
+```
+
+结果：书局面数 3260 / 采用预热结果 3260 / 退回书里条目 0，输出 391,557 字节。
+
+**一个值得记的数字**：3260 个局面里有 **1214 个（37%）Pikafish 20 层的着法和棋谱里的着法不同**。
+棋谱那条是「≥8 个文件走过、占比 ≥25%」的流行着法，Pikafish 那条是它自己算的最优。
+所以预热不只是把深度从 99（假深度）换成真实的 20，还顺手否掉了三成多的流行但非最优着法。
+
+`tools/finish-033.js` 校验（3260 条、无重复 key、字段数全 ≥6）后覆盖
+`app/src/main/assets/poscache.txt`，版本号 5→6 / 0.3.2→0.3.3，README 加 v0.3.3。
+
+### 4. 还没做 / 待验证
+
+- **识别提速未实测**（见第 1 节），GitHub Release v0.3.3 因此**先不发**，等一局对局确认识别没被改坏。
+- 预判命中率 33%（双引擎并行后与 34.6% 基本持平）。加候选会摊薄深度掉到闸门以下，
+  要明显提高得开第二个引擎实例并行搜更多候选，目前只有 2 个实例。
+- 合并后预热开局库的着法质量还没抽查过（上一轮抽查的是棋谱着法）。

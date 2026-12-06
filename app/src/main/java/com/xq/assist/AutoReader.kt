@@ -122,7 +122,7 @@ object AutoReader {
                         LogFile.w("AutoTap", "识别异常：${e.message}")
                         null
                     }
-                    LogFile.w("AutoTap", "识别结束 ${System.currentTimeMillis() - t1}ms")
+                    LogFile.w("AutoTap", "识别结束 ${System.currentTimeMillis() - t1}ms  ${xq.vision.BoardVision.lastPhases}")
                     h.post { if (shot == null) finish(null, "没找到棋盘") else finish(shot, "ok") }
                 }
             }

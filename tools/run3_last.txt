@@ -1,0 +1,75 @@
+1796532052589 PosCache 载入局面缓存 20093 条
+1796532052594 AutoDriver 自动已开：正在读盘…
+1796532052594 AutoDriver 心跳 状态=自动已开：正在读盘… 空闲=1ms lastFen= 思考超时=false
+1796532052642 KeepAlive 静音播放已启动（防冻结）
+1796532052896 AutoDriver 读屏失败：无障碍服务未开启
+1796532053698 AutoDriver stop() 调用栈：stop <- toggle <- show$lambda$20 <- $r8$lambda$4XF-qOZ08S6Qf6i8CFSavHuoY6A <- invoke
+1796532053710 AutoDriver 自动已关
+1796532054257 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532057260 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532060263 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532063267 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532066269 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532069271 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532072273 Watchdog 存活 主线程空闲=2999ms 读屏=0ms 抓屏未回=-1
+1796532075275 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532078277 Watchdog 存活 主线程空闲=2999ms 读屏=0ms 抓屏未回=-1
+1796532081280 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532084282 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532087286 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532090288 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532093291 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532096293 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532099296 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532102297 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532105298 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532108300 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532111303 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532114305 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532117308 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532120309 Watchdog 存活 主线程空闲=2999ms 读屏=0ms 抓屏未回=-1
+1796532123312 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532126315 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532129317 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532132319 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532135323 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532138325 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532141328 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532144331 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532147334 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532223689 Watchdog 主线程卡住 76290ms，栈：
+    at android.os.MessageQueue.nativePollOnce(Native Method)
+    at android.os.MessageQueue.nextLegacy(MessageQueue.java:934)
+    at android.os.MessageQueue.next(MessageQueue.java:1046)
+    at android.os.Looper.loopOnce(Looper.java:221)
+    at android.os.Looper.loop(Looper.java:412)
+    at android.app.ActivityThread.main(ActivityThread.java:9992)
+    at java.lang.reflect.Method.invoke(Native Method)
+    at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:613)
+    at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1074)
+1796532226694 Watchdog 存活 主线程空闲=3004ms 读屏=0ms 抓屏未回=-1
+1796532229697 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532232699 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532235700 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532238702 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532241703 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532244705 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532247706 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532250709 Watchdog 存活 主线程空闲=3002ms 读屏=0ms 抓屏未回=-1
+1796532253717 Watchdog 存活 主线程空闲=3003ms 读屏=0ms 抓屏未回=-1
+1796532256720 Watchdog 存活 主线程空闲=2998ms 读屏=0ms 抓屏未回=-1
+1796532259723 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532262725 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532265726 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532268728 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532271734 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532274737 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532277739 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532280742 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532283746 Watchdog 存活 主线程空闲=3002ms 读屏=0ms 抓屏未回=-1
+1796532286749 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532289752 Watchdog 存活 主线程空闲=3001ms 读屏=0ms 抓屏未回=-1
+1796532292756 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532295763 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532298765 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1
+1796532301767 Watchdog 存活 主线程空闲=3000ms 读屏=0ms 抓屏未回=-1

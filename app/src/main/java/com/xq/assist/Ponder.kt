@@ -13,8 +13,10 @@ import xq.UciEngine
  * 猜应招有两条路：
  *   - 已知应招（我们那次搜索主变的第二步，引擎自己给的最优应法）—— 实测命中率 27%；
  *   - 再用 MultiPV 2 搜一下「我方落子后的局面」，把对手排名第二的应招也一起预判。
- *     分摊时间会让每次搜索变浅，所以只在低档位（≤4 秒）这么做；
- *     AutoDriver 那边还有闸门：预判结果深度不够本档目标深度就不采用，照常真搜。
+ *
+ * 两个候选各占一个引擎实例并行搜（0 号 / 1 号），对手走哪个都能立刻拿到结果。
+ * 单实例只能串行：第二个候选要等第一个搜完才开始，对手走得稍快就白等到超时，
+ * 这正是「命中率上不去」的主要来源之一。
  *
  * 只对手机本地引擎做「打断」；走电脑桥时打断不了（桥那头是另一个进程）。
  */
@@ -22,6 +24,12 @@ object Ponder {
     private val lock = Any()
     @Volatile private var running = false
     @Volatile private var aborted = false
+    /**
+     * 代数：每次 start() / abort() 都 +1。
+     * 光靠 aborted 不够：start() 会先把 aborted 置回 false，这时上一代还卡在等实例锁上的 worker
+     * 会看到「没被打断」，于是又开一次搜索把主线程的真搜堵在锁外面。代一比对就堵住了。
+     */
+    @Volatile private var gen = 0
     @Volatile private var ctxRef: Context? = null
     private var cands: Set<String> = emptySet()
     private var candMoves: List<String> = emptyList()
@@ -32,7 +40,7 @@ object Ponder {
     /**
      * @param afterMyMove 我方落子后的完整 FEN（轮到对手走）
      * @param knownReply 我们那次搜索主变里的对手应招（ucci），没有就传空
-     * @param twoCandidates true = 再用 MultiPV 2 多猜一个应招，两个各分一半时间
+     * @param twoCandidates true = 再用 MultiPV 2 多猜一个应招，两个候选各占一个引擎实例并行搜
      */
     fun start(
         ctx: Context,
@@ -43,6 +51,7 @@ object Ponder {
         twoCandidates: Boolean
     ) {
         abort()
+        val myGen = gen
         val app = ctx.applicationContext
         ctxRef = app
         synchronized(lock) { results.clear(); cands = emptySet(); candMoves = emptyList() }
@@ -69,17 +78,28 @@ object Ponder {
                 val fens = use.mapNotNull { afterMove(afterMyMove, it) }
                 if (fens.isEmpty()) return@Thread
                 synchronized(lock) { cands = fens.map { PosCache.key(it) }.toSet(); candMoves = use }
-                LogFile.w("Ponder", "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面）")
-                // 两个候选各分 40%（剩下 20% 花在 MultiPV 那一步），单个候选给全部
-                val each = if (fens.size >= 2) ms * 40 / 100 else ms
-                for (f in fens) {
-                    if (aborted) return@Thread
-                    val info = try { PikafishHost.analyze(app, f, each, depth) } catch (t: Throwable) { null }
-                    if (info == null || info.bestMove.length < 4) continue
-                    synchronized(lock) { results[PosCache.key(f)] = info }
-                    PosCache.put(f, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
-                    LogFile.w("Ponder", "预判完成 d${info.depth} 用时${info.elapsedMs}ms")
+                LogFile.w(
+                    "Ponder",
+                    "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面，${fens.size} 个引擎实例并行）"
+                )
+                // 并行：每个候选都能用满剩下的时间；串行时第二个只有 40%。
+                val each = if (twoCandidates) ms * 80 / 100 else ms
+                val workers = fens.mapIndexed { i, f ->
+                    Thread {
+                        try {
+                            // gate 在拿到实例锁之后再问一次：被打断时绝不能再开一次搜索把主线程堵住
+                            val info = PikafishHost.analyzeOn(app, i, f, each, depth) { !aborted && gen == myGen }
+                            if (info == null || info.bestMove.length < 4) return@Thread
+                            synchronized(lock) { if (gen == myGen) results[PosCache.key(f)] = info }
+                            PosCache.put(f, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
+                            LogFile.w("Ponder", "预判完成 #${i + 1} d${info.depth} 用时${info.elapsedMs}ms")
+                        } catch (t: Throwable) {
+                            LogFile.w("Ponder", "预判候选 #${i + 1} 异常：${t.message}")
+                        }
+                    }.apply { isDaemon = true; name = "ponder-$i" }
                 }
+                workers.forEach { it.start() }
+                workers.forEach { it.join() }
             } finally {
                 running = false
             }
@@ -123,14 +143,12 @@ object Ponder {
 
     fun abort() {
         val was = running
+        gen++
         aborted = true
         synchronized(lock) { results.clear(); cands = emptySet() }
         running = false
         if (was) {
-            val c = ctxRef
-            if (c != null) {
-                try { PikafishHost.abort(c) } catch (_: Throwable) { }
-            }
+            try { PikafishHost.abortAll() } catch (_: Throwable) { }
             LogFile.w("Ponder", "预判被打断")
         }
     }
