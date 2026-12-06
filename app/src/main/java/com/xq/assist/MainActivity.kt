@@ -64,6 +64,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import xq.Engine
 import xq.Explain
+import xq.Notation
+import xq.Pc
 import xq.Position
 import xq.Reason
 
@@ -90,6 +92,32 @@ object AppCore {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 }
 
+/** 「算分」里最好的一步 */
+data class TopMove(
+    val ucci: String,
+    val chinese: String,
+    val redCp: Int,      // 红方视角分数（cp）；杀棋时是 ±(MATE - 步数)
+    val mateRed: Int?,   // 正 = 红方杀，负 = 黑方杀，单位步
+    val depth: Int
+)
+
+/** 「算分」的结果：当前局面谁占优 + 最好的几步 */
+data class EvalInfo(
+    val fen: String,
+    val redCp: Int,
+    val mateRed: Int?,
+    val depth: Int,
+    val elapsedMs: Long,
+    val source: String,
+    val top: List<TopMove>
+)
+
+/** 分数 → 红方胜率百分比（Stockfish 那套 logistic 近似，cp 截到 ±2000） */
+private fun winRate(redCp: Int): Int {
+    val cp = redCp.coerceIn(-2000, 2000)
+    return Math.round(100.0 / (1.0 + Math.exp(-0.00368208 * cp))).toInt()
+}
+
 class GameController {
     var pos by mutableStateOf(Position())
     var hint by mutableStateOf<Reason.Hint?>(null)
@@ -104,6 +132,9 @@ class GameController {
     /** 交给电脑算棋（需 USB 连电脑 + adb reverse）。默认关，只用手机引擎。 */
     var usePc by mutableStateOf(false)
     var auto by mutableStateOf(false)
+    /** 「算分」的结果；null = 还没算 */
+    var evalInfo by mutableStateOf<EvalInfo?>(null)
+    var evaluating by mutableStateOf(false)
 
     private val undoStack = ArrayList<Pair<Int, Int>>()
 
@@ -184,6 +215,68 @@ class GameController {
         selected = -1
         targets = emptySet()
         message = "已悔棋"
+    }
+
+    /**
+     * 算当前局面的分数：不是「该走哪步」，是「谁占优」。
+     * 用 MultiPV 3 一次拿回最好的三步和它们的分数；拿不到 Pikafish 就退回自研引擎（只给最优一步）。
+     */
+    fun evaluate(scope: CoroutineScope) {
+        val ctx = appCtx
+        if (evaluating || thinking) return
+        val snapshot = pos.clone()
+        evaluating = true
+        evalInfo = null
+        scope.launch {
+            val info = withContext(Dispatchers.Default) {
+                val fen = snapshot.toFen()
+                val sign = if (snapshot.side == Pc.RED) 1 else -1
+                val list = if (ctx != null) runCatching {
+                    PikafishHost.analyzeMulti(ctx, fen, thinkMs.toLong(), AutoDriver.depthFor(thinkMs.toLong()), 3)
+                }.getOrNull() else null
+                if (!list.isNullOrEmpty()) {
+                    val top = list.mapNotNull { i ->
+                        val m = runCatching { Notation.parseUcci(snapshot, i.bestMove) }.getOrNull() ?: 0
+                        if (m == 0) return@mapNotNull null
+                        val mateRed = i.mateIn?.let { it * sign }
+                        val red = when {
+                            mateRed != null -> (if (mateRed > 0) 1 else -1) * (Engine.MATE - kotlin.math.abs(mateRed))
+                            else -> (i.scoreCp ?: 0) * sign
+                        }
+                        TopMove(
+                            i.bestMove,
+                            runCatching { Notation.move(snapshot, m) }.getOrDefault(i.bestMove),
+                            red, mateRed, i.depth
+                        )
+                    }
+                    val b = top.firstOrNull()
+                    EvalInfo(fen, b?.redCp ?: 0, b?.mateRed, b?.depth ?: 0, list.first().elapsedMs, "Pikafish", top)
+                } else {
+                    val eng = Engine(snapshot, ttBits = 16)
+                    val r = eng.think(64, thinkMs.toLong())
+                    val mateRed = if (!r.isMate) null
+                        else (if (r.score > 0) r.mateInMoves else -r.mateInMoves) * sign
+                    val red = if (mateRed != null)
+                        (if (mateRed > 0) 1 else -1) * (Engine.MATE - kotlin.math.abs(mateRed))
+                    else r.redScore(snapshot.side)
+                    val m = r.move
+                    val top = if (m != 0) listOf(
+                        TopMove(
+                            Notation.ucci(m),
+                            runCatching { Notation.move(snapshot, m) }.getOrDefault(""),
+                            red, mateRed, r.depth
+                        )
+                    ) else emptyList()
+                    EvalInfo(fen, red, mateRed, r.depth, r.timeMs, "自研引擎", top)
+                }
+            }
+            evalInfo = info
+            evaluating = false
+            LogFile.w(
+                "MainActivity",
+                "算分 ${info?.source} d${info?.depth} 红方视角=${info?.redCp} 杀=${info?.mateRed} 候选=${info?.top?.size}"
+            )
+        }
     }
 
     fun compute(scope: CoroutineScope) {
@@ -413,9 +506,9 @@ fun App() {
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Ctrl("求招", modifier = Modifier.weight(1f)) { gc.compute(scope) }
+                Ctrl("算分", modifier = Modifier.weight(1f)) { gc.evaluate(scope) }
                 Ctrl("悔棋", modifier = Modifier.weight(1f)) { gc.undo() }
                 Ctrl("新局", modifier = Modifier.weight(1f)) { gc.reset() }
-                Spacer(Modifier.weight(1f))
             }
 
             Spacer(Modifier.height(6.dp))
@@ -502,6 +595,88 @@ fun App() {
                             "预计：" + h.pvChinese.joinToString("  "),
                             color = Color(0xFF90CAF9), fontSize = 12.sp, fontFamily = XqFont
                         )
+                    }
+                }
+            }
+
+            // 局面评分卡片（点「算分」才有）
+            val ev = gc.evalInfo
+            if (ev != null || gc.evaluating) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Line, RoundedCornerShape(12.dp))
+                        .padding(14.dp)
+                ) {
+                    if (ev == null) {
+                        Text("引擎正在算分…", color = TextDim, fontSize = 13.sp, fontFamily = XqFont)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("局面评分", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${ev.source}  深度 ${ev.depth}  ${ev.elapsedMs}ms",
+                                color = Color(0xFF757575), fontSize = 11.sp, fontFamily = XqFont
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (ev.mateRed != null) {
+                                if (ev.mateRed > 0) "红方 ${ev.mateRed} 步内绝杀" else "黑方 ${-ev.mateRed} 步内绝杀"
+                            } else Reason.scoreText(ev.redCp),
+                            color = if (ev.redCp >= 0) Color(0xFFE57373) else Color(0xFF90CAF9),
+                            fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = XqFont
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "红方胜率约 ${winRate(ev.redCp)}%",
+                            color = TextMain, fontSize = 13.sp, fontFamily = XqFont
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF90CAF9))
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(winRate(ev.redCp) / 100f)
+                                    .height(8.dp)
+                                    .background(Color(0xFFE57373))
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        ev.top.forEachIndexed { i, t ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${i + 1}.", color = TextDim, fontSize = 12.sp,
+                                    fontFamily = XqFont, modifier = Modifier.width(20.dp)
+                                )
+                                Text(
+                                    t.chinese, color = Accent, fontSize = 14.sp,
+                                    fontFamily = XqFont, modifier = Modifier.width(92.dp)
+                                )
+                                Text(
+                                    if (t.mateRed != null) {
+                                        if (t.mateRed > 0) "红杀${t.mateRed}" else "黑杀${-t.mateRed}"
+                                    } else String.format("%+.2f", t.redCp / 100.0),
+                                    color = TextMain, fontSize = 13.sp,
+                                    fontFamily = XqFont, modifier = Modifier.width(84.dp)
+                                )
+                                Text(
+                                    "${winRate(t.redCp)}%", color = Color(0xFF757575),
+                                    fontSize = 12.sp, fontFamily = XqFont
+                                )
+                            }
+                        }
                     }
                 }
             }

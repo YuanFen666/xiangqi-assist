@@ -564,16 +564,21 @@ object AutoDriver {
                         //          ③ 真搜
                         var info: xq.UciEngine.Info? = null
                         var tag = ""
+                        val guessed = Ponder.candidates()
                         if (Ponder.matches(fen)) {
                             val p = Ponder.await(fen, thinkMs + 1200L)
                             Ponder.abort()
-                            if (p != null && p.depth >= wantDepth) {
+                            // 闸门放宽到「本档目标深度 - 2」：真搜在本档时间内实测也只到 d15~d16，
+                            // 原来要求 ≥ 目标深度比真搜本身还严，白白扔掉三成命中。
+                            val gate = wantDepth - 2
+                            if (p != null && p.depth >= gate) {
                                 info = p
                                 tag = "预判命中 d${p.depth}"
                             } else if (p != null) {
-                                // 双候选分摊时间后深度会掉；不够本档目标深度就不采用，宁可现搜
-                                LogFile.w(TAG, "预判命中但深度 ${p.depth} 不够本档目标 $wantDepth，照常真搜")
+                                LogFile.w(TAG, "预判命中但深度 ${p.depth} 不够闸门 $gate（本档目标 $wantDepth），照常真搜")
                             }
+                        } else if (guessed.isNotEmpty()) {
+                            LogFile.w(TAG, "预判未命中：猜的是 ${guessed.joinToString(" ")}，对手走了别的，照常真搜")
                         }
                         if (info == null) {
                             val e = PosCache.get(fen, wantDepth)

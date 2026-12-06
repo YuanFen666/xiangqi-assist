@@ -24,6 +24,7 @@ object Ponder {
     @Volatile private var aborted = false
     @Volatile private var ctxRef: Context? = null
     private var cands: Set<String> = emptySet()
+    private var candMoves: List<String> = emptyList()
     private val results = HashMap<String, UciEngine.Info>()
 
     val isRunning: Boolean get() = running
@@ -44,7 +45,7 @@ object Ponder {
         abort()
         val app = ctx.applicationContext
         ctxRef = app
-        synchronized(lock) { results.clear(); cands = emptySet() }
+        synchronized(lock) { results.clear(); cands = emptySet(); candMoves = emptyList() }
         aborted = false
         running = true
         Thread {
@@ -52,9 +53,11 @@ object Ponder {
                 val replies = ArrayList<String>()
                 if (knownReply.length >= 4) replies.add(knownReply)
                 if (twoCandidates) {
-                    val step1 = ms * 30 / 100
+                    // 这一步只是「猜对手第二可能怎么走」，不需要深搜：20% 时间、深度封顶 12 就够。
+                    // （原来给 30% 且用满深度，白吃掉候选搜索的时间，实测让每次预判浅了 1~2 层。）
+                    val step1 = ms * 20 / 100
                     val more = try {
-                        PikafishHost.analyzeMulti(app, afterMyMove, step1, depth, 2)
+                        PikafishHost.analyzeMulti(app, afterMyMove, step1, minOf(depth, 12), 2)
                             .mapNotNull { it.pv.firstOrNull() }
                     } catch (t: Throwable) {
                         emptyList()
@@ -65,10 +68,10 @@ object Ponder {
                 if (use.isEmpty()) return@Thread
                 val fens = use.mapNotNull { afterMove(afterMyMove, it) }
                 if (fens.isEmpty()) return@Thread
-                synchronized(lock) { cands = fens.map { PosCache.key(it) }.toSet() }
+                synchronized(lock) { cands = fens.map { PosCache.key(it) }.toSet(); candMoves = use }
                 LogFile.w("Ponder", "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面）")
-                // 两个候选各分 35%（剩下 30% 已经花在 MultiPV 那一步），单个候选给全部
-                val each = if (fens.size >= 2) ms * 35 / 100 else ms
+                // 两个候选各分 40%（剩下 20% 花在 MultiPV 那一步），单个候选给全部
+                val each = if (fens.size >= 2) ms * 40 / 100 else ms
                 for (f in fens) {
                     if (aborted) return@Thread
                     val info = try { PikafishHost.analyze(app, f, each, depth) } catch (t: Throwable) { null }
@@ -99,6 +102,9 @@ object Ponder {
 
     /** 预判的候选里有没有这个局面 */
     fun matches(fen: String): Boolean = synchronized(lock) { PosCache.key(fen) in cands }
+
+    /** 上一轮预判猜的是哪几步应招（诊断用） */
+    fun candidates(): List<String> = synchronized(lock) { candMoves }
 
     /** 命中才给结果；没命中返回 null，调用方自己搜 */
     fun take(fen: String): UciEngine.Info? = synchronized(lock) { results[PosCache.key(fen)] }
