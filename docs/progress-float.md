@@ -859,3 +859,64 @@ java -Dstdout.encoding=UTF-8 -Xmx2g -cp "tools/out;engine/build/libs/engine.jar;
 ```
 1796538188129 PosCache 载入局面缓存 3260 条
 ```
+
+## 2026-12-06 下午（三续）：预判实测 + 离线预热 + 开局库随 APK 发布
+
+### 预判命中率实测（闸门放宽后）
+
+装新包后打的一整局，27 手：
+
+| 指标 | 数值 |
+| --- | --- |
+| 预判启动 | 27 |
+| 预判命中并采用 | 9 |
+| 预判未命中 | 17 |
+| 预判命中但深度不够被拒 | **0**（上一版 3） |
+| 局面缓存命中 | 1 |
+| 同色换子修复 | 1 |
+| 读屏超时 / 走子失败 | 0 / 0 |
+
+命中率 **9/26 = 34.6%**（上一版 27%）。深度闸门放宽后「猜对了却被扔掉」这个情况消失了。
+
+未命中日志现在会打出猜的是哪两步，例如：
+
+```
+预判未命中：猜的是 i0h0 c0e2，对手走了别的，照常真搜
+```
+
+从这 17 条看，对手走的大多不是引擎的前二选择（对面是 AI 或人，走得不按谱）。**两候选的天花板大概就在 35% 左右**，再往上只能加候选数，但加候选会摊薄每个候选的搜索时间、深度掉到闸门以下，得不偿失。要明显提高得开第二个引擎实例并行预判，目前没做。
+
+### 离线预热流水线
+
+下载 [Pikafish 2026-09-06](https://github.com/official-pikafish/Pikafish/releases/tag/Pikafish-2026-09-06)（`Pikafish.2026-09-06.7z` 53.6 MB，含 `Pikafish-Windows-x86-64-universal.exe` 6.9 MB + `pikafish.nnue` 50.7 MB）解到 `E:\system\Desktop\x-tools\pikafish\`。
+
+**下载踩的坑**：GitHub 直连只有 36 KB/s，10 分钟只下了 21.7 MB（不完整，7z 解压报退出码 2）。实测镜像速度：`ghfast.top` 221 KB/s、`ghproxy.net` 11 KB/s、`gh-proxy.com` 3 KB/s。**用 `https://ghfast.top/https://github.com/...` 4 分钟下完**。
+
+脚本：
+
+- `tools/preheat.js`：起一个 pikafish 进程，对分给它的局面逐个 `position fen ... ` + `go depth N`，解析 info 行，产出 `key|ucci|depth|cp|mate|pv`。支持断点续跑（已在输出文件里的局面跳过）。
+- `tools/preheat-all.js`：把局面按 `index % shards` 分给 N 个进程并行跑。
+
+**坑**：MSYS 下 `/e/system/...` 传给 node 会被当成 `E:\e\system\...`，必须写 Windows 绝对路径 `E:/system/...`。
+
+单进程（2 线程）实测速度：20 层 1.59 秒/个、22 层 3.47 秒/个、24 层 3.15 秒/个。
+
+**并行不划算**：4 进程 × 2 线程时每个局面从 3.15 秒涨到约 18.5 秒，吞吐只有 13 条/分钟（i5-13420H，8 核 12 线程，CPU 总占用 35~58%）。全量 3260 个局面 24 层要 4 小时以上，**改用 20 层**，实测约 33 条/分钟，全量约 100 分钟。
+
+深度 20 的条目能覆盖 2s / 3s / 4s 三档（目标深度 16 / 18 / 20），6s 和 9s 档（22 / 24）仍然照常真搜——缓存闸门是 `depth >= wantDepth`，不会拿浅的顶替深的。
+
+### 开局库随 APK 发布
+
+`PosCache.load()` 改成先读 `assets/poscache.txt`（APK 自带），再读应用外部私有目录的 `poscache.txt`（外部优先，方便 `adb push` 换更大的库）。装机实测：
+
+```
+1796541001820 PosCache 载入局面缓存：APK 自带 3260 条 + 外部文件 3330 条
+```
+
+外部文件比 3260 多出来的 70 条是应用自己在对局里 `PosCache.put` 存进去的真搜结果。
+
+**注意**：覆盖安装后无障碍服务会被系统关掉，需要重新执行
+
+```
+adb shell "settings put secure enabled_accessibility_services com.xq.assist/com.xq.assist.AutoTapService; settings put secure accessibility_enabled 1"
+```

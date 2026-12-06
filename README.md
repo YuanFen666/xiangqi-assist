@@ -49,7 +49,8 @@ java -cp "engine/build/libs/engine.jar;<kotlin-stdlib>" xq.CliKt "rnbakabnr/9/1c
 
 ## 版本
 
-- **v0.3.1** 开局库：从 5112 局棋谱（[zhengguozi/chess_book](https://github.com/zhengguozi/chess_book)，8557 个 XQF 中筛出标准开局的）生成 20,000 条局面→着法，命中即落子、零引擎时间；`PosCache` 改读应用外部私有目录，开局库可以用 `adb push` 直接换
+- **v0.3.2** 开局库随 APK 一起发布（`assets/poscache.txt`，装完即用，不必 `adb push`）；开局库着法质量复核后把收录门槛从「≥3 个文件走过」提到「≥8 个文件走过」，20,000 条缩到 3,260 条，可疑着法清零；预判深度闸门放宽 2 层 + MultiPV 时间重分配；新增「算分」功能（局面评分 / 红方胜率 / 最好三步）
+- **v0.3.1** 开局库：从 5112 局棋谱（[zhengguozi/chess_book](https://github.com/zhengguozi/chess_book)，8557 个 XQF 中筛出标准开局的）生成局面→着法，命中即落子、零引擎时间；`PosCache` 改读应用外部私有目录，开局库可以用 `adb push` 直接换
 - **v0.3** 预判（ponder）双候选 + 预判深度闸门；局面缓存（`poscache.txt`，可由棋谱离线预热）；同色换子识别错直接还原；读屏提速与浮窗遮挡修复；出招改中文记谱；用电脑算棋开关
 - **v0.2** 接入 Pikafish NNUE；讲招改为引擎主变回放；对手意图分析
 - **v0.1** 自研 Alpha-Beta 引擎 + 中文讲招 + 悬浮窗

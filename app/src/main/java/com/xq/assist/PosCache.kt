@@ -36,28 +36,31 @@ object PosCache {
         val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
         val f = File(dir, "poscache.txt")
         file = f
-        if (!f.exists()) {
-            LogFile.w("PosCache", "局面缓存为空（首次运行）")
-            return
-        }
-        var n = 0
+        // 先读 APK 里自带的那份（离线预热好的开局库），再读外部文件；外部文件优先，
+        // 这样不重新打包就能用 adb push 换更大的库。
+        var builtin = 0
         runCatching {
-            f.forEachLine { line ->
-                val t = line.split('|')
-                if (t.size >= 6) {
-                    val e = Entry(
-                        t[1],
-                        t[2].toIntOrNull() ?: 0,
-                        t[3].toIntOrNull(),
-                        t[4].toIntOrNull(),
-                        t[5].split(' ').filter { it.length >= 4 }
-                    )
-                    synchronized(map) { map[t[0]] = e }
-                    n++
-                }
-            }
+            ctx.assets.open("poscache.txt").bufferedReader().forEachLine { if (putLine(it)) builtin++ }
+        }.onFailure { LogFile.w("PosCache", "APK 里没有自带局面缓存（可忽略）：${it.message}") }
+        var external = 0
+        if (f.exists()) {
+            runCatching { f.forEachLine { if (putLine(it)) external++ } }
         }
-        LogFile.w("PosCache", "载入局面缓存 $n 条")
+        LogFile.w("PosCache", "载入局面缓存：APK 自带 $builtin 条 + 外部文件 $external 条")
+    }
+
+    private fun putLine(line: String): Boolean {
+        val t = line.split('|')
+        if (t.size < 6) return false
+        val e = Entry(
+            t[1],
+            t[2].toIntOrNull() ?: 0,
+            t[3].toIntOrNull(),
+            t[4].toIntOrNull(),
+            t[5].split(' ').filter { it.length >= 4 }
+        )
+        synchronized(map) { map[t[0]] = e }
+        return true
     }
 
     fun get(fen: String, minDepth: Int): Entry? {
