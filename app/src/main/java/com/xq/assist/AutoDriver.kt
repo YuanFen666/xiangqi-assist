@@ -56,9 +56,14 @@ object AutoDriver {
     private var lastFen = ""
     /** 现在轮到谁：0=不知道，Pc.RED / Pc.BLACK。只在盘面真的变了时才重算 */
     private var applied = 0
-    private var turnFor = 0
+    private var turnFor = -1
     /** 上一帧→这一帧的差分结论（0=判不出），只用于日志 */
-    private var lastFenMover = 0
+    private var lastFenMover = -1
+    /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
+    private var unexplained = 0
+    /** 上一帧读到的盘面 + 连续读到同一盘面的次数：动画中间帧不算数 */
+    private var stableFen = ""
+    private var stableCount = 0
     /** 我方执哪一方，落子时记一次 */
     private var lastMine = -1
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
@@ -138,7 +143,7 @@ object AutoDriver {
         lastFen = ""
         retry = 0
         applied = 0
-            turnFor = 0
+            turnFor = -1
             lastMine = -1
         stillCount = 0
         lastSeenFen = ""
@@ -208,7 +213,7 @@ object AutoDriver {
             thinkingAt = 0L
             status("思考超时，跳过本轮")
             lastFen = ""
-            turnFor = 0
+            turnFor = -1
             lastMine = -1
             later(400L) { step() }
         } else if (idle > 30000L) {
@@ -216,7 +221,7 @@ object AutoDriver {
             LogFile.w(TAG, "30 秒没进展，重新拉起循环")
             lastBeat = now
             lastFen = ""
-            turnFor = 0
+            turnFor = -1
             lastMine = -1
             later(200L) { step() }
         }
@@ -257,6 +262,15 @@ object AutoDriver {
                     return@post
                 }
                 shotFail = 0
+                // 动画中间帧不算数：JJ 走子有位移动画，抓到一半时子既不在起点也不在落点，
+                // 拿这种帧去判轮次/出招必错。要求连续两帧读到一模一样的盘面才继续。
+                if (shot.fen != stableFen) {
+                    stableFen = shot.fen
+                    stableCount = 1
+                    later(260L) { step() }
+                    return@post
+                }
+                stableCount++
                 // 结算页的棋盘还在画，只是永远不动；识别噪声又会让 FEN 每帧差一两个字符。
                 // 所以按「字符差」判断有没有真进展：连续 8 帧都几乎一样，就去看是不是结算页。
                 val d = fenDiff(lastSeenFen, shot.fen)
@@ -267,7 +281,7 @@ object AutoDriver {
                     checkSettlementOrStop()
                     return@post
                 }
-                if (shot.fen == lastFen && turnFor != 0 && turnFor != sideOf(shot.grid)) {
+                if (shot.fen == lastFen && turnFor != -1 && turnFor != sideOf(shot.grid)) {
                     // 盘面没变、且确定不是我的回合：等对手。
                     // 真人对战时对手想 30 秒很正常，所以这里**不能**记「没进展」
                     // （以前会攒到 8 帧就去看结算页、查不到绿按钮就直接 stop，把自动停掉）。
@@ -334,29 +348,47 @@ object AutoDriver {
                     lastFen = shot.fen
                     waitSince = 0L
                 }
-                lastFenMover = 0
+                lastFenMover = -1
                 if (!pureOpening && lastFen.isNotEmpty() && shot.fen != lastFen) {
-                    val mv = moverOf(lastFen, shot.fen)
-                    when (mv) {
-                        Pc.RED -> turnFor = Pc.BLACK
-                        Pc.BLACK -> turnFor = Pc.RED
-                        else -> if (turnFor != 0) turnFor = 1 - turnFor  // 差分不成立：按轮次交替兜底
+                    // 先用规则引擎问：上一帧走一步合法着法，能不能得到这一帧？
+                    // 能 → 走子方确定，轮次可靠；不能 → 这一帧读错了，重读。
+                    // 绝不再「解释不了就翻转轮次」：那条兜底是「马都跳走了他还以为没走」的根因。
+                    val raw = moverByLegalMove(lastFen, shot.fen, mine)
+                    val twoStep = raw >= 10
+                    val mv = if (twoStep) raw - 10 else raw
+                    if (mv == -1) {
+                        unexplained++
+                        LogFile.w(TAG, "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen}")
+                        if (unexplained >= 5) {
+                            // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
+                            // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
+                            LogFile.w(TAG, "连续 $unexplained 帧无法解释，放弃旧基准重新对齐")
+                            lastFen = shot.fen
+                            unexplained = 0
+                            turnFor = -1
+                        }
+                        stillCount = 0
+                        lastSeenFen = shot.fen
+                        later(700L) { step() }
+                        return@post
                     }
+                    unexplained = 0
+                    turnFor = 1 - mv
                     lastFenMover = mv
                     waitSince = 0L
-                    LogFile.w(TAG, "盘面变化 mover=${if (mv == Pc.RED) "红" else if (mv == Pc.BLACK) "黑" else "?"} 轮到=${if (turnFor == Pc.RED) "红" else "黑"}")
+                    LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
                     lastFen = shot.fen
                 }
                 if (chkMine != chkOpp) {
                     val byCheck = if (chkMine) mine else 1 - mine
                     if (turnFor != byCheck) {
-                        LogFile.w(TAG, "按将军关系纠正轮次：轮到${if (byCheck == Pc.RED) "红" else "黑"}方（差分给的是${if (turnFor == Pc.RED) "红" else if (turnFor == Pc.BLACK) "黑" else "未知"}）")
+                        LogFile.w(TAG, "按将军关系纠正轮次：轮到${sideName(byCheck)}方（差分给的是${sideName(turnFor)}）")
                     }
                     turnFor = byCheck
                     lastFen = shot.fen
                     waitSince = 0L
                 }
-                if (turnFor == 0 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
+                if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
                 // 执黑新局：必须先真看到红方走了一步才允许我们动手，否则下一帧读歪就白送一子
                 if (mine == Pc.BLACK && applied == 0 && lastFenMover != Pc.RED) {
                     stillCount = 0
@@ -365,11 +397,11 @@ object AutoDriver {
                     later(pollMs) { step() }
                     return@post
                 }
-                if (turnFor != 0 && turnFor != mine) {
+                if (turnFor != -1 && turnFor != mine) {
                     // 还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
                     stillCount = 0
                     lastSeenFen = shot.fen
-                    status("等对手走（轮到" + (if (turnFor == Pc.RED) "红" else "黑") + "方）")
+                    status("等对手走（轮到" + sideName(turnFor) + "方）")
                     later(pollMs) { step() }
                     return@post
                 }
@@ -472,7 +504,17 @@ object AutoDriver {
                         val info = try { PikafishHost.analyze(ctx, fen, thinkMs, depthFor(thinkMs)) } catch (t: Throwable) { null }
                         if (info != null && info.bestMove.length >= 4) {
                             mv = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
-                            if (mv != 0) src = "Pikafish d${info.depth}"
+                            if (mv != 0) {
+                                src = "Pikafish d${info.depth}"
+                                // 评分/主变必须落盘：只看「走了什么」没法判断这手是引擎自己选的、
+                                // 还是识别把盘面读歪了（引擎以为领先结果被吃子，就是盘面错）。
+                                val sc = when {
+                                    info.mateIn != null -> "杀${info.mateIn}"
+                                    info.scoreCp != null -> "评${info.scoreCp}"
+                                    else -> "评?"
+                                }
+                                LogFile.w(TAG, "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 主变${info.pv.take(4).joinToString(" ")}")
+                            }
                         }
                     }
                     if (mv == 0) {
@@ -494,8 +536,34 @@ object AutoDriver {
                         if (move == 0) {
                             status("引擎没算出着法")
                             later(pollMs) { step() }
+                        } else if ((0 until n).none { legal[it] == move }) {
+                            // 引擎给的着法不在「这一帧盘面的合法着法」里：要么盘面读错，
+                            // 要么引擎拿到的 FEN 跟这里不是同一个。两种都不能点。
+                            LogFile.w(TAG, "引擎着法 ${Notation.ucci(move)} 不在合法列表里，放弃这手重读")
+                            status("着法非法，重读")
+                            later(600L) { step() }
                         } else {
-                            play(shot, move, from)
+                            // 出招前再读一次屏：思考这几秒里棋盘可能已经变了
+                            // （识别读到的是动画帧/残影，对手其实已经走完）。宁可多花 0.3 秒重读，
+                            // 也不能照着过期盘面落子 —— 「马都跳走了他还照着老盘面下」就是这么来的。
+                            val tplNow = tpl
+                            if (tplNow == null) {
+                                later(pollMs) { step() }
+                            } else {
+                                AutoReader.readOnce(tplNow) { shot2, _ ->
+                                    main.post {
+                                        if (!running || g != gen) return@post
+                                        val f2 = shot2?.fen?.substringBefore(' ')
+                                        if (f2 == null || f2 != shot.fen.substringBefore(' ')) {
+                                            LogFile.w(TAG, "出招前复查：盘面已变（读到 $f2，原 ${shot.fen}），放弃这手重读")
+                                            status("盘面变了，重读")
+                                            later(300L) { step() }
+                                            return@post
+                                        }
+                                        play(shot, move, from)
+                                    }
+                                }
+                            }
                         }
                     }
                 }.apply { isDaemon = true }.start()
@@ -563,7 +631,7 @@ object AutoDriver {
                                 svc.tap(x, y, 150L) {
                                     later(6000L) {
                                         lastFen = ""
-                                        turnFor = 0
+                                        turnFor = -1
                                         lastMine = -1
                                         step()
                                     }
@@ -589,7 +657,7 @@ object AutoDriver {
                         svc.tap(x, y, 150L) {
                             later(6000L) {
                                 lastFen = ""
-                                turnFor = 0
+                                turnFor = -1
                                 lastMine = -1
                                 step()
                             }
@@ -914,7 +982,7 @@ object AutoDriver {
                             if (noEffectFlip < 2 && lastMine >= 0) {
                                 noEffectFlip++
                                 turnFor = 1 - lastMine
-                                LogFile.w(TAG, "点击无效，翻转轮次为${if (turnFor == Pc.RED) "红" else "黑"}方（第 $noEffectFlip 次）")
+                                LogFile.w(TAG, "点击无效，翻转轮次为${sideName(turnFor)}方（第 $noEffectFlip 次）")
                                 status("这一手点了没反应，可能还没轮到我方，先等一轮")
                                 later(pollMs) { step() }
                                 return@post
@@ -973,10 +1041,17 @@ object AutoDriver {
      * 吃子时起点消失、落点的敌子消失、落点出现自己的子 —— 按「出现」计数仍然是 1:0，
      * 按「涉及的颜色」计数就会变成 2:1 而误判。
      */
+    /** 轮次变量推进日志用：-1 是「还不知道」，别再打印成「红」把排查带偏 */
+    private fun sideName(s: Int): String = when (s) {
+        Pc.RED -> "红"
+        Pc.BLACK -> "黑"
+        else -> "未知"
+    }
+
     private fun moverOf(prevFen: String, curFen: String): Int {
         val a = fenBoard(prevFen)
         val b = fenBoard(curFen)
-        if (a.size != 90 || b.size != 90) return 0
+        if (a.size != 90 || b.size != 90) return -1
         var appearRed = 0; var appearBlack = 0
         var goneRed = 0; var goneBlack = 0
         var changed = 0
@@ -994,10 +1069,90 @@ object AutoDriver {
         }
         // 一步棋：落点新增己方子 1 个、起点消失己方子 1 个，另一色最多在落点少 1 个（吃子）。
         // 变化格超过 4 个说明这一帧读错了，宁可不判也别判反。
-        if (changed > 4) return 0
+        if (changed > 4) return -1
         if (appearRed == 1 && goneRed == 1 && appearBlack == 0 && goneBlack <= 1) return Pc.RED
         if (appearBlack == 1 && goneBlack == 1 && appearRed == 0 && goneRed <= 1) return Pc.BLACK
-        return 0
+        return -1
+    }
+
+    /**
+     * 用规则引擎验证「上一帧盘面走一步合法着法，能不能得到这一帧」。
+     *
+     * 这是判断轮次最硬的证据：一步棋只动一个子，所以「对手的马已经跳走」这种变化，
+     * 必然能被某一步合法着法解释；如果一个都解释不了，说明这一帧读错了
+     * （走子动画中间帧、起点残影、新位置被光晕遮住、漏读一个子……）。
+     * 以前只做字符计数差分，解释不了就「兜底翻转轮次」，一有噪声就把轮次弄反，
+     * 然后照着错盘面出招 —— 用户看到的「马都跳走了他还以为没走」就是这么来的。
+     *
+     * @return 走子方（Pc.RED / Pc.BLACK）；解释不了返回 -1
+     */
+    private fun sideFen(board: String, side: Int): String =
+        board + (if (side == Pc.RED) " w" else " b") + " - - 0 1"
+
+    /** 盘面数组与 FEN 解析出来的 90 格是否完全一致（不拼字符串，省掉大量 toFen） */
+    private fun sameBoard(b: IntArray, target: CharArray): Boolean {
+        for (i in 0 until 90) {
+            val p = b[i]
+            val want = target[i]
+            if (want == ' ') {
+                if (p != 0) return false
+                continue
+            }
+            val ty = when (want.lowercaseChar()) {
+                'k' -> Pc.K; 'a' -> Pc.A; 'b' -> Pc.B; 'n' -> Pc.N
+                'r' -> Pc.R; 'c' -> Pc.C; 'p' -> Pc.P; else -> 0
+            }
+            if (ty == 0) return false
+            if (p != Pc.of(if (want.isUpperCase()) Pc.RED else Pc.BLACK, ty)) return false
+        }
+        return true
+    }
+
+    /**
+     * 用规则引擎解释「上一帧 → 这一帧」的盘面变化。
+     *
+     * 先试一步；一步解释不了再试**对手连走两步**（快棋、悔棋、我们漏看一帧都会这样）。
+     * 一步都解释不了就是这一帧读错了（动画中间帧、起点残影、新位置被光晕遮住、漏读一个子），
+     * 必须重读，绝不能猜 —— 以前靠字符计数差分，解释不了就「兜底翻转轮次」，
+     * 一有噪声就把轮次弄反，然后照着错盘面出招，就是用户看到的「马都跳走了他还以为没走」。
+     *
+     * 参考 XYuki-cloud/xiangqi-assistant 的 PositionHistory：合法走子后才恢复轮次，
+     * 跨多步恢复要有范围和预算，歧义不猜。
+     *
+     * @return 走子方（Pc.RED / Pc.BLACK）；对手连走两步返回 10 + 走子方；解释不了返回 -1
+     */
+    private fun moverByLegalMove(prevFen: String, curFen: String, mine: Int): Int {
+        val prev = prevFen.substringBefore(' ')
+        val cur = curFen.substringBefore(' ')
+        if (prev == cur) return -1
+        val target = fenBoard(cur)
+        if (target.size != 90) return -1
+        val out1 = IntArray(192)
+        val out2 = IntArray(192)
+        for (side in intArrayOf(Pc.RED, Pc.BLACK)) {
+            val base = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
+            val n1 = try { base.generateLegal(out1) } catch (t: Throwable) { 0 }
+            if (n1 <= 0) continue
+            val moves1 = out1.copyOf(n1)
+            for (m1 in moves1) {
+                // 每次都从干净局面重建：中途抛异常不会把盘面弄脏
+                val pos = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
+                val c1 = try { pos.doMove(m1) } catch (t: Throwable) { continue }
+                if (sameBoard(pos.b, target)) return side
+                // 只有「对手连走两步」才允许两步恢复；我方参与的两步一律不认
+                // 否则会把「该谁走」判反。
+                if (side != 1 - mine) continue
+                val n2 = try { pos.generateLegal(out2) } catch (t: Throwable) { 0 }
+                for (j in 0 until n2) {
+                    val m2 = out2[j]
+                    val c2 = try { pos.doMove(m2) } catch (t: Throwable) { continue }
+                    val hit = sameBoard(pos.b, target)
+                    try { pos.undoMove(m2, c2) } catch (t: Throwable) { }
+                    if (hit) return 10 + side
+                }
+            }
+        }
+        return -1
     }
 
     /** FEN 的棋盘部分 → 90 格字符（第 0 格 = 黑方底线左端） */

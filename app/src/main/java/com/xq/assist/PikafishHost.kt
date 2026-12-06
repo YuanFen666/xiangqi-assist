@@ -4,6 +4,8 @@ import android.content.Context
 import xq.UciEngine
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * Android 侧的 Pikafish 宿主。
@@ -15,6 +17,44 @@ import java.io.FileOutputStream
  * 任何一步失败都会把 disabled 置真并返回 null，上层自动退回自研引擎，
  * 不会让界面卡死或崩溃。
  */
+/** 电脑侧算棋服务（tools/pcbridge.js）。手机的 nps 只有电脑的十分之一，
+ *  同一段时间交给电脑能多搜 5~8 层，这才是「时间不变、棋力变强」的正路。
+ *  连不上就静默回退到手机本地引擎，不影响任何功能。 */
+private const val Quote = '"'
+
+/** 从 JSON 文本里取字符串字段；没有就 null。只读自家 bridge 的回包，不做通用解析 */
+private fun jstr(txt: String, key: String): String? {
+    val k = "\"" + key + "\""
+    val i = txt.indexOf(k); if (i < 0) return null
+    var j = txt.indexOf(':', i); if (j < 0) return null
+    j++
+    while (j < txt.length && txt[j].isWhitespace()) j++
+    if (j >= txt.length || txt[j] != Quote) return null
+    val e = txt.indexOf(Quote, j + 1); if (e < 0) return null
+    return txt.substring(j + 1, e)
+}
+
+/** 取整数字段；null / 缺字段都返回 null */
+private fun jint(txt: String, key: String): Int? {
+    val k = "\"" + key + "\""
+    val i = txt.indexOf(k); if (i < 0) return null
+    var j = txt.indexOf(':', i); if (j < 0) return null
+    j++
+    while (j < txt.length && txt[j].isWhitespace()) j++
+    val sb = StringBuilder()
+    if (j < txt.length && (txt[j] == '-' || txt[j] == '+')) { sb.append(txt[j]); j++ }
+    while (j < txt.length && txt[j].isDigit()) { sb.append(txt[j]); j++ }
+    return sb.toString().toIntOrNull()
+}
+
+/** 电脑侧算棋服务（tools/pcbridge.js）：手机把盘面丢给电脑算，失败回退本地 */
+object RemoteEngine {
+    @Volatile var url: String = "http://127.0.0.1:18321/bestmove"
+    @Volatile var enabled: Boolean = true
+    @Volatile var lastError: String = ""
+    @Volatile var okCount: Int = 0
+}
+
 object PikafishHost {
 
     private const val BIN = "pikafish"
@@ -82,7 +122,45 @@ object PikafishHost {
     }
 
     /** 分析一个局面，失败返回 null */
+
+    /** 把盘面丢给电脑算；任何异常都返回 null，让调用方回退本地 */
+    fun analyzeRemote(fen: String, ms: Long, depth: Int): UciEngine.Info? {
+        if (!RemoteEngine.enabled) return null
+        val t0 = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(RemoteEngine.url).openConnection() as HttpURLConnection)
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 2000
+            conn.readTimeout = (ms + 5000).toInt()
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            val body = "{\"fen\":\"$fen\",\"ms\":$ms,\"depth\":$depth}"
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            if (conn.responseCode != 200) {
+                RemoteEngine.lastError = "http " + conn.responseCode
+                return null
+            }
+            val txt = conn.inputStream.bufferedReader().readText()
+            val mv = jstr(txt, "move") ?: return null
+            if (mv.length < 4 || mv == "(none)") return null
+            val sc = jint(txt, "score")
+            val mate = jint(txt, "mate")
+            val dp = jint(txt, "depth") ?: depth
+            val pvTxt = jstr(txt, "pv").orEmpty()
+            RemoteEngine.okCount++
+            LogFile.w("RemoteEngine", "电脑算棋 ok 用时" + (System.currentTimeMillis() - t0) + "ms 深度" + dp)
+            UciEngine.Info(mv, sc, mate, dp, if (pvTxt.isBlank()) emptyList() else pvTxt.split(" "), System.currentTimeMillis() - t0)
+        } catch (t: Throwable) {
+            RemoteEngine.lastError = t.toString()
+            null
+        } finally {
+            try { conn?.disconnect() } catch (t: Throwable) { }
+        }
+    }
+
     fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
+        analyzeRemote(fen, ms, depth)?.let { return it }
         return try {
             val e = engine(ctx) ?: return null
             // depth 是「到这儿就可以停」的目标，movetime 是硬上限，谁先到谁停
