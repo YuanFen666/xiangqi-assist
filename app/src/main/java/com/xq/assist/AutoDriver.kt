@@ -86,6 +86,19 @@ object AutoDriver {
     private var oppCheckFen = ""
     private var rematchTry = 0
     private var shotFail = 0
+
+    /** 出招前复查抓屏失败已经重试了几次 */
+    private var recheckRetry = 0
+
+    /** 计时器连续几次给出同一个结论（+1 我方 / -1 对手），连续 2 次才算数 */
+    private var clockRun = 0
+    private var clockLast = 0
+
+    /** 最近一次读屏给出的计时器结论：1=我方回合 -1=对手回合 0=看不出来 */
+    private var clockVerdict = 0
+
+    /** 计时器连续几次拦住我们落子；超过 4 次就不再拦（信号可能不可靠，不能把自己锁死） */
+    private var clockBlock = 0
     private var tpl: List<BoardVision.Template>? = null
     private var ctxRef: Context? = null
 
@@ -146,6 +159,7 @@ object AutoDriver {
         if (running) return
         ctxRef = ctx.applicationContext
         tpl = TemplateStore.load(ctx)
+        AutoReader.resetCache()
         PosCache.load(ctx)
         // 预判专用的 1 号引擎实例提前在后台拉起来（首次要加载 50MB NNUE，1~3 秒），
         // 不然第一手预判会白等这段时间。
@@ -164,6 +178,11 @@ object AutoDriver {
         lastSeenFen = ""
         deadCount = 0
         shotFail = 0
+        recheckRetry = 0
+        clockRun = 0
+        clockLast = 0
+        clockVerdict = 0
+        clockBlock = 0
         thinkingAt = 0L
         gen++
         running = true
@@ -451,10 +470,45 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
+                // JJ 把「上一手」那子外面套一圈亮绿环（17:43 截图实测：半径 60~80px，全棋盘只此一处）。
+                // 差分给不出轮次的时候（中途启动 lastFen 为空、连续 5 帧解释不了而重新对齐），
+                // 靠它直接读出上一手是谁走的，省掉执黑时白等的 12 秒「等红方先走」（17:41 用户反馈）。
+                // 轮次已知时不覆盖差分结论 —— 差分比光圈可靠，光圈只当兜底。
+                if (shot.glowSide >= 0) {
+                    if (turnFor == -1) {
+                        turnFor = 1 - shot.glowSide
+                        LogFile.w(TAG, "轮次未知，按上一手光圈判定：${sideName(shot.glowSide)}方刚走，轮到${sideName(turnFor)}方")
+                    }
+                    if (shot.glowSide != mine) sawOppMove = true
+                }
                 // 执黑新局：必须先真看到红方走了一步才允许我们动手，否则下一帧读歪就白送一子。
                 // 以前这里写 lastFenMover != Pc.RED，但它每帧都被清成 -1，等于永远成立；
                 // 加上 verify 的「对手已应招」分支漏了 applied++，于是我们自己走完一步后
                 // 又被这条守卫拦住干等 12 秒，超时后连走第二步（17:11 实测：车4进5 → 车4平7）。
+                // 第二条信号：计时器。JJ 给双方各显示一个计时器，谁在思考谁的就在跳字，
+                // 比两次截图那一栏的像素就能判出来（不用 OCR）。红方那一栏在棋盘上方、
+                // 永远看得见；黑方那一栏在棋盘下方、会被我们自己的浮窗盖住一部分
+                // （指纹里已经把浮窗挖掉），看得见就用、看不见就自动退回只信红方那条。
+                // 两条都看不出来时仍然退回下面那个 12 秒上限 —— 宁可慢，不能抢走对手的回合。
+                // 计时器判定：每帧都更新，连续 2 次同结论才算数
+                clockVerdict = clockTurn(mine)
+                if (clockVerdict >= 0) clockBlock = 0
+                // 差分说轮到对手、但计时器说我方计时器在走 —— 计时器更直接，改按计时器。
+                // 17:11 实测过执黑连走两步（车4进5 → 车4平7），根因就是差分把
+                // 「我方那步还在动画里」当成了「对手已应招」，计时器不会被动画骗。
+                if (clockVerdict > 0 && turnFor != -1 && turnFor != mine) {
+                    LogFile.w(TAG, "差分说轮到${sideName(turnFor)}方，但计时器显示我方计时器在走，改按计时器")
+                    turnFor = mine
+                    lastFen = shot.fen
+                    waitSince = 0L
+                }
+                // 执黑新局：必须先真看到红方走了一步才允许我们动手。
+                // 没看到上一手光圈时用计时器补：红方计时器停了 / 黑方计时器在走 = 轮到我们。
+                if (mine == Pc.BLACK && applied == 0 && !sawOppMove && shot.glowSide < 0 && clockVerdict > 0) {
+                    LogFile.w(TAG, "没看到上一手光圈，按计时器判定轮到${sideName(mine)}方")
+                    sawOppMove = true
+                    turnFor = mine
+                }
                 if (mine == Pc.BLACK && applied == 0 && !sawOppMove) {
                     stillCount = 0
                     lastSeenFen = shot.fen
@@ -689,19 +743,39 @@ object AutoDriver {
                             if (tplNow == null) {
                                 later(pollMs) { step() }
                             } else {
-                                AutoReader.readOnce(tplNow) { shot2, _ ->
-                                    main.post {
-                                        if (!running || g != gen) return@post
-                                        val f2 = shot2?.fen?.substringBefore(' ')
-                                        if (f2 == null || f2 != shot.fen.substringBefore(' ')) {
-                                            LogFile.w(TAG, "出招前复查：盘面已变（读到 $f2，原 ${shot.fen}），放弃这手重读")
-                                            status("盘面变了，重读")
-                                            later(300L) { step() }
-                                            return@post
+                                fun again() {
+                                    AutoReader.readOnce(tplNow) { shot2, _ ->
+                                        main.post {
+                                            if (!running || g != gen) return@post
+                                            val f2 = shot2?.fen?.substringBefore(' ')
+                                            if (f2 == null) {
+                                                // 抓屏失败不等于盘面变了。ColorOS 在引擎占满 CPU 时
+                                                // 会回 onFailure(code=3)，以前这里直接当「盘面已变」
+                                                // 放弃这手，等于白搜一遍（17:48 一局出现 4 次，每次 2.5 秒）。
+                                                if (recheckRetry < 2) {
+                                                    recheckRetry++
+                                                    LogFile.w(TAG, "出招前复查抓屏失败，重试（第 $recheckRetry 次）")
+                                                    later(250L) { again() }
+                                                    return@post
+                                                }
+                                                recheckRetry = 0
+                                                LogFile.w(TAG, "出招前复查抓屏连续失败，放弃这手重读")
+                                                status("复查抓屏失败，重读")
+                                                later(300L) { step() }
+                                                return@post
+                                            }
+                                            recheckRetry = 0
+                                            if (f2 != shot.fen.substringBefore(' ')) {
+                                                LogFile.w(TAG, "出招前复查：盘面已变（读到 $f2，原 ${shot.fen}），放弃这手重读")
+                                                status("盘面变了，重读")
+                                                later(300L) { step() }
+                                                return@post
+                                            }
+                                            play(shot, move, from, pvOut)
                                         }
-                                        play(shot, move, from, pvOut)
                                     }
                                 }
+                                again()
                             }
                         }
                     }
@@ -1057,10 +1131,54 @@ object AutoDriver {
         }
     }
 
+    /**
+     * 按计时器判定轮到谁：1=我方回合，-1=对手回合，0=看不出来。
+     *
+     * 我方计时器在走 → 一定是我方回合；我方计时器停着 → 一定不是。
+     * 两条都看不出来（这一局还没见过计时器跳字 / 那一栏被挡住）就返回 0，交给老逻辑。
+     * 连续 2 次读屏给出同样结论才算数：计时器一秒跳一次，读屏间隔 0.3~1.3 秒，
+     * 单次采样可能正好落在两次跳字之间。
+     */
+    private fun clockTurn(mine: Int): Int {
+        val myMoving = if (mine == Pc.RED) AutoReader.redClockMoving else AutoReader.blackClockMoving
+        val mySeen = if (mine == Pc.RED) AutoReader.redClockSeen else AutoReader.blackClockSeen
+        val oppMoving = if (mine == Pc.RED) AutoReader.blackClockMoving else AutoReader.redClockMoving
+        val oppSeen = if (mine == Pc.RED) AutoReader.blackClockSeen else AutoReader.redClockSeen
+        val v = when {
+            mySeen && myMoving -> 1
+            mySeen && !myMoving -> -1
+            oppSeen && oppMoving -> -1
+            oppSeen && !oppMoving -> 1
+            else -> 0
+        }
+        if (v == 0) {
+            clockRun = 0
+            clockLast = 0
+            return 0
+        }
+        if (v == clockLast) clockRun++ else {
+            clockLast = v
+            clockRun = 1
+        }
+        return if (clockRun >= 2) v else 0
+    }
+
     private fun play(shot: AutoReader.Shot, mv: Int, src: String = "", pv: List<String> = emptyList()) {
         val from = mv shr 8
         val to = mv and 255
         val before = shot.fen
+        // 计时器闸门：不是我方回合一律不许落子。这是防「连走两步」的最后一道独立防线 ——
+        // 差分和光圈都可能因为动画/漏拍骗我们，计时器不会。
+        // 连着拦 4 次就放行：万一这个模式压根不显示计时器，不能把自己锁死。
+        if (clockVerdict < 0 && clockBlock < 4) {
+            clockBlock++
+            LogFile.w(TAG, "计时器判定不是我方回合（第 $clockBlock 次），放弃这手继续等")
+            status("等对手走（计时器）")
+            try { Ponder.abort() } catch (t: Throwable) {}
+            later(pollMs) { step() }
+            return
+        }
+        if (clockVerdict < 0) LogFile.w(TAG, "计时器连续 4 次都判不是我方回合，不再拦（信号可能不可靠）")
         // 自己先把这步走一遍，得到「走完应该长什么样」的盘面。
         // 不能等复查时读到的盘面当基准 —— 对手回得太快（单机 AI 常常 1 秒内就应招），
         // 会把对手走完的盘面当成基准，之后永远等不到变化，直接卡死（踩过一次）。

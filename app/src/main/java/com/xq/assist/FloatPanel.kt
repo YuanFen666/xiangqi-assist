@@ -86,6 +86,9 @@ object FloatHost {
         return "浮窗=" + (r?.toShortString() ?: "未知") + " 棋盘=" + (b?.toShortString() ?: "未知") + " 相交=$hit"
     }
 
+    /** 浮窗当前在屏幕上的位置；读屏时用来把它从「黑方那一栏」的指纹里挖掉 */
+    fun panelRect(): android.graphics.Rect? = p?.rect()
+
     /** 用户手动拖动过浮窗 —— 让它重新参与「避让棋盘」的一次性挪动 */
     fun notifyUserMoved() { movedAway = false }
 
