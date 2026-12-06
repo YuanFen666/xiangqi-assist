@@ -107,6 +107,9 @@ class FloatPanel(private val ctx: Context) {
     private var scoreTv: TextView? = null
     private var toggle: TextView? = null
     private var collapsed: Boolean = false
+    // 卡片高度固定成两档（收起 / 展开），内容长短不再影响它
+    private var cardHCollapsed = 0
+    private var cardHExpanded = 0
     private var btnAutoRefresh: (() -> Unit)? = null
 
     private val prefs = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE)
@@ -121,6 +124,12 @@ class FloatPanel(private val ctx: Context) {
         val density = dm.density
         fun dp(v: Int) = (v * density).toInt()
         val cardW = dp(186)
+        // 卡片高度固定：内容变长只能在正文里滚动，卡片本身不许长高。
+        // 以前窗口高度是 WRAP_CONTENT，评分行一换行、支招主变一长，卡片就往下长；
+        // 浮窗被挪到棋盘附近时（结算页 moveToTop，或用户自己拖上去），长出来的那截正好压在棋盘上，
+        // 抓屏会把浮窗连同被盖住的棋子一起拍进去 —— 18:35 实测黑炮 (0,8) 就是这么丢的。
+        cardHCollapsed = dp(106)
+        cardHExpanded = dp(206)
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -144,6 +153,8 @@ class FloatPanel(private val ctx: Context) {
             textSize = 13.5f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = "象棋助手"
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         // 显式的展开/收起按钮：拖动手柄和它都在标题行上，正文区域专门留给滑动
@@ -175,6 +186,10 @@ class FloatPanel(private val ctx: Context) {
             addView(b)
             isVerticalScrollBarEnabled = true
             visibility = if (collapsed) View.GONE else View.VISIBLE
+            // 权重吃掉卡片剩下的高度：卡片固定高，正文再长也只在里面滚
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
         }
         // 常驻评分行：自动下棋每一步的引擎结果都会写进 EvalBus，这里跟着刷新。
         // 放在标题行下面、正文上面 —— 正文可以收起，评分不会跟着藏起来。
@@ -183,6 +198,8 @@ class FloatPanel(private val ctx: Context) {
             textSize = 11.5f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = EvalBus.text
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, dp(3), 0, dp(1))
         }
         scoreTv = sc
@@ -298,10 +315,10 @@ class FloatPanel(private val ctx: Context) {
         // 默认贴在右侧、屏幕 30% 高处；有历史位置就还原
         val defX = (dm.widthPixels - cardW).coerceAtLeast(0)
         // 默认停在棋盘下方空白处：那儿不挡棋，抓屏时不用藏，浮窗就不会闪
-        val defY = (dm.heightPixels - (172 * dm.density).toInt()).coerceAtLeast(0)
+        val defY = (dm.heightPixels - cardHCollapsed - (2 * dm.density).toInt()).coerceAtLeast(0)
         val lp = WindowManager.LayoutParams(
             cardW,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (collapsed) cardHCollapsed else cardHExpanded,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             // 不带 FLAG_LAYOUT_NO_LIMITS：让系统把浮窗限制在屏幕内，
@@ -392,7 +409,7 @@ class FloatPanel(private val ctx: Context) {
     ) {
         val w = v.width.takeIf { it > 0 } ?: fallbackW
         lp.x = if (lp.x + w / 2 < screenW / 2) 0 else screenW - w
-        val h = v.height.takeIf { it > 0 } ?: (120 * ctx.resources.displayMetrics.density).toInt()
+        val h = if (collapsed) cardHCollapsed else cardHExpanded
         lp.y = lp.y.coerceIn(0, (screenH - h).coerceAtLeast(0))
     }
 
@@ -429,10 +446,14 @@ class FloatPanel(private val ctx: Context) {
      */
     fun moveToTop() {
         val r = root ?: return
+        // 先收起：收起后的固定高度才放得进棋盘上沿以上那一条，
+        // 展开着挪上去（206dp）底部会压到棋盘上沿以下。
+        if (!collapsed) setCollapsed(true)
         r.post {
             try {
                 val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@post
                 val dm = ctx.resources.displayMetrics
+                lp.height = cardHCollapsed
                 lp.y = (110 * dm.density).toInt()
                 wm.updateViewLayout(r, lp)
                 refreshRect(r)
@@ -449,7 +470,7 @@ class FloatPanel(private val ctx: Context) {
                 val dm = ctx.resources.displayMetrics
                 // 用固定估值而不是实测高度：挪的这一刻面板可能正收起着，实测只有标题那么高，
                 // 于是算出来的位置偏低，展开后整排按钮被屏幕底边裁掉（实测踩过）。
-                val h = (172 * dm.density).toInt()
+                val h = if (collapsed) cardHCollapsed else cardHExpanded
                 // 放在屏高 74% 处：棋盘下沿大约就在这里，再往下会被屏幕底边裁掉按钮。
                 lp.y = (dm.heightPixels - h - (2 * dm.density).toInt()).coerceAtLeast(0)
                 wm.updateViewLayout(r, lp)
@@ -478,6 +499,19 @@ class FloatPanel(private val ctx: Context) {
             scroller?.visibility = if (v) View.GONE else View.VISIBLE
             toggle?.text = if (v) "展开" else "收起"
             prefs.edit().putBoolean("collapsed", v).apply()
+            // 卡片高度跟着状态切（收起 106dp / 展开 206dp），内容长短不再影响它；
+            // 顺带把 y 夹回屏幕内，免得展开后整排按钮掉到屏幕底边以下。
+            try {
+                val lp = r.layoutParams as? WindowManager.LayoutParams
+                if (lp != null) {
+                    val h = if (v) cardHCollapsed else cardHExpanded
+                    val dm = ctx.resources.displayMetrics
+                    lp.height = h
+                    lp.y = lp.y.coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
+                    wm.updateViewLayout(r, lp)
+                }
+            } catch (e: Exception) {
+            }
             refreshRect(r)
         }
     }

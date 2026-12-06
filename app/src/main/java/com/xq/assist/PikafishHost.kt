@@ -110,16 +110,21 @@ object PikafishHost {
                 // 开 4 线程 + 3 秒思考能稳定到 d22~d25，棋力比单线程 d18 高一截。
                 // 真机实测（i5 之外的这颗 8 核骁龙，5 秒一手）：
                 //   4 线程 nps 707k / 6 线程 795k / 8 线程 938k，深度 4 线程 d20、6 线程 d23、8 线程 d21。
-                // 8 线程把小核也塞满，深度反而不稳；6 线程是甜点。哈希 128MB 够开中局（hashfull 约 170/1000）。
+                // 8 线程把小核也塞满，深度反而不稳；6 线程是甜点。哈希 256MB 够开中局
+                // （128MB 时 hashfull 约 170/1000，深度只多 0.2~0.4 层；多出来的内存约 128MB，
+                //  换来的是置换表整场不清、能多存同局面的深搜结果 —— 那条「d24 却报 14 步杀」
+                //  就是这么来的）。
                 val cores = Runtime.getRuntime().availableProcessors()
-                // 0 号保持原来的甜点配置（8 核 6 线程 / 128MB），真搜棋力一点不变；
-                // 1 号只跑预判，给 2 线程 / 32MB，两个加起来 8 线程，塞满但不抢游戏渲染。
+                // 0 号保持甜点线程数（8 核 6 线程），只把哈希 128MB 提到 256MB：
+                // 实测加线程（6→7）只多 17% 算力、深度 +0.2~0.5 层，杀棋上限 ⌊(d+1)/2⌋ 不变，
+                // 却会挤掉识别线程和 1 号预判实例（预判并行时 0+1 号已占满 8 核）。
+                // 1 号只跑预判，给 2 线程 / 32MB。
                 val threads = if (i == 0) {
                     when { cores >= 8 -> 6; cores >= 6 -> 4; cores >= 4 -> 2; else -> 1 }
                 } else {
                     when { cores >= 8 -> 2; cores >= 4 -> 1; else -> 1 }
                 }
-                val hashMb = if (i == 0) { if (cores >= 8) 128 else if (cores >= 4) 64 else 32 } else 32
+                val hashMb = if (i == 0) { if (cores >= 8) 256 else if (cores >= 4) 64 else 32 } else 32
                 LogFile.w(tagName, "启动参数：线程=$threads 哈希=${hashMb}MB 核心=$cores")
                 if (!e.start(threads = threads, hashMb = hashMb, readyTimeoutMs = 20_000)) {
                     LogFile.w(tagName, "引擎启动失败（uci 握手没回），改用自研引擎")
