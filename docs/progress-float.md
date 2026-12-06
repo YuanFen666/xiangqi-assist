@@ -672,3 +672,80 @@ constexpr Bitboard PawnBB[2] = {
 搜到 24~30 层，写 `poscache.txt` 推到手机 `/sdcard/Android/data/com.xq.assist/files/poscache.txt`，
 命中即落子、零等待、深度远高于手机 16 层 ⇒ 零质量损失还变强）。
 解析用「枚举合法着法、比对中文记谱字符串」，比手写解析器稳，前/后歧义自动对上。
+
+## 2026-12-06 下午：棋谱 → 开局库（已做完，已装机验证）
+
+### 1. 流水线
+
+```
+booksrc/zgz/**/*.XQF
+   └─ tools/extract_xqf.py   （Python + cchess）
+        → book_plies.tsv     每行一个 ply：branchId \t fileId \t board \t side \t move
+   └─ tools/BookTool.java    （用本项目自己的 xq.Position / xq.Notation）
+        → tools/poscache-book.txt   每行 key|ucci|depth|cp|mate|pv
+   └─ adb push → /sdcard/Android/data/com.xq.assist/files/poscache.txt
+```
+
+跑法：
+
+```bash
+# 1) 装解析库（一次性）
+PY="C:/Users/11977/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe"
+"$PY" -m pip install --target E:/system/Desktop/xq-tools/pylib cchess
+
+# 2) 抽棋谱（约 13 分钟，8557 个文件）
+PYTHONIOENCODING=utf-8 "$PY" -u tools/extract_xqf.py
+
+# 3) 生成开局库（约 1 分钟）
+KS="E:/system/Desktop/xq-tools/gradle-home/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.0.21/618b539767b4899b4660a83006e052b63f1db551/kotlin-stdlib-2.0.21.jar"
+javac -encoding UTF-8 -cp "engine/build/libs/engine.jar;$KS" -d tools/out tools/BookTool.java
+java -Dstdout.encoding=UTF-8 -Xmx2g -cp "tools/out;engine/build/libs/engine.jar;$KS" \
+     BookTool book_plies.tsv tools/poscache-book.txt 3 0.25 20000
+
+# 4) 推手机（app 必须先跑过一次，目录才存在）
+adb push tools/poscache-book.txt /sdcard/Android/data/com.xq.assist/files/poscache.txt
+```
+
+### 2. 实际跑出来的数
+
+- 8557 个 XQF，其中 **5112 个初始局面是标准开局**（残局/让子局/中局谱 3442 个被过滤掉），0 个解析报错。
+- `dump_fen_iccs_moves()` 返回的是**分支列表**（每个元素是一条完整着法线），不是每步一条 ——
+  布局谱一个文件几十条分支，全部保留，共 **36,650 条分支、1,083,785 个 ply**。
+- BookTool 用本项目引擎重新推导每一步（枚举合法着法、在盘面副本上落子、比下一手盘面）：
+  **推不出着法 0、多解 0、坐标约定不一致 0、FEN 解析失败 0、轮次没交替 0** —— 说明 cchess 的
+  坐标/FEN 约定和本项目完全一致，数据可信。
+- 去重后 **465,520 个 (文件, 局面, 着法) 对**，**175,654 个不同局面**；
+  过门槛（≥3 个文件走过且最常见着法占比 ≥25%）**46,211 个**，按「走过的文件数」降序取前 **20,000** 条。
+- 文件 1,594,467 字节（低于 `PosCache.MAX_BYTES` 的 2 MB），每行 5 个竖线 = 6 段，符合 `PosCache.load` 的 `t.size >= 6`。
+
+前几条（括号里是走过该局面的文件数 / 该着法占比）：
+
+| 局面 | 着法 | 中文 | 文件数 | 占比 |
+| --- | --- | --- | --- | --- |
+| 初始 | h2e2 | 炮二平五 | 5111 | 68.7% |
+| 炮二平五 后 | h9g7 | 马8进7 | 3518 | 55.8% |
+| 马8进7 后 | h0g2 | 马二进三 | 1970 | 95.7% |
+| 马二进三 后 | i9h9 | 车9平8 | 1894 | 78.5% |
+
+### 3. 两个坑
+
+1. **`dump_fen_iccs_moves()` 的返回值是「分支的列表」**，第一版把它当成「每步一条」，
+   结果每个文件只写出 0~5 行、整轮 0 产出还不报错。判断依据：`len()` 等于分支数而不是步数。
+2. **统计必须按「文件」去重**。布局谱一个文件有几十条分支共用同一段开局，不去重的话
+   单个文件就能把某个局面刷成「100% 走这一步」。BookTool 用 `fileId` 做 `seenInFile` 去重。
+
+### 4. 顺手修的一个 bug：PosCache 落盘位置
+
+`PosCache.load()` 原来读 `ctx.filesDir`（内部存储 `/data/user/0/...`），非 root 机器 adb 写不进去，
+所以开局库推不进去。改成 `ctx.getExternalFilesDir(null) ?: ctx.filesDir`
+（和 `LogFile` 同一个目录，能 `adb push`）。**已重新打包装机**，日志确认：
+
+```
+1796530993626 PosCache 载入局面缓存 20000 条
+```
+
+### 5. 还没做的：棋谱局面离线预热
+
+现在这份是「棋谱直接当开局库」（零引擎时间）。更划算的路线是把这些局面批量丢给电脑版 Pikafish
+搜到 24~30 层再写盘（命中即落子、深度远高于手机 16 层，零质量损失还变强），
+需要先下载 Windows x86-64 的 pikafish + 对应 nnue，尚未做。

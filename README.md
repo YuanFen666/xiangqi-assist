@@ -49,6 +49,7 @@ java -cp "engine/build/libs/engine.jar;<kotlin-stdlib>" xq.CliKt "rnbakabnr/9/1c
 
 ## 版本
 
+- **v0.3.1** 开局库：从 5112 局棋谱（[zhengguozi/chess_book](https://github.com/zhengguozi/chess_book)，8557 个 XQF 中筛出标准开局的）生成 20,000 条局面→着法，命中即落子、零引擎时间；`PosCache` 改读应用外部私有目录，开局库可以用 `adb push` 直接换
 - **v0.3** 预判（ponder）双候选 + 预判深度闸门；局面缓存（`poscache.txt`，可由棋谱离线预热）；同色换子识别错直接还原；读屏提速与浮窗遮挡修复；出招改中文记谱；用电脑算棋开关
 - **v0.2** 接入 Pikafish NNUE；讲招改为引擎主变回放；对手意图分析
 - **v0.1** 自研 Alpha-Beta 引擎 + 中文讲招 + 悬浮窗

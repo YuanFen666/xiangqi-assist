@@ -27,8 +27,14 @@ object PosCache {
         return p[0] + " " + side
     }
 
+    /**
+     * 落在应用外部私有目录（和 xq.log 同一个目录），不是内部 filesDir。
+     * 原因：外部私有目录能用 `adb push` 直接塞文件，开局库（棋谱离线生成的那份）
+     * 才能不重新打包就换；内部 filesDir 在非 root 机器上 adb 写不进去。
+     */
     fun load(ctx: Context) {
-        val f = File(ctx.filesDir, "poscache.txt")
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        val f = File(dir, "poscache.txt")
         file = f
         if (!f.exists()) {
             LogFile.w("PosCache", "局面缓存为空（首次运行）")
