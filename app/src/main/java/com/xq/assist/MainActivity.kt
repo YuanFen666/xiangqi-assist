@@ -101,6 +101,8 @@ class GameController {
     var thinkMs by mutableIntStateOf(5000)
     var appCtx: android.content.Context? = null
     var autoHint by mutableStateOf(true)
+    /** 交给电脑算棋（需 USB 连电脑 + adb reverse）。默认关，只用手机引擎。 */
+    var usePc by mutableStateOf(false)
     var auto by mutableStateOf(false)
 
     private val undoStack = ArrayList<Pair<Int, Int>>()
@@ -151,13 +153,15 @@ class GameController {
             message = "这步不合规则"
             return
         }
+        // 中文记谱要在走子之前算：走完起点就空了，Notation.move 会返回 "??"
+        val cnMove = runCatching { xq.Notation.move(pos, m) }.getOrDefault("")
         val cap = pos.doMove(m)
         undoStack.add(m to cap)
         lastMove = m
         selected = -1
         targets = emptySet()
         pos = pos.clone()
-        message = "已走 " + xq.Notation.ucci(m)
+        message = "已走 " + (if (cnMove.isEmpty() || cnMove == "??") xq.Notation.ucci(m) else cnMove)
         hint = null
         if (autoHint) compute(scope)
     }
@@ -266,6 +270,7 @@ fun App() {
         onDispose { CaptureService.listener = null }
     }
     gc.appCtx = ctx.applicationContext
+    gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
     // 浮窗只要「显示在其他应用上层」权限，和无障碍无关：一进来就挂上
     LaunchedEffect(Unit) { FloatHost.ensure(ctx) }
     val h = gc.hint
@@ -436,6 +441,21 @@ fun App() {
                 )
             }
 
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("用电脑算棋（需 USB 连电脑）", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(6.dp))
+                Switch(
+                    checked = gc.usePc,
+                    onCheckedChange = { v ->
+                        gc.usePc = v
+                        gc.appCtx?.getSharedPreferences("float_panel", Context.MODE_PRIVATE)
+                            ?.edit()?.putBoolean("usePc", v)?.commit()
+                        LogFile.w("MainActivity", "用电脑算棋 = " + v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+            }
+
             // 结论卡片
             Column(
                 Modifier
@@ -460,7 +480,12 @@ fun App() {
                         )
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(h.ucci, color = Color(0xFF757575), fontSize = 12.sp, fontFamily = XqFont)
+                            Text(
+                                if (h.chinese.isNotBlank() && h.chinese != "??") h.chinese else h.ucci,
+                                color = Color(0xFF757575),
+                                fontSize = 12.sp,
+                                fontFamily = XqFont
+                            )
                             Text(h.scoreText, color = Color(0xFF81C784), fontSize = 13.sp, fontFamily = XqFont)
                         }
                     }

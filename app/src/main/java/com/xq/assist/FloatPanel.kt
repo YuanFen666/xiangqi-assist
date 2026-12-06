@@ -47,15 +47,19 @@ object FloatHost {
         val panel = p ?: return
         val b = boardRect
         val r = panel.rect()
-        if (b == null || r == null) { hiddenForShot = false; return }
+        if (b == null || r == null) {
+            // 还没成功读过盘（不知道棋盘在哪）：宁可多闪一次，也不能让浮窗压着棋盘被拍进去
+            hiddenForShot = true
+            panel.setHidden(true)
+            return
+        }
         if (!android.graphics.Rect.intersects(r, b)) { hiddenForShot = false; return }
         if (!movedAway) {
             movedAway = true
             panel.moveToBottom()
             LogFile.w("AutoTap", "浮窗挡住棋盘，已挪到棋盘下方")
-            hiddenForShot = false
-            return
         }
+        // 挪走的那一帧同样不能拍进去：一律先藏，挪完下一帧自然就不交了
         hiddenForShot = true
         panel.setHidden(true)
     }
@@ -73,6 +77,14 @@ object FloatHost {
     fun forceHide() { p?.setHidden(true) }
 
     fun forceShow() { p?.setHidden(false) }
+
+    /** 排查用：浮窗和棋盘各自的范围 + 是否相交。读屏缺子时打出来，一眼分清是遮挡还是识别错 */
+    fun overlapInfo(): String {
+        val r = p?.rect()
+        val b = boardRect
+        val hit = if (r != null && b != null) android.graphics.Rect.intersects(r, b).toString() else "?"
+        return "浮窗=" + (r?.toShortString() ?: "未知") + " 棋盘=" + (b?.toShortString() ?: "未知") + " 相交=$hit"
+    }
 
     /** 用户手动拖动过浮窗 —— 让它重新参与「避让棋盘」的一次性挪动 */
     fun notifyUserMoved() { movedAway = false }

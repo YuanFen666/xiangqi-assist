@@ -61,6 +61,8 @@ object AutoDriver {
     private var lastFenMover = -1
     /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
     private var unexplained = 0
+    /** 从什么时候开始等红方先走（0 = 没在等） */
+    private var redWaitSince = 0L
     /** 上一帧读到的盘面 + 连续读到同一盘面的次数：动画中间帧不算数 */
     private var stableFen = ""
     private var stableCount = 0
@@ -121,7 +123,7 @@ object AutoDriver {
         return best
     }
     /** 盘面没变时的轮询间隔 */
-    var pollMs: Long = 1100L
+    var pollMs: Long = 450L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
     var settleMs: Long = 600L
 
@@ -140,6 +142,8 @@ object AutoDriver {
         if (running) return
         ctxRef = ctx.applicationContext
         tpl = TemplateStore.load(ctx)
+        PosCache.load(ctx)
+        Ponder.abort()
         lastFen = ""
         retry = 0
         applied = 0
@@ -162,6 +166,7 @@ object AutoDriver {
 
     fun stop() {
         running = false
+        Ponder.abort()
         gen++
         thinkingAt = 0L
         // 记下是谁停的：之前出现过「日志停在走成了等对手、循环却静默消失」，
@@ -267,8 +272,25 @@ object AutoDriver {
                 if (shot.fen != stableFen) {
                     stableFen = shot.fen
                     stableCount = 1
-                    later(260L) { step() }
-                    return@post
+                    // 盘面变了：先问一句「这一步能不能用上一步的合法着法解释」。
+                    // 能解释就说明这不是动画中间帧（动画帧会缺子，解释不了），直接认，
+                    // 省掉一次 260ms + 一整次读屏（实测一次读屏 ~600ms）——对手秒下时
+                    // 原来要白等 1.7 秒一轮的轮询。
+                    // 例外：吃子。吃子动画会出现「对方子已到位、我方被吃的子还在」的中间帧，
+                    // 这种帧恰好也能用一步合法着法解释，所以吃子时仍然要求两帧一致。
+                    val baseNow = if (lastFen.isNotEmpty()) lastFen else OPENING_FEN
+                    val sameAsBase = shot.fen.substringBefore(' ') == baseNow.substringBefore(' ')
+                    if (!sameAsBase) {
+                        // 只能放过「一步合法着法就能解释、且中途不会有合法落点」的帧：
+                        // 马/相/仕/帅走固定格子，动画中间帧落不进任何合法格，单帧就能定；
+                        // 车/炮/兵走直线，中途每一格都是合法落点，单帧分不清是动画还是真走，
+                        // 必须两帧一致。吃子（同格换子）同样要两帧。
+                        val quick = moverByLegalMove(baseNow, shot.fen, sideOf(shot.grid))
+                        if (quick < 0 || quick > 1 || !quickAcceptable(baseNow, shot.fen)) {
+                            later(200L) { step() }
+                            return@post
+                        }
+                    }
                 }
                 stableCount++
                 // 结算页的棋盘还在画，只是永远不动；识别噪声又会让 FEN 每帧差一两个字符。
@@ -349,16 +371,24 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 lastFenMover = -1
-                if (!pureOpening && lastFen.isNotEmpty() && shot.fen != lastFen) {
+                // lastFen 为空 = 我们刚启动/刚接手，对手可能已经走完好几步了。
+                // 这时拿开局盘面当基准试一次：红方走的第一步一定能被解释。
+                // （实测：应用在对局中途启动，lastFen 一直是空，永远进不了差分，
+                //   于是执黑时卡在「等红方先走」直到天荒地老 —— 红方明明早就走完了。）
+                val baseFen = if (lastFen.isNotEmpty()) lastFen else OPENING_FEN
+                if (!pureOpening && shot.fen.substringBefore(' ') != baseFen) {
                     // 先用规则引擎问：上一帧走一步合法着法，能不能得到这一帧？
                     // 能 → 走子方确定，轮次可靠；不能 → 这一帧读错了，重读。
                     // 绝不再「解释不了就翻转轮次」：那条兜底是「马都跳走了他还以为没走」的根因。
-                    val raw = moverByLegalMove(lastFen, shot.fen, mine)
+                    val raw = moverByLegalMove(baseFen, shot.fen, mine)
                     val twoStep = raw >= 10
                     val mv = if (twoStep) raw - 10 else raw
                     if (mv == -1) {
                         unexplained++
-                        LogFile.w(TAG, "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen}")
+                        LogFile.w(
+                            TAG,
+                            "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen} 差异=${diffCells(baseFen, shot.fen)} ${FloatHost.overlapInfo()}"
+                        )
                         if (unexplained >= 5) {
                             // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
                             // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
@@ -369,7 +399,8 @@ object AutoDriver {
                         }
                         stillCount = 0
                         lastSeenFen = shot.fen
-                        later(700L) { step() }
+                        // 动画帧/残影通常几百毫秒就过去，700ms 太宽；220ms 足够让动画走完
+                        later(220L) { step() }
                         return@post
                     }
                     unexplained = 0
@@ -393,10 +424,23 @@ object AutoDriver {
                 if (mine == Pc.BLACK && applied == 0 && lastFenMover != Pc.RED) {
                     stillCount = 0
                     lastSeenFen = shot.fen
-                    status("等红方先走")
-                    later(pollMs) { step() }
-                    return@post
+                    val nowW = System.currentTimeMillis()
+                    if (redWaitSince == 0L) redWaitSince = nowW
+                    if (nowW - redWaitSince < 12000L) {
+                        status("等红方先走")
+                        later(pollMs) { step() }
+                        return@post
+                    }
+                    // 干等 12 秒还没见到红方落子：说明我们启动得晚，红方早就走完了，
+                    // 而旧基准解释不了当前盘面。此时按当前盘面接手（认定轮到我方）。
+                    // 风险是万一真轮到红方，JJ 会拒收这步点击，复查会发现盘面没变并重试，
+                    // 不会把子走错位置。
+                    LogFile.w(TAG, "等红方先走超时 12 秒，按当前盘面接手：${shot.fen}")
+                    redWaitSince = 0L
+                    lastFen = shot.fen
+                    turnFor = mine
                 }
+                redWaitSince = 0L
                 if (turnFor != -1 && turnFor != mine) {
                     // 还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
                     stillCount = 0
@@ -498,14 +542,43 @@ object AutoDriver {
                 Thread {
                     var mv = 0
                     var src = ""
+                    var pvForPonder: List<String> = emptyList()
+                    val wantDepth = depthFor(thinkMs)
                     // 先用 Pikafish（NNUE，专业级）；拿不到再退回自研引擎。
                     // 之前一直只用自研引擎，残局里搜索 1 层就收手，棋力差距非常明显。
                     if (ctx != null) {
-                        val info = try { PikafishHost.analyze(ctx, fen, thinkMs, depthFor(thinkMs)) } catch (t: Throwable) { null }
+                        // 三级取招：① 预判命中（对手走的就是我们猜的那步，引擎早搜完了）
+                        //          ② 局面缓存（同一局面以前搜过，深度够就直接用）
+                        //          ③ 真搜
+                        var info: xq.UciEngine.Info? = null
+                        var tag = ""
+                        if (Ponder.matches(fen)) {
+                            info = Ponder.await(fen, thinkMs + 1200L)
+                            if (info != null) {
+                                tag = "预判命中 d${info.depth}"
+                                Ponder.abort()
+                            }
+                        }
+                        if (info == null) {
+                            val e = PosCache.get(fen, wantDepth)
+                            if (e != null) {
+                                info = xq.UciEngine.Info(e.ucci, e.cp, e.mate, e.depth, e.pv, 0L)
+                                tag = "局面缓存 d${e.depth}"
+                            }
+                        }
+                        if (info == null) {
+                            Ponder.abort()
+                            info = try { PikafishHost.analyze(ctx, fen, thinkMs, wantDepth) } catch (t: Throwable) { null }
+                            if (info != null && info.bestMove.length >= 4) {
+                                PosCache.put(fen, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
+                                tag = "Pikafish d${info.depth}"
+                            }
+                        }
                         if (info != null && info.bestMove.length >= 4) {
                             mv = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
                             if (mv != 0) {
-                                src = "Pikafish d${info.depth}"
+                                src = tag
+                                pvForPonder = info.pv
                                 // 评分/主变必须落盘：只看「走了什么」没法判断这手是引擎自己选的、
                                 // 还是识别把盘面读歪了（引擎以为领先结果被吃子，就是盘面错）。
                                 val sc = when {
@@ -513,7 +586,11 @@ object AutoDriver {
                                     info.scoreCp != null -> "评${info.scoreCp}"
                                     else -> "评?"
                                 }
-                                LogFile.w(TAG, "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 主变${info.pv.take(4).joinToString(" ")}")
+                                val pvCn = try { xq.Explain.pvChinese(fen, info.pv, 4).joinToString(" → ") } catch (t: Throwable) { "" }
+                                LogFile.w(
+                                    TAG,
+                                    "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 主变${if (pvCn.isEmpty()) info.pv.take(4).joinToString(" ") else pvCn}"
+                                )
                             }
                         }
                     }
@@ -530,6 +607,7 @@ object AutoDriver {
                     }
                     val move = mv
                     val from = src
+                    val pvOut = pvForPonder
                     main.post {
                         if (!running || g != gen) return@post
                         thinkingAt = 0L
@@ -560,7 +638,7 @@ object AutoDriver {
                                             later(300L) { step() }
                                             return@post
                                         }
-                                        play(shot, move, from)
+                                        play(shot, move, from, pvOut)
                                     }
                                 }
                             }
@@ -918,7 +996,7 @@ object AutoDriver {
         }
     }
 
-    private fun play(shot: AutoReader.Shot, mv: Int, src: String = "") {
+    private fun play(shot: AutoReader.Shot, mv: Int, src: String = "", pv: List<String> = emptyList()) {
         val from = mv shr 8
         val to = mv and 255
         val before = shot.fen
@@ -934,7 +1012,28 @@ object AutoDriver {
             ""
         }
         lastMine = sideOf(shot.grid)
-        status("出招 ${Notation.ucci(mv)}${if (src.isEmpty()) "" else "（$src）"}")
+        // 预判用：对手最可能的应招 = 这次搜索主变的第二步（引擎自己给的最优应法）。
+        // 算出「对手应完之后」的完整 FEN，等对手真走了这步就能直接用。
+        val ponderFen = try {
+            val opp = pv.getOrNull(1)
+            if (opp == null || opp.length < 4) "" else {
+                val p2 = Position(before)
+                p2.side = sideOf(shot.grid)
+                p2.doMove(mv)
+                val m2 = Notation.parseUcci(p2, opp)
+                if (m2 == 0) "" else {
+                    p2.doMove(m2)
+                    p2.toFen()
+                }
+            }
+        } catch (t: Throwable) {
+            ""
+        }
+        // 人看的是中文记谱（炮二平五 / 馬8进7）；原始坐标只进日志，方便对账。
+        val cn = try { Notation.move(Position(before), mv) } catch (t: Throwable) { "" }
+        val shown = if (cn.isEmpty() || cn == "??") Notation.ucci(mv) else cn
+        status("出招 $shown${if (src.isEmpty()) "" else "（$src）"}")
+        LogFile.w(TAG, "出招 ${Notation.ucci(mv)} = $shown${if (src.isEmpty()) "" else "（$src）"}")
         AutoPlayer.playMove(shot.grid, from, to) { ok ->
             main.post {
                 if (!running) return@post
@@ -943,13 +1042,31 @@ object AutoDriver {
                     later(pollMs) { step() }
                     return@post
                 }
-                later(settleMs) { verify(before, expected) }
+                later(settleMs) { verify(before, expected, ponderFen) }
             }
         }
     }
 
     /** 走完之后复查：盘面变成 expected 就算走成；没变说明没点中，重试 */
-    private fun verify(before: String, expected: String) {
+    /**
+     * 我方落子确认后启动预判：让引擎趁对手思考的时间先搜「对手最可能应招之后」的局面。
+     * 对手真走了那步（ponderFen 命中）→ 结果直接用，省一整次思考；没走 → 丢掉，只浪费电。
+     * 预判时间给得比本步多 1.2 秒、深度多 4 层：对手思考时间通常比我们长，搜得更深不亏质量。
+     */
+    private fun startPonder(ponderFen: String) {
+        if (ponderFen.isEmpty()) return
+        val ctx = ctxRef ?: return
+        val ms = thinkMs + 1200L
+        val d = depthFor(thinkMs) + 4
+        try {
+            Ponder.start(ctx, ponderFen, ms, d)
+            LogFile.w(TAG, "预判启动 fen=$ponderFen 用时上限${ms}ms 深度上限$d")
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "预判启动失败：${t.message}")
+        }
+    }
+
+    private fun verify(before: String, expected: String, ponderFen: String = "") {
         if (!running) return
         val t = tpl ?: return
         AutoReader.readOnce(t) { shot, _ ->
@@ -958,7 +1075,7 @@ object AutoDriver {
                 lastBeat = System.currentTimeMillis()
                 val fen = shot?.fen
                 when {
-                    fen == null -> later(900L) { verify(before, expected) }
+                    fen == null -> later(900L) { verify(before, expected, ponderFen) }
                     fen == expected -> {
                         applied++
                         lastFen = expected
@@ -967,6 +1084,7 @@ object AutoDriver {
                         noEffectFlip = 0
                         waitSince = 0L
                         status("走成了，等对手")
+                        startPonder(ponderFen)
                         later(pollMs) { step() }
                     }
                     fen == before -> {
@@ -1007,11 +1125,67 @@ object AutoDriver {
                         lastFen = expected
                         retry = 0
                         status("对手已应招")
+                        startPonder(ponderFen)
                         later(200L) { step() }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * 这一帧能不能单帧就认（不必等第二帧一致）。
+     * 判据：① 恰好一格由有子变空、一格由空变子（吃子、同格换子都不放行）；
+     *       ② 动的那个子是马/相/仕/帅 —— 它们走固定格子，动画中间帧不会落在合法落点上，
+     *          所以单帧就能确定；车/炮/兵走直线，中途每格都合法，单帧会误判成「已经走完了」。
+     */
+    private fun quickAcceptable(prevFen: String, curFen: String): Boolean {
+        val x = fenBoard(prevFen)
+        val y = fenBoard(curFen)
+        if (x.size != 90 || y.size != 90) return false
+        var src = -1
+        var dst = -1
+        for (i in 0 until 90) {
+            val pch = if (x[i] == ' ') '.' else x[i]
+            val qch = if (y[i] == ' ') '.' else y[i]
+            if (pch == qch) continue
+            if (pch != '.' && qch == '.') {
+                if (src >= 0) return false
+                src = i
+            } else if (pch == '.' && qch != '.') {
+                if (dst >= 0) return false
+                dst = i
+            } else {
+                return false
+            }
+        }
+        if (src < 0 || dst < 0) return false
+        val mover = x[src].uppercaseChar()
+        return mover == 'N' || mover == 'B' || mover == 'A' || mover == 'K'
+    }
+
+    /** 盘面上的子数（吃子时两边不等） */
+    private fun pieceCount(fen: String): Int {
+        var n = 0
+        for (ch in fen.substringBefore(' ')) if (ch.isLetter()) n++
+        return n
+    }
+
+    /** 两盘面逐格对比，给人看的：例如「-c(0,7) +N(2,4)」。排查「读屏失败重读」用 */
+    private fun diffCells(a: String, b: String): String {
+        val x = fenBoard(a)
+        val y = fenBoard(b)
+        if (x.size != 90 || y.size != 90) return "盘面长度不对"
+        val sb = StringBuilder()
+        for (i in 0 until 90) {
+            val p = if (x[i] == ' ') '.' else x[i]
+            val q = if (y[i] == ' ') '.' else y[i]
+            if (p != q) {
+                sb.append(if (q == '.') "-" else if (p == '.') "+" else "~")
+                    .append(p).append(q).append('(').append(i / 9).append(',').append(i % 9).append(") ")
+            }
+        }
+        return if (sb.isEmpty()) "无差异" else sb.toString().trim()
     }
 
     /** 两串 FEN 的字符差；长度不同直接当作「全变了」 */

@@ -50,9 +50,13 @@ private fun jint(txt: String, key: String): Int? {
 /** 电脑侧算棋服务（tools/pcbridge.js）：手机把盘面丢给电脑算，失败回退本地 */
 object RemoteEngine {
     @Volatile var url: String = "http://127.0.0.1:18321/bestmove"
-    @Volatile var enabled: Boolean = true
+    /** 默认关：不接电脑时每次白等超时。开关在主界面「用电脑算棋」，存在 prefs 的 usePc。 */
+    @Volatile var enabled: Boolean = false
     @Volatile var lastError: String = ""
     @Volatile var okCount: Int = 0
+    @Volatile var failCount: Int = 0
+    /** 熔断到什么时候（毫秒时间戳）；之前不再尝试远程 */
+    @Volatile var disabledUntil: Long = 0L
 }
 
 object PikafishHost {
@@ -126,45 +130,79 @@ object PikafishHost {
     /** 把盘面丢给电脑算；任何异常都返回 null，让调用方回退本地 */
     fun analyzeRemote(fen: String, ms: Long, depth: Int): UciEngine.Info? {
         if (!RemoteEngine.enabled) return null
+        // 电脑比手机快 5~8 倍，手机档位定的目标深度（16~24）电脑几秒就搜满，剩下时间全空转。
+        // 远程一律按 30 层当目标，让 ms 成为真正的上限：思考时间不变，棋力变强。
+        val depth = if (depth < 30) 30 else depth
         val t0 = System.currentTimeMillis()
+        if (t0 < RemoteEngine.disabledUntil) return null
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(RemoteEngine.url).openConnection() as HttpURLConnection)
             conn.requestMethod = "POST"
-            conn.connectTimeout = 2000
-            conn.readTimeout = (ms + 5000).toInt()
+            conn.connectTimeout = 1500
+            conn.readTimeout = (ms + 2000).toInt()
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
             val body = "{\"fen\":\"$fen\",\"ms\":$ms,\"depth\":$depth}"
             conn.outputStream.use { it.write(body.toByteArray()) }
             if (conn.responseCode != 200) {
-                RemoteEngine.lastError = "http " + conn.responseCode
+                remoteFail("http " + conn.responseCode, t0)
                 return null
             }
             val txt = conn.inputStream.bufferedReader().readText()
-            val mv = jstr(txt, "move") ?: return null
-            if (mv.length < 4 || mv == "(none)") return null
+            val mv = jstr(txt, "move")
+            if (mv == null || mv.length < 4 || mv == "(none)") {
+                remoteFail("响应里没有着法: " + txt.take(120), t0)
+                return null
+            }
             val sc = jint(txt, "score")
             val mate = jint(txt, "mate")
             val dp = jint(txt, "depth") ?: depth
             val pvTxt = jstr(txt, "pv").orEmpty()
             RemoteEngine.okCount++
+            RemoteEngine.failCount = 0
+            RemoteEngine.disabledUntil = 0L
             LogFile.w("RemoteEngine", "电脑算棋 ok 用时" + (System.currentTimeMillis() - t0) + "ms 深度" + dp)
             UciEngine.Info(mv, sc, mate, dp, if (pvTxt.isBlank()) emptyList() else pvTxt.split(" "), System.currentTimeMillis() - t0)
         } catch (t: Throwable) {
-            RemoteEngine.lastError = t.toString()
+            remoteFail(t.toString(), t0)
             null
         } finally {
             try { conn?.disconnect() } catch (t: Throwable) { }
         }
     }
 
+    /** 远程失败：记日志 + 熔断 30 秒。实测原来这里一声不吭，每一步都白等 9 秒读超时。 */
+    private fun remoteFail(why: String, t0: Long) {
+        RemoteEngine.lastError = why
+        RemoteEngine.failCount++
+        RemoteEngine.disabledUntil = System.currentTimeMillis() + 30000L
+        LogFile.w(
+            "RemoteEngine",
+            "电脑算棋失败 用时" + (System.currentTimeMillis() - t0) + "ms 原因=" + why.take(160) + "，30 秒内不再尝试"
+        )
+    }
+
+    /** 引擎一次只跑一个搜索：预判线程和主线程都走这里，串行化避免两条命令交错写进 stdin */
+    private val ENGINE_LOCK = Any()
+
+    /** 打断正在跑的搜索（预判没命中时用）。电脑桥那头打断不了，靠桥自己超时收尾。 */
+    fun abort(ctx: Context) {
+        try { engine(ctx)?.abort() } catch (_: Throwable) { }
+    }
+
     fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
-        analyzeRemote(fen, ms, depth)?.let { return it }
+        val wantPc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
+        if (wantPc != RemoteEngine.enabled) {
+            RemoteEngine.enabled = wantPc
+            RemoteEngine.disabledUntil = 0L
+            LogFile.w("RemoteEngine", "用电脑算棋 = " + wantPc)
+        }
+        if (wantPc) analyzeRemote(fen, ms, depth)?.let { return it }
         return try {
             val e = engine(ctx) ?: return null
             // depth 是「到这儿就可以停」的目标，movetime 是硬上限，谁先到谁停
-            val info = e.analyze(fen, depth = depth, movetimeMs = ms)
+            val info = synchronized(ENGINE_LOCK) { e.analyze(fen, depth = depth, movetimeMs = ms) }
             // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
             // 否则 eng 指向一个已死对象，会一直退回自研引擎。
             if (!e.isRunning) {

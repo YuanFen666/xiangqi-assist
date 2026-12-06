@@ -86,6 +86,11 @@ class UciEngine(
     fun analyze(fen: String, depth: Int = 18, movetimeMs: Long = 2000): Info? {
         if (!alive.get()) return null
         logger?.invoke("发送 position fen $fen")
+        // 上一次搜索可能还在跑（预判被打断）：先 stop + isready 把数据流对齐，
+        // 否则新搜索的等待器会读到上一次残留的 bestmove，拿到旧着法。
+        send("stop")
+        send("isready")
+        waitFor("readyok", 1500)
         lines.clear()
         send("position fen $fen")
         send("go depth $depth movetime $movetimeMs")
@@ -112,6 +117,12 @@ class UciEngine(
         val pv = lastInfo?.substringAfter(" pv ", "")?.trim()?.split(" ")
             ?.filter { it.length >= 4 } ?: emptyList()
         return Info(bm, cp, mate, d, pv, System.currentTimeMillis() - t0)
+    }
+
+    /** 让正在跑的搜索立刻收尾：发 stop，引擎会马上吐 bestmove */
+    fun abort() {
+        if (!alive.get()) return
+        runCatching { send("stop") }
     }
 
     fun stop() {
