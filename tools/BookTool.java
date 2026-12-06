@@ -58,9 +58,10 @@ public class BookTool {
         return board + " " + (side.startsWith("b") ? "b" : "w");
     }
 
-    static long[] stat = new long[8];   // plies, used, noMove, ambiguous, convMismatch, fenBad, sideBad, branches
+    static long[] stat = new long[9];   // plies, used, noMove, ambiguous, convMismatch, fenBad, sideBad, branches, tooDeep
     static Map<String, Map<String, Integer>> counts = new HashMap<>();
     static Map<String, Set<Integer>> filesOf = new HashMap<>();
+    static Map<String, Integer> minPly = new HashMap<>();   // 该局面最早出现在第几个 ply（0 = 初始局面）
     static Set<String> seenInFile = new HashSet<>();
     static int curFile = -1;
 
@@ -93,6 +94,7 @@ public class BookTool {
             String ucci = Notation.INSTANCE.ucci(found);
             if (!ucci.equals(mvStr)) { stat[4]++; continue; }
             String k = key(board, side);
+            minPly.merge(k, i, Math::min);
             String tag = k + "|" + ucci;
             if (!seenInFile.add(tag)) continue;      // 同一文件里已经算过这一对了
             counts.computeIfAbsent(k, x -> new HashMap<>()).merge(ucci, 1, Integer::sum);
@@ -106,6 +108,8 @@ public class BookTool {
         int minFiles = Integer.parseInt(args[2]);
         double minShare = Double.parseDouble(args[3]);
         int cap = Integer.parseInt(args[4]);
+        int maxPly = args.length > 5 ? Integer.parseInt(args[5]) : 0;   // 0 = 不限深度
+        int plyStep = args.length > 6 ? Integer.parseInt(args[6]) : 0;  // 每 100 ply 增加的门槛，0 = 不随深度加严
 
         BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(in), StandardCharsets.UTF_8), 1 << 20);
         String line;
@@ -153,7 +157,10 @@ public class BookTool {
         for (Map.Entry<String, Map<String, Integer>> e : counts.entrySet()) {
             String k = e.getKey();
             int f = filesOf.get(k).size();
-            if (f < minFiles) continue;
+            int ply = minPly.getOrDefault(k, 0);
+            int need = minFiles + (ply * plyStep) / 100;
+            if (f < need) continue;
+            if (maxPly > 0 && ply > maxPly) { stat[8]++; continue; }
             int total = 0;
             String best = null; int bestN = 0;
             for (Map.Entry<String, Integer> m : e.getValue().entrySet()) {
@@ -167,6 +174,8 @@ public class BookTool {
         keep.sort((a, b) -> Integer.compare(Integer.parseInt(b[2]), Integer.parseInt(a[2])));
         System.out.println("=== 收录 ===");
         System.out.println("过门槛局面数    : " + keep.size() + "（门槛：≥" + minFiles + " 个文件走过，且占比 ≥" + (int) (minShare * 100) + "%）");
+        if (plyStep > 0) System.out.println("门槛随深度加严  : 每 100 ply +" + plyStep + "（ply10 需 " + (minFiles + plyStep / 10) + " 个文件，ply25 需 " + (minFiles + plyStep / 4) + " 个）");
+        if (maxPly > 0) System.out.println("超出 ply 上限丢弃: " + stat[8] + "（只收前 " + maxPly + " 个 ply 以内的局面）");
         int n = Math.min(keep.size(), cap);
         System.out.println("写盘条数        : " + n);
 
