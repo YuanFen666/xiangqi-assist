@@ -35,7 +35,7 @@ object AutoReader {
         val w: Int,
         val h: Int,
         val grid: BoardVision.Grid,
-        /** 上一手是谁走的（JJ 的绿色光圈）：0=红 1=黑，-1=没看到光圈 */
+        /** 上一手是谁走的（JJ 标的白色波纹环，由 BoardVision 读出）：0=红 1=黑，-1=没看到 */
         val glowSide: Int = -1
     )
 
@@ -272,46 +272,46 @@ object AutoReader {
         blackClockMoving = bm
     }
 
-    /** FEN 里第 row 行第 col 列的棋子（空位返回 ' '）。大写=红 小写=黑 */
-    private fun boardAt(fen: String, row: Int, col: Int): Char {
-        var r = 0
-        for (line in fen.substringBefore(' ').split('/')) {
-            if (r == row) {
-                var c = 0
-                for (ch in line) {
-                    if (ch.isDigit()) {
-                        c += ch - '0'
-                    } else {
-                        if (c == col) return ch
-                        c++
-                    }
-                }
-                return ' '
-            }
-            r++
-        }
-        return ' '
-    }
 
     /**
-     * 找 JJ 标在「上一手」那子外面的亮绿环，返回上一手走子方（0=红 1=黑），找不到返回 -1。
+     * 上一手走子方（0=红 1=黑），读不到返回 -1。
      *
-     * 17:43 实测（board_now.png）：光圈半径 60~80px（格宽 134.6），绿色像素 5200 个，
-     * 全棋盘只此一处；判定用 g - max(r,b) > 60，没上一手标记时绿色像素为 0。
-     * 棋盘背景是青蓝色（b >= g），不会被误判成绿。
+     * 2026-12-06 三套皮肤实测：JJ 标的「上一手」是**白色波纹环**（落点）+ 旁边空格里的
+     * 「白环 + 亮点」（起点）。BoardVision.read() 已经把它算成 Result.lastMover
+     * （全盘 glowAt 分数最高的那格，亮度差/40 低于 0.70 判没有；另外要求起点标记 >=0.10）。
+     *
+     * 绿环（g - max(r,b) > 60）**不是**上一手：sb3.png 明明有上一手却 0 个绿像素；
+     * sb2.png / board_now.png 的绿环落在红兵屏幕 (3,6) 上，而白环在俥 (5,6) 上、
+     * 起点标记在 (6,6) —— 俥横走一格才是合法着法。所以这里只信白环，
+     * 绿环只数个数写进日志留个底，不参与判定。
      *
      * 用途：中途启动 / 连续 5 帧解释不了而重新对齐之后，差分给不出轮次，
      * 执黑会白等 12 秒「等红方先走」（17:41 用户反馈），靠这个能直接读出轮到谁。
      */
-    private fun glowSide(px: IntArray, w: Int, h: Int, g: BoardVision.Grid, fen: String): Int {
+    private fun glowSide(px: IntArray, w: Int, h: Int, g: BoardVision.Grid, mover: Char): Int {
+        val green = greenPixels(px, w, h, g)
+        val side = when {
+            mover == 0.toChar() || mover == ' ' -> -1
+            mover in 'A'..'Z' -> 0
+            mover in 'a'..'z' -> 1
+            else -> -1
+        }
+        lastGlow = "白环=" + (if (mover == 0.toChar()) "无" else mover.toString()) +
+            " 上一手=" + (if (side == 0) "红" else if (side == 1) "黑" else "未知") +
+            " 环=" + String.format(java.util.Locale.US, "%.3f", xq.vision.BoardVision.lastGlow) +
+            " 起点=" + String.format(java.util.Locale.US, "%.3f", xq.vision.BoardVision.lastOrigin) +
+            " 绿像素=" + green + "（不参与判定）"
+        return side
+    }
+
+    /** 只数棋盘范围内的亮绿像素个数（诊断用，判「上一手」靠白环） */
+    private fun greenPixels(px: IntArray, w: Int, h: Int, g: BoardVision.Grid): Int {
         val x0 = (g.xs[0] - 60).coerceAtLeast(0)
         val x1 = (g.xs[8] + 60).coerceAtMost(w - 1)
         val y0 = (g.ys[0] - 60).coerceAtLeast(0)
         val y1 = (g.ys[9] + 60).coerceAtMost(h - 1)
-        if (x1 <= x0 || y1 <= y0) { lastGlow = "范围无效"; return -1 }
+        if (x1 <= x0 || y1 <= y0) return -1
         var n = 0
-        var sx = 0L
-        var sy = 0L
         var p = y0 * w + x0
         for (y in y0..y1) {
             var q = p
@@ -321,24 +321,11 @@ object AutoReader {
                 val gg = c shr 8 and 255
                 val b = c and 255
                 val m = if (r > b) r else b
-                if (gg - m > 60) { n++; sx += x; sy += y }
+                if (gg - m > 60) n++
             }
             p += w
         }
-        if (n < 800) { lastGlow = "绿像素=$n（不够 800，没有上一手光圈）"; return -1 }
-        val cx = sx.toDouble() / n
-        val cy = sy.toDouble() / n
-        val dx = (g.xs[8] - g.xs[0]) / 8.0
-        val dy = (g.ys[9] - g.ys[0]) / 9.0
-        if (dx <= 0 || dy <= 0) { lastGlow = "格距无效"; return -1 }
-        val col = Math.round((cx - g.xs[0]) / dx).toInt()
-        val row = Math.round((cy - g.ys[0]) / dy).toInt()
-        if (col !in 0..8 || row !in 0..9) { lastGlow = "绿像素=$n 质心出界(" + cx.toInt() + "," + cy.toInt() + ")"; return -1 }
-        val ch = boardAt(fen, row, col)
-        if (ch == ' ') { lastGlow = "绿像素=$n 质心(" + cx.toInt() + "," + cy.toInt() + ") 落在空格 row=$row col=$col"; return -1 }
-        val side = if (ch.isUpperCase()) 0 else 1
-        lastGlow = "绿像素=$n 质心(" + cx.toInt() + "," + cy.toInt() + ") row=$row col=$col 子=$ch 上一手=" + (if (side == 0) "红" else "黑")
-        return side
+        return n
     }
 
     @Volatile
@@ -460,7 +447,7 @@ object AutoReader {
                     LogFile.w("AutoTap", "识别开始 ${w}x$hh")
                     val shot = try {
                         val res = BoardVision.read(px, w, hh, tpl, stickyGrid)
-                        if (res == null) null else Shot(res.fen, res.lowConfidence, w, hh, res.grid, glowSide(px, w, hh, res.grid, res.fen))
+                        if (res == null) null else Shot(res.fen, res.lowConfidence, w, hh, res.grid, glowSide(px, w, hh, res.grid, res.lastMover))
                     } catch (e: Throwable) {
                         LogFile.w("AutoTap", "识别异常：${e.message}")
                         null

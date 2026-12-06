@@ -15,6 +15,19 @@ fun main(args: Array<String>) {
     val argb = IntArray(w * h)
     bi.getRGB(0, 0, w, h, argb, 0, w)
 
+    // dump：只定位不认子，把每颗子的圆心打出来给 MakeTpl 裁模板。
+    // 模板位置必须和识别时的定位结果一致 —— 让 MakeTpl 自己再猜一遍位置，两套皮肤都会跑偏。
+    if (args.size > 2 && args[2] == "dump") {
+        val cs = BoardVision.locateCells(argb, w, h)
+        if (cs == null) { println("网格检测失败"); return }
+        for (c in cs.sortedWith(compareBy({ it.rank }, { it.file }))) {
+            println("  ${c.file} ${c.rank} ${c.cx} ${c.cy} ${"%.2f".format(c.bright)} ${"%.2f".format(c.ring)}")
+        }
+        val gr = BoardVision.lastLocatedGrid
+        println("# ${cs.size} ${gr?.dx ?: 0.0} ${gr?.dy ?: 0.0}")
+        return
+    }
+
     val tpl = BoardVision.loadTemplates(File(args[1]))
     if (args.size > 4 && args[2] == "cell") {
         val cx = args[3].toInt(); val cy = args[4].toInt()
@@ -41,11 +54,11 @@ fun main(args: Array<String>) {
         }
     }
     println("FEN: ${res.fen} w")
-    println("光晕最大=" + "%.3f".format(BoardVision.lastGlow) + " 上一步=" + (if (res.lastMover == 0.toChar()) "无" else res.lastMover.toString()))
+    println("光晕最大=" + "%.3f".format(BoardVision.lastGlow) + " 起点标记=" + "%.3f".format(BoardVision.lastOrigin) + " 上一步=" + (if (res.lastMover == 0.toChar()) "无" else res.lastMover.toString()))
     if (args.size > 2 && args[2] == "glow") {
         val rr0 = 0.40 * minOf(res.grid.dx, res.grid.dy)
-        for (c in res.cells.sortedByDescending { BoardVision.glowAt(argb, w, h, it.cx, it.cy, rr0) }.take(6)) {
-            println("  glow (" + c.file + "," + c.rank + ") " + c.piece + " = " + "%.3f".format(BoardVision.glowAt(argb, w, h, c.cx, c.cy, rr0)))
+        for (c in res.cells.sortedByDescending { BoardVision.glowAt(argb, w, h, res.grid.xOf(it.file), res.grid.yOf(it.rank), rr0) }.take(6)) {
+            println("  glow (" + c.file + "," + c.rank + ") " + c.piece + " = " + "%.3f".format(BoardVision.glowAt(argb, w, h, res.grid.xOf(c.file), res.grid.yOf(c.rank), rr0)))
         }
     }
     for (c in res.cells.sortedWith(compareBy({ it.rank }, { it.file }))) {

@@ -312,6 +312,35 @@ class FloatPanel(private val ctx: Context) {
         row.addView(btnAuto)
         card.addView(row)
 
+        // 第二行：算分。只算「谁占优」，不出招、不点屏幕 —— 顶上那行常驻评分会被刷新，
+        // 正文里给出最好的三步各自的分数。求招只给着法、不写评分，所以这两件事必须分开。
+        val row2 = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5), 0, 0)
+        }
+        val btnScore = smallBtn("算分") {
+            expand()
+            val c = core.gc
+            if (Scorer.running) { HintBus.plain("正在算分…"); return@smallBtn }
+            HintBus.plain("正在读屏…")
+            AutoReader.readOnce(TemplateStore.load(ctx)) { shot, detail ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (shot == null) {
+                        c.message = "免授权读屏失败：$detail"
+                        HintBus.plain("读屏失败：$detail")
+                    } else {
+                        c.loadFen(shot.fen, shot.low)
+                        // shot.fen 只有盘面；走子方从「上一手是谁走的」推：红刚走完就是黑走。
+                        // 读不出上一手（glowSide=-1）就按红方走算，和开局一致。
+                        val redToMove = shot.glowSide != 0
+                        Scorer.score(ctx, shot.fen, redToMove) { msg -> HintBus.plain(msg) }
+                    }
+                }
+            }
+        }
+        row2.addView(btnScore)
+        card.addView(row2)
+
         // 默认贴在右侧、屏幕 30% 高处；有历史位置就还原
         val defX = (dm.widthPixels - cardW).coerceAtLeast(0)
         // 默认停在棋盘下方空白处：那儿不挡棋，抓屏时不用藏，浮窗就不会闪

@@ -39,13 +39,14 @@ object Ponder {
 
     /**
      * @param afterMyMove 我方落子后的完整 FEN（轮到对手走）
-     * @param knownReply 我们那次搜索主变里的对手应招（ucci），没有就传空
+     * @param knownReplies 候选应招（ucci），按优先级排好：历史统计里对手真走过的在前，
+     *        我们那次搜索主变里的第二步在后。空列表表示一个都不知道。
      * @param twoCandidates true = 再用 MultiPV 2 多猜一个应招，两个候选各占一个引擎实例并行搜
      */
     fun start(
         ctx: Context,
         afterMyMove: String,
-        knownReply: String,
+        knownReplies: List<String>,
         ms: Long,
         depth: Int,
         twoCandidates: Boolean
@@ -60,7 +61,7 @@ object Ponder {
         Thread {
             try {
                 val replies = ArrayList<String>()
-                if (knownReply.length >= 4) replies.add(knownReply)
+                for (r in knownReplies) if (r.length >= 4 && r !in replies) replies.add(r)
                 if (twoCandidates) {
                     // 这一步只是「猜对手第二可能怎么走」，不需要深搜：20% 时间、深度封顶 12 就够。
                     // （原来给 30% 且用满深度，白吃掉候选搜索的时间，实测让每次预判浅了 1~2 层。）

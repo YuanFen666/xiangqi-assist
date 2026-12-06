@@ -61,6 +61,8 @@ object AutoDriver {
     private var lastFenMover = -1
     /** 这一局里有没有真见过对手落子。执黑时必须为 true 才允许我们动手（中途启动的兜底见 step 里那段） */
     private var sawOppMove = false
+    /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
+    private var ponderFen = ""
     /** verify 里连续几次判定「我方那步还在动画里」，最多 3 次 */
     private var transitRetry = 0
     /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
@@ -161,6 +163,7 @@ object AutoDriver {
         tpl = TemplateStore.load(ctx)
         AutoReader.resetCache()
         PosCache.load(ctx)
+        ReplyBook.load(ctx)
         // 预判专用的 1 号引擎实例提前在后台拉起来（首次要加载 50MB NNUE，1~3 秒），
         // 不然第一手预判会白等这段时间。
         Thread {
@@ -456,6 +459,19 @@ object AutoDriver {
                     turnFor = 1 - mv
                     lastFenMover = mv
                     if (mv != mine) sawOppMove = true
+                    if (mv == 1 - mine && !twoStep && ponderFen.isNotEmpty()) {
+                        // 对手真的走了一步：把「我方落子后的局面 → 他这步」记进统计库，
+                        // 下次再走到同一个局面，预判就优先猜这步（引擎最优 ≠ 对手会走）。
+                        // twoStep（对手连走两步）推不出唯一的一步，不记。
+                        val from = sideFen(baseFen, mv)
+                        if (PosCache.key(from) == PosCache.key(ponderFen)) {
+                            val u = singleMoveUcci(baseFen, shot.fen, mv)
+                            if (u.length >= 4) {
+                                val c = ReplyBook.record(ponderFen, u)
+                                LogFile.w(TAG, "对手应招 $u 记入统计（该局面第 $c 次见到这步）")
+                            }
+                        }
+                    }
                     waitSince = 0L
                     LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
                     lastFen = shot.fen
@@ -1228,9 +1244,17 @@ object AutoDriver {
         // 低档位（≤4 秒）才用 MultiPV 2 猜两种应招：分摊后每次搜索变浅，
         // 高档位的目标深度（22/24）会掉到目标以下，那就不如不预判。
         val two = thinkMs <= 4000L
+        ponderFen = afterMyMove
+        // 候选应招的优先级：历史统计里对手真走过的在前，引擎主变第二步在后。
+        // 单猜主变第二步实测命中率只有 27%，加 MultiPV 2 到 41.4%，两个候选全都来自引擎；
+        // 「这个人上次就这么走」是引擎给不出来的信息。
+        val hist = ReplyBook.top(afterMyMove, 2)
+        val cands = ArrayList<String>()
+        for (r in hist) if (r.length >= 4 && r !in cands) cands.add(r)
+        if (knownReply.length >= 4 && knownReply !in cands) cands.add(knownReply)
         try {
-            Ponder.start(ctx, afterMyMove, knownReply, ms, d, two)
-            LogFile.w(TAG, "预判启动 fen=$afterMyMove 已知应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1}")
+            Ponder.start(ctx, afterMyMove, cands, ms, d, two)
+            LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1}")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
         }
@@ -1586,6 +1610,27 @@ object AutoDriver {
             }
         }
         return -1
+    }
+
+    /**
+     * prev → cur 是不是 side 方走了一步得到的？是就返回那步的 ucci，不是返回空串。
+     * 和 moverByLegalMove 用同一套判定（sideFen + generateLegal + sameBoard），只是把着法本身带出来。
+     */
+    private fun singleMoveUcci(prevFen: String, curFen: String, side: Int): String {
+        val prev = prevFen.substringBefore(' ')
+        val cur = curFen.substringBefore(' ')
+        if (prev == cur) return ""
+        val target = fenBoard(cur)
+        if (target.size != 90) return ""
+        val out = IntArray(192)
+        val n = try { Position(sideFen(prev, side)).generateLegal(out) } catch (t: Throwable) { 0 }
+        for (i in 0 until n) {
+            val m = out[i]
+            val pos = try { Position(sideFen(prev, side)) } catch (t: Throwable) { return "" }
+            try { pos.doMove(m) } catch (t: Throwable) { continue }
+            if (sameBoard(pos.b, target)) return try { Notation.ucci(m) } catch (t: Throwable) { "" }
+        }
+        return ""
     }
 
     /** FEN 的棋盘部分 → 90 格字符（第 0 格 = 黑方底线左端） */

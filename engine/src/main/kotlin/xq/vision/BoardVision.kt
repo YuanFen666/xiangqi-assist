@@ -37,7 +37,9 @@ object BoardVision {
         val cy: Int,
         val piece: Char,
         val score: Double,
-        val bright: Double
+        val bright: Double,
+        /** 外圈（0.62R~R）里 pn 为正的占比。真棋子接近 1，棋盘上的杂散亮纹远低于 0.8。 */
+        val ring: Double = 1.0
     )
 
     data class Result(
@@ -188,10 +190,45 @@ object BoardVision {
                 if (v > 0f) { colProf[x] += v; rowProf[y] += v }
             }
         }
-        val xs = fitGrid(peaks(colProf, 60, 0.30), 9) ?: return null
-        val ys = fitGrid(peaks(rowProf, 60, 0.30), 10) ?: return null
+        val xs = bestGrid(colProf, 9, w) ?: return null
+        val ys = bestGrid(rowProf, 10, h) ?: return null
         val gr = Grid(xs, ys)
         return if (gr.sane()) gr else null
+    }
+
+    /**
+     * 在 (起点, 间距) 二维空间里搜「n 个等距位置上投影和最大」的网格。
+     *
+     * 原来用的是「先找峰、再从峰里挑 n 个最接近等间距的连续段」（peaks + fitGrid）。
+     * 新皮肤（青石板 + 木质圆棋）下这个办法失效：石板的砖缝本身就有很强的边缘，
+     * 投影上多出一堆假峰，连续段被假峰打断，fitGrid 挑出来的 dx=110（真实 133.25）、
+     * dy=123.7（真实 129.9），整张盘偏移一格多，90 格里只认出 18 个。
+     *
+     * 改成直接搜「让 n 个等距位置的投影和最大」：假峰不会破坏搜索，
+     * 正确网格因为每个位置都落在棋子列/行上而得分最高。实测新皮肤下
+     * x 搜出 start=79 step=134（真实 86 / 133.25），y 搜出 start=804 step=129（真实 786.6 / 129.9）。
+     */
+    private fun bestGrid(prof: DoubleArray, n: Int, len: Int): IntArray? {
+        if (len < (n - 1) * 60 + 1) return null
+        var best = -1.0
+        var bs = -1
+        var bst = 0
+        val maxStep = minOf(400, (len - 1) / (n - 1))
+        for (st in 60..maxStep) {
+            val last = len - 1 - (n - 1) * st
+            for (s in 0..last) {
+                var sum = 0.0
+                for (k in 0 until n) {
+                    val p = s + k * st
+                    val i0 = p.toInt()
+                    val f = p - i0
+                    sum += prof[i0] * (1 - f) + prof[minOf(len - 1, i0 + 1)] * f
+                }
+                if (sum > best) { best = sum; bs = s; bst = st }
+            }
+        }
+        if (bs < 0) return null
+        return IntArray(n) { bs + bst * it }
     }
 
     // ---------- 识别 ----------
@@ -298,9 +335,16 @@ object BoardVision {
      * 按整圆采样会把黑子（尤其被高亮的黑车）判成红子（实测踩过）。内圈基本只有字形本身。
      * 只统计暗像素（字形），亮像素是棋子白底。
      */
+    // 返回值约定不变：>40 判红、<20 判黑、之间听模板自己的。
+    // 判据一（老皮肤）：暗色字的 R-B 均值 —— 红字是暗红、黑字是纯黑。
+    // 判据二（新皮肤）：亮红字占比 —— 青石板 + 木质圆棋那套皮肤的红字是亮红
+    //   (255,144,140)，灰度 176 > 120，会被判据一整片跳过；实测红子占比 10~20%、
+    //   黑子 0%，乘 4 之后落在 40 以上 / 0，取 max 即可两套皮肤通吃。
     private fun redness(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int, R: Double): Double {
         var sum = 0.0
         var n = 0
+        var redN = 0
+        var tot = 0
         val r = (R * 0.62).toInt()
         for (dy in -r..r) for (dx in -r..r) {
             if (dx * dx + dy * dy > r * r) continue
@@ -311,16 +355,25 @@ object BoardVision {
             val g0 = (c shr 8) and 0xFF
             val b0 = c and 0xFF
             val lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+            tot++
+            if (r0 - g0 > 60) redN++
             if (lum0 > 120) continue
             sum += r0 - b0
             n++
         }
-        return if (n < 25) 0.0 else sum / n
+        val dark = if (n < 25) 0.0 else sum / n
+        val frac = if (tot < 25) 0.0 else redN * 100.0 / tot
+        return maxOf(dark, frac * 4.0)
     }
 
-    /** 上一帧最亮的那圈光晕强度，调试/日志用 */
+    /** 上一帧最亮的那圈光晕强度（亮度差/40，>=0.70 才算白环），调试/日志用 */
     @Volatile
     var lastGlow: Double = 0.0
+        private set
+
+    /** 上一帧最强的「起点标记」强度（空格中心半径 12px 圆盘里的纯白像素占比，>=0.10 才算有标记） */
+    @Volatile
+    var lastOrigin: Double = 0.0
         private set
 
     /** 最近一次 read() 的耗时分解（毫秒），排障用；AutoReader 会把它打进日志。 */
@@ -346,7 +399,7 @@ object BoardVision {
         val rb = FloatArray(w * h)
         for (i in rb.indices) {
             val c = argb[i]
-            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-40, 40).toFloat()
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-120, 120).toFloat()
         }
         val tC = System.currentTimeMillis()
         scanMs = 0L
@@ -356,7 +409,7 @@ object BoardVision {
         val hinted = if (hint != null && hint.size == 19) Grid(hint.copyOfRange(0, 9), hint.copyOfRange(9, 19)) else null
         if (hinted != null && hinted.sane() && hinted.xs[8] < w && hinted.ys[9] < h) {
             grid = hinted
-            best = scan(g, rb, w, h, hinted.xs, hinted.ys, tpl)
+            best = scan(g, rb, w, h, hinted.xs, hinted.ys, tpl, reach = 24)
             // 用旧网格只认出很少的子，说明盘面/窗口变了，退回投影定位
             if (best.first.count { it.score >= 0.60 } < 12) {
                 val g0 = locate(g, w, h)
@@ -387,10 +440,20 @@ object BoardVision {
             if (Math.abs(g2.dx - grid.dx) < 0.8 && Math.abs(g2.dy - grid.dy) < 0.8 &&
                 Math.abs(g2.xs[0] - grid.xs[0]) < 2.0 && Math.abs(g2.ys[0] - grid.ys[0]) < 2.0
             ) return@repeat
-            val cand = scan(g, rb, w, h, xs2, ys2, tpl)
-            if (cand.first.count { it.score >= 0.60 } >= good.size) {
+            // 自校正网格是按真实圆心拟合的，残差只有个位数，所以先用最小的 reach=12 扫一遍：
+            // 范围越小越快，而且够不着棋盘边框、坐标标签这类离格点 30px 左右的杂散亮纹
+            // （旧皮肤 (8,0) 那个「九」标签在 reach=32 时会被当成一颗將，score 0.144）。
+            // 万一拟合网格残差偏大（reach=12 认不全），再逐级放大到 20、32 重试。
+            var cand: Pair<ArrayList<Cell>, Int>? = null
+            for (rc in intArrayOf(12, 20, 32)) {
+                val c = scan(g, rb, w, h, xs2, ys2, tpl, reach = rc)
+                cand = c
+                if (c.first.count { it.score >= 0.60 } >= good.size) break
+            }
+            val c2 = cand!!
+            if (c2.first.count { it.score >= 0.60 } >= good.size) {
                 grid = g2
-                best = cand
+                best = c2
             }
         }
 
@@ -556,11 +619,33 @@ object BoardVision {
         var mover = 0.toChar()
         var gBest = 0.0
         for (c in cells) {
-            val gScore = glowAt(argb, w, h, c.cx, c.cy, 0.40 * minOf(grid.dx, grid.dy))
+            // 用网格点而不是扫描出来的 c.cx/c.cy：模板匹配找的「棋子中心」会被白环和投影带偏，
+            // 实测 sb1 的兵偏了 8px（扫描 886,1306 vs 网格 885,1314），环带只有 11px 宽，直接采到环外。
+            val gScore = glowAt(argb, w, h, grid.xOf(c.file), grid.yOf(c.rank), 0.40 * minOf(grid.dx, grid.dy))
             if (gScore > gBest) { gBest = gScore; mover = c.piece }
         }
         lastGlow = gBest
-        if (gBest < 0.15) mover = 0.toChar()
+        // 起点标记：JJ 在棋子出发的那一格（现在必须是空格）中心画白环 + 亮点。
+        // 实测（4 张图 3 套皮肤）有标记时空格中心纯白占比 0.26~0.85，其余 58 个空格全是 0.000。
+        // 没有起点标记就不算有上一手 —— 白环那一格再亮也不算数（青石板皮肤角落格会虚高到 0.41）。
+        val occ = BooleanArray(90)
+        for (c in cells) {
+            val col = Math.round((c.cx - grid.xs[0]) / grid.dx).toInt()
+            val row = Math.round((c.cy - grid.ys[0]) / grid.dy).toInt()
+            if (col in 0..8 && row in 0..9) occ[row * 9 + col] = true
+        }
+        var oBest = 0.0
+        for (row in 0..9) {
+            for (col in 0..8) {
+                if (occ[row * 9 + col]) continue
+                val d = dotAt(argb, w, h, grid.xs[col], grid.ys[row])
+                if (d > oBest) oBest = d
+            }
+        }
+        lastOrigin = oBest
+        // 0.60 是实测出来的分界：真白环最弱 0.701（炮的细环），假阳性天花板 0.494（青石板角落格）。
+        // 原来写 0.70，正好卡在最弱的真环上，设备截图稍有偏差就判成「无上一手」。
+        if (gBest < 0.60 || oBest < 0.10) mover = 0.toChar()
         val tZ = System.currentTimeMillis()
         lastPhases = "灰度=" + (tB - tA) + " 红度=" + (tC - tB) +
             " 扫描=" + scanMs + "(" + scanCalls + "次)" +
@@ -569,17 +654,23 @@ object BoardVision {
     }
 
     /**
-     * 白色光晕强度：JJ 给「上一步走的子」套一圈浅色光环，环紧贴在棋子外沿外面。
+     * 上一手白环强度：JJ 给「上一步走的子」套一圈白色光环，环紧贴在棋子外沿外面。
+     *
+     * 判据 = 环带（r*1.24~r*1.46）的 min 通道均值 − 再往外一圈（r*1.70~r*1.92）的 min 通道均值，再 /40。
      *
      * 两个坑（都实测过）：
      *  1. 不能用绝对亮度：棋盘有明暗渐变（顶部、楚河一带偏亮），会把顶部的子全判成发光。
-     *     所以比「环上」和「环外更远一圈」的灰白比例之差 —— 光晕是局部环，背景是平的。
-     *  2. 红色环是另一种标记（可吃/被吃），强度比白环还高（实测 0.48 vs 0.31）。
-     *     用「红像素占比」把它排掉：白环 RGB 约 (125,135,145) 红占比 0%，红环红占比 50%+。
+     *     所以比「环上」和「环外更远一圈」—— 光晕是局部环，背景是平的。
+     *  2. 早期版本比的是「灰白像素占比（mn>=100 且 mx-mn<=50）」，在青石板皮肤上够用，
+     *     但草地皮肤棋盘本身是浅灰（mn 130~150），普通格占比就会饱和到 0.74~1.00，
+     *     真白环（mn≈188）只拿到 0.10，过不了门槛（dev11 实测漏检）。
+     *     换成亮度差后：dev11 39.2、sb3 40.6、sb2 60.3、sb1 42.6，普通格全部 <=0。
+     *  3. 红色环是另一种标记（可吃），红占比 >0.25 直接判 0。
+     *     绿色环（可吃）min 通道很低，亮度差天然接近 0，不用额外排。
      */
     fun glowAt(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int, r: Double): Double {
         fun ring(r0: Double, r1: Double): DoubleArray {
-            var gray = 0
+            var sumMin = 0.0
             var red = 0
             var total = 0
             var rad = r0
@@ -595,10 +686,8 @@ object BoardVision {
                             val cr = (c shr 16) and 0xFF
                             val cg = (c shr 8) and 0xFF
                             val cb = c and 0xFF
-                            val mx = maxOf(cr, cg, cb)
-                            val mn = minOf(cr, cg, cb)
                             total++
-                            if (mn >= 100 && mx - mn <= 50) gray++
+                            sumMin += minOf(cr, cg, cb)
                             if (cr - cb >= 60 && cr >= 120) red++
                         }
                     }
@@ -607,12 +696,42 @@ object BoardVision {
                 rad += 2.0
             }
             if (total == 0) return doubleArrayOf(0.0, 0.0)
-            return doubleArrayOf(gray.toDouble() / total, red.toDouble() / total)
+            return doubleArrayOf(sumMin / total, red.toDouble() / total)
         }
         val inner = ring(r * 1.24, r * 1.46)
         val outer = ring(r * 1.70, r * 1.92)
         if (inner[1] > 0.25) return 0.0
-        return (inner[0] - outer[0]).coerceAtLeast(0.0)
+        return ((inner[0] - outer[0]) / 40.0).coerceAtLeast(0.0)
+    }
+
+    /**
+     * 起点标记强度：JJ 在棋子出发的那一格（现在是空格）中心画一个白环 + 亮点。
+     * 半径 12px 圆盘里「纯白像素」（min>=200 且 max-min<=40）的占比。
+     * 实测有标记时 0.26~0.85，普通空格（只有棋盘线交叉点、河界带）全是 0.000。
+     */
+    fun dotAt(argb: IntArray, w: Int, h: Int, cx: Int, cy: Int): Double {
+        var white = 0
+        var total = 0
+        var rad = 0.0
+        while (rad <= 12.0) {
+            var a = 0
+            while (a < 360) {
+                val x = (cx + rad * Math.cos(Math.toRadians(a.toDouble()))).toInt()
+                val y = (cy + rad * Math.sin(Math.toRadians(a.toDouble()))).toInt()
+                if (x in 1 until w - 1 && y in 1 until h - 1) {
+                    val c = argb[y * w + x]
+                    val cr = (c shr 16) and 0xFF
+                    val cg = (c shr 8) and 0xFF
+                    val cb = c and 0xFF
+                    val mn = minOf(cr, cg, cb)
+                    total++
+                    if (mn >= 200 && maxOf(cr, cg, cb) - mn <= 40) white++
+                }
+                a += 6
+            }
+            rad += 1.0
+        }
+        return if (total == 0) 0.0 else white.toDouble() / total
     }
 
     /**
@@ -627,7 +746,7 @@ object BoardVision {
         val rb = FloatArray(w * h)
         for (i in rb.indices) {
             val c = argb[i]
-            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-40, 40).toFloat()
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-120, 120).toFloat()
         }
         val out = ArrayList<Pair<Char, Double>>()
         for (p in tpl.map { it.piece }.distinct()) {
@@ -638,9 +757,42 @@ object BoardVision {
         return out
     }
 
+    /**
+     * 只做「定位 + 有子判据」，不认棋子。生成模板时用：把盘面上每颗子的圆心交给 MakeTpl，
+     * 模板位置和识别时的定位结果就完全一致。
+     *
+     * 以前 MakeTpl 自己再猜一遍位置（方框均值 ±32 + 圆盘均值 ±3），可它在两套皮肤上都会跑偏：
+     * 新皮肤亮度分不开盘面和棋子，判据基本是噪声，实测把 (7,2) 的红炮定到 982,1033
+     * （真实 1023,1062，偏 41px）。所以改成直接用这里的结果，不再让 MakeTpl 猜。
+     */
+    /** locateCells() 用的网格，dump 模式要把它打给 MakeTpl（模板半宽 = 0.40*min(dx,dy)）。 */
+    @Volatile
+    var lastLocatedGrid: Grid? = null
+        private set
+
+    fun locateCells(argb: IntArray, w: Int, h: Int): List<Cell>? {
+        val g = gray(argb, w, h)
+        val rb = FloatArray(w * h)
+        for (i in rb.indices) {
+            val c = argb[i]
+            rb[i] = (((c shr 16) and 0xFF) - (c and 0xFF)).coerceIn(-120, 120).toFloat()
+        }
+        val grid = locate(g, w, h) ?: return null
+        scanMs = 0L
+        scanCalls = 0
+        val (cells, _) = scan(g, rb, w, h, grid.xs, grid.ys, emptyList(), keepUnknown = true)
+        lastLocatedGrid = grid
+        return cells
+    }
+
     private fun scan(
         g: FloatArray, rb: FloatArray, w: Int, h: Int,
-        xs: IntArray, ys: IntArray, tpl: List<Template>
+        xs: IntArray, ys: IntArray, tpl: List<Template>,
+        keepUnknown: Boolean = false,
+        // 粗定位的搜索半径（像素）。locate() 的投影网格实测最多偏 29px，所以第一次扫必须给 32；
+        // 按真实圆心拟合出来的自校正网格残差只有个位数，给 18 就够 —— 范围越小越快，
+        // 也够不着棋盘边框/坐标标签这类离格点 30px 左右的杂散亮纹（旧皮肤 (8,0) 那个假子）。
+        reach: Int = 32
     ): Pair<ArrayList<Cell>, Int> {
         val tScan = System.currentTimeMillis()
         scanCalls++
@@ -648,10 +800,63 @@ object BoardVision {
         val dy = (ys[9] - ys[0]) / 9.0
         val R = 0.40 * minOf(dx, dy)
         val rad = R.toInt()
-        // 粗定位用的行前缀和缓冲（边长 = 2*(rad+12)+1），整个 scan 复用一份
-        val rp = DoubleArray((2 * rad + 25) * (2 * rad + 26))
+        // 粗定位用的行前缀和缓冲（边长 = 2*(rad+reach)+1），整个 scan 复用一份
+        val rp = DoubleArray((2 * rad + 2 * reach + 1) * (2 * rad + 2 * reach + 2))
         val cells = ArrayList<Cell>(32)
         var unknown = 0
+        // 盘面基线：90 个交叉点各取一个稀疏圆盘均值，再取中位数。
+        // 象棋盘上九成以上的格子是空的（最多 32 子 / 90 格），所以中位数一定是盘面颜色。
+        // 判据阈值 = 基线 + 25，实测两套皮肤都留了 30 分以上的余量。
+        val lumS = DoubleArray(90)
+        val rbS = DoubleArray(90)
+        var k = 0
+        for (ri in 0 until 10) for (fi in 0 until 9) {
+            var sl = 0.0; var sr = 0.0; var sn = 0
+            val gx = xs[fi]; val gy = ys[ri]
+            for (ddy in -rad..rad step 3) for (ddx in -rad..rad step 3) {
+                if (ddx * ddx + ddy * ddy > R * R) continue
+                val x = gx + ddx; val y = gy + ddy
+                if (x < 0 || y < 0 || x >= w || y >= h) continue
+                sl += g[y * w + x]; sr += rb[y * w + x]; sn++
+            }
+            lumS[k] = if (sn > 0) sl / sn else 0.0
+            rbS[k] = if (sn > 0) sr / sn else 0.0
+            k++
+        }
+        lumS.sort(); rbS.sort()
+        val lumThr = (lumS[45] + 25.0).toFloat()
+        val rbThr = (rbS[45] + 25.0).toFloat()
+
+        // 棋子度图 pn：盘面处恒为 0，棋子处为正。
+        // 定位（粗搜 + 细搜）原先直接用亮度 g，可两套皮肤里只有一套亮度能分开盘面和棋子：
+        //   老皮肤（深绿盘 + 米白扁平子）亮度分得开（盘 58~113 / 子 171~194），色差分不开；
+        //   新皮肤（青石板 + 木质圆棋）亮度完全分不开（盘 142~174 / 子 148~174），
+        //   色差分得开（盘 5~18 / 子 57~109）。
+        // 所以两条判据取或，各自减去盘面基线 + 25 再把负数截成 0，得到一张两套皮肤通用的
+        // 「哪里是棋子」图。只在棋盘包围盒内建，省内存也省时间（约 1340×1380）。
+        val bx0 = (xs[0] - 110).coerceAtLeast(0)
+        val by0 = (ys[0] - 110).coerceAtLeast(0)
+        val bx1 = (xs[8] + 110).coerceAtMost(w - 1)
+        val by1 = (ys[9] + 110).coerceAtMost(h - 1)
+        val bw = bx1 - bx0 + 1
+        val bh = by1 - by0 + 1
+        val pn = FloatArray(bw * bh)
+        for (yy in 0 until bh) {
+            val row = (by0 + yy) * w + bx0
+            val o = yy * bw
+            for (xx in 0 until bw) {
+                val a = g[row + xx] - lumThr
+                val b = rb[row + xx] - rbThr
+                pn[o + xx] = (if (a > 0f) a else 0f) + (if (b > 0f) b else 0f)
+            }
+        }
+        // 「算有子」的门槛：pn 必须明显为正。老皮肤棋子 52~75、新皮肤 15~67，
+        // 而新皮肤棋盘右侧那圈草地的 pn 只有 4 左右，用 6 把它挡在外面。
+        val PN_ON = 6f
+        // 外圈占比门槛。走系统属性只是为了能调到 0 把所有候选的 ring 值打出来量一遍。
+        val RING_MIN = (System.getProperty("xq.ring") ?: "0.70").toDouble()
+        val RIN_IN = (System.getProperty("xq.rin") ?: "0.85").toDouble()
+
         for (fi in 0 until 9) {
             for (ri in 0 until 10) {
                 var bestV = -1.0
@@ -661,63 +866,85 @@ object BoardVision {
                 // 169 个候选 × 90 格 ≈ 1.34 亿次读，是整次识别里最贵的一步。
                 // 改成「行前缀和 + 等半径方框」：方框和 = 每行两次查表，一个候选只要 ~214 次运算，
                 // 快 40 倍。圆盘换成方框只会让定位差 1 像素以内，后面的细搜（仍用精确圆盘）会修回来。
-                val half = rad + 12
+                // ±32：locate() 的投影峰值有系统偏移（实测最多偏 29px），±12 够不着。
+                // 自校正后的网格由 read() 传 reach=18。
+                val half = rad + reach
                 val WW = 2 * half + 1
-                val lx0 = (xs[fi] - half).coerceAtLeast(0)
-                val ly0 = (ys[ri] - half).coerceAtLeast(0)
-                if (xs[fi] + half <= w - 1 && ys[ri] + half <= h - 1 && lx0 == xs[fi] - half && ly0 == ys[ri] - half) {
+                val wx0 = xs[fi] - half - bx0
+                val wy0 = ys[ri] - half - by0
+                if (wx0 >= 0 && wy0 >= 0 && wx0 + WW <= bw && wy0 + WW <= bh) {
                     for (yy in 0 until WW) {
-                        val base = (ly0 + yy) * w + lx0
+                        val base = (wy0 + yy) * bw + wx0
                         var rs = 0.0
                         val o = yy * (WW + 1)
-                        for (xx in 0 until WW) { rs += g[base + xx]; rp[o + xx + 1] = rs }
+                        for (xx in 0 until WW) { rs += pn[base + xx]; rp[o + xx + 1] = rs }
                     }
                     val span = 2 * rad + 1
                     val area = span.toDouble() * span
-                    for (oy in 0..24 step 2) for (ox in 0..24 step 2) {
+                    for (oy in 0..(2 * reach) step 2) for (ox in 0..(2 * reach) step 2) {
                         var s = 0.0
                         for (yy in oy until oy + span) {
                             val o = yy * (WW + 1)
                             s += rp[o + ox + span] - rp[o + ox]
                         }
                         val v = s / area
-                        if (v > bestV) { bestV = v; bx = lx0 + ox + rad; by = ly0 + oy + rad }
+                        if (v > bestV) { bestV = v; bx = bx0 + wx0 + ox + rad; by = by0 + wy0 + oy + rad }
                     }
                 } else {
-                    // 贴边放不下完整窗口：退回原来的精确圆盘算法（很少走到）
-                    for (oy in -12..12 step 2) for (ox in -12..12 step 2) {
-                        val px = (xs[fi] + ox).coerceIn(rad, w - rad - 1)
-                        val py = (ys[ri] + oy).coerceIn(rad, h - rad - 1)
+                    // 贴边放不下完整窗口：退回精确圆盘算法（很少走到）
+                    for (oy in -reach..reach step 2) for (ox in -reach..reach step 2) {
+                        val px = (xs[fi] + ox - bx0).coerceIn(rad, bw - rad - 1)
+                        val py = (ys[ri] + oy - by0).coerceIn(rad, bh - rad - 1)
                         var s = 0.0; var n = 0
                         for (ddy in -rad..rad) for (ddx in -rad..rad) {
                             if (ddx * ddx + ddy * ddy > R * R) continue
-                            s += g[(py + ddy) * w + (px + ddx)]; n++
+                            s += pn[(py + ddy) * bw + (px + ddx)]; n++
                         }
                         val v = if (n > 0) s / n else 0.0
-                        if (v > bestV) { bestV = v; bx = px; by = py }
+                        if (v > bestV) { bestV = v; bx = px + bx0; by = py + by0 }
                     }
                 }
-                var brightN = 0; var discN = 0
+                var pieceN = 0; var discN = 0
+                var ringN = 0; var ringOn = 0
+                val qx0 = bx - bx0; val qy0 = by - by0
+                val rin2 = (RIN_IN * R) * (RIN_IN * R)
                 for (ddy in -rad..rad) for (ddx in -rad..rad) {
-                    if (ddx * ddx + ddy * ddy > R * R) continue
+                    val d2 = ddx * ddx + ddy * ddy
+                    if (d2 > R * R) continue
+                    val qx = qx0 + ddx; val qy = qy0 + ddy
+                    if (qx < 0 || qy < 0 || qx >= bw || qy >= bh) continue
+                    val on = pn[qy * bw + qx] > PN_ON
                     discN++
-                    if (g[(by + ddy) * w + (bx + ddx)] > 175f) brightN++
+                    if (on) pieceN++
+                    if (d2 >= rin2) { ringN++; if (on) ringOn++ }
                 }
-                val bright = if (discN > 0) brightN.toDouble() / discN else 0.0
-                if (bright < 0.45) continue
+                val bright = if (discN > 0) pieceN.toDouble() / discN else 0.0
+                // 外圈判据：真棋子的圆盘边缘一圈全在棋子内部，pn 处处为正；
+                // 棋盘上的杂散亮纹（坐标标签、边框线）填不满一圈。
+                // 实测旧皮肤 (8,0) 那个假位置 bright=0.56 压线，但外圈几乎没有棋子度。
+                // bright 不能单纯抬高 —— 真棋子是双峰的（红子 0.99~1.00、黑子 0.60~0.78）。
+                val ring = if (ringN > 0) ringOn.toDouble() / ringN else 0.0
+                // 阈值走系统属性，只为了能把它调到 0 把所有候选的 ring 值打出来量一遍。
+                if (bright < 0.45 || ring < RING_MIN) continue
 
                 var fx2 = bx; var fy2 = by; var fineV = -1.0
                 for (ddy in -3..3) for (ddx in -3..3) {
-                    val px = (bx + ddx).coerceIn(rad, w - rad - 1)
-                    val py = (by + ddy).coerceIn(rad, h - rad - 1)
+                    val px = (qx0 + ddx).coerceIn(rad, bw - rad - 1)
+                    val py = (qy0 + ddy).coerceIn(rad, bh - rad - 1)
                     var s = 0.0; var n = 0
                     for (yy in -rad..rad) for (xx in -rad..rad) {
                         if (xx * xx + yy * yy > R * R) continue
-                        s += g[(py + yy) * w + (px + xx)]; n++
+                        s += pn[(py + yy) * bw + (px + xx)]; n++
                     }
                     val v = if (n > 0) s / n else 0.0
-                    if (v > fineV) { fineV = v; fx2 = px; fy2 = py }
+                    if (v > fineV) { fineV = v; fx2 = px + bx0; fy2 = py + by0 }
                 }
+                // 粗定位范围有 ±32，相邻格的子可能被吸过来。找到的位置如果离别的格点更近，
+                // 那它属于那一格，这格直接算空 —— 否则同一颗子会被记两次。
+                // locate() 的网格实测最多偏 29px，远小于半格（65px），所以这个判据不会误杀。
+                val cfi = Math.round((fx2 - xs[0]) / dx).toInt()
+                val cri = Math.round((fy2 - ys[0]) / dy).toInt()
+                if (cfi != fi || cri != ri) continue
                 var m = bestMatch(g, rb, w, h, fx2, fy2, R, tpl)
                 // 分数太低说明这颗子的渲染尺寸不对（JJ 给「上一步走的子」加光晕并略微放大，
                 // 实测被放大的中心卒只有 0.19 分，而旁边同样的卒 0.96）。放宽采样半径再试一遍。
@@ -733,8 +960,8 @@ object BoardVision {
                     if (System.getProperty("xq.dbg") != null) println("  retry ($fi,$ri) at $fx2,$fy2  m1=${m.first}/${m.second}  m2=${m2.first}/${m2.second}")
                     if (m2.second > m.second) m = m2
                 }
-                if (m.first == ' ') { unknown++; continue }
-                cells.add(Cell(fi, ri, fx2, fy2, m.first, m.second, bright))
+                if (m.first == ' ' && !keepUnknown) { unknown++; continue }
+                cells.add(Cell(fi, ri, fx2, fy2, m.first, m.second, bright, ring))
             }
         }
         scanMs += System.currentTimeMillis() - tScan

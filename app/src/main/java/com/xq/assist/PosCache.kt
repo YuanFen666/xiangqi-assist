@@ -13,12 +13,35 @@ import java.io.File
  * 缓存里的结论本来就是同深度搜索的结果（预判那条路还会更深）。
  */
 object PosCache {
-    data class Entry(val ucci: String, val depth: Int, val cp: Int?, val mate: Int?, val pv: List<String>)
+    data class Entry(val ucci: String, val depth: Int, val cp: Int?, val mate: Int?, val pv: List<String>) {
+        /**
+         * 棋谱开局库条目：BookTool 产出的那些，depth 固定填 99（为了永远过深度闸门），
+         * 而且**没有评分、没有主变**。
+         *
+         * 实测（tools/BookVerify.java，2026-12-06）：手机外部文件里 3260 条 depth=99 的键
+         * 和 APK 自带引擎库的 3260 条**完全重合**，其中 1214 条（37.2%）着法还不一样。
+         * 原来 load() 是无条件 `map[key] = e`，外部文件后读 → 棋谱条目把引擎条目全盖掉，
+         * 后果是：1214 个局面走棋谱着法而不是引擎 depth-20/24 的着法；3260 个局面没有 cp
+         * （浮窗评分恒为「—」）；3260 个局面没有 PV（Ponder 拿不到 knownReply，预判命中率上不去）；
+         * 而且 put() 里 `old.depth(99) >= e.depth` 恒成立，实战搜索结果永远写不进开局。
+         *
+         * 所以这类条目只能当「引擎库没覆盖到时的兜底」，绝不能盖掉带评分和主变的引擎条目。
+         */
+        val fromBook: Boolean get() = depth >= BOOK_DEPTH && cp == null && mate == null && pv.isEmpty()
+    }
 
     private const val MAX = 20000
     private const val MAX_BYTES = 2_000_000L
+    /** BookTool 写死的「棋谱库」深度标记，见 Entry.fromBook */
+    private const val BOOK_DEPTH = 99
     private val map = LinkedHashMap<String, Entry>(512, 0.75f, false)
     @Volatile private var file: File? = null
+
+    /** a 是否比 b 好。棋谱条目永远输给带评分/主变的引擎条目；同类里深的赢。 */
+    private fun better(a: Entry, b: Entry): Boolean {
+        if (a.fromBook != b.fromBook) return !a.fromBook
+        return a.depth > b.depth
+    }
 
     /** 缓存键 = 盘面 + 轮到谁。走子方必须算进去，同一盘面红走黑走结论不同。 */
     fun key(fen: String): String {
@@ -46,7 +69,13 @@ object PosCache {
         if (f.exists()) {
             runCatching { f.forEachLine { if (putLine(it)) external++ } }
         }
-        LogFile.w("PosCache", "载入局面缓存：APK 自带 $builtin 条 + 外部文件 $external 条")
+        val nBook = synchronized(map) { map.values.count { it.fromBook } }
+        val nScore = synchronized(map) { map.values.count { it.cp != null || it.mate != null } }
+        LogFile.w(
+            "PosCache",
+            "载入局面缓存：APK 自带 $builtin 条 + 外部文件 $external 条 → 合并后 ${size()} 条" +
+                "（其中棋谱兜底 $nBook 条、有评分 $nScore 条；被更好条目顶掉的 ${builtin + external - size()} 条）"
+        )
     }
 
     private fun putLine(line: String): Boolean {
@@ -59,7 +88,12 @@ object PosCache {
             t[4].toIntOrNull(),
             t[5].split(' ').filter { it.length >= 4 }
         )
-        synchronized(map) { map[t[0]] = e }
+        // 不用无条件覆盖：外部文件后读，里面混着 3260 条没有评分/主变的棋谱条目，
+        // 盖掉引擎库同键的条目会让评分恒为「—」、预判拿不到 knownReply。详见 Entry.fromBook。
+        synchronized(map) {
+            val old = map[t[0]]
+            if (old == null || better(e, old)) map[t[0]] = e
+        }
         return true
     }
 
@@ -73,7 +107,9 @@ object PosCache {
         val k = key(fen)
         synchronized(map) {
             val old = map[k]
-            if (old != null && old.depth >= e.depth) return   // 不拿浅的覆盖深的
+            // 原来这里是 `old.depth >= e.depth` 就退回：棋谱条目 depth=99 恒成立，
+            // 实战搜索结果永远写不进开局，等于开局库把引擎锁死了。改成按 better() 比。
+            if (old != null && !better(e, old)) return
             if (map.size >= MAX && !map.containsKey(k)) {
                 // 满了就丢掉最早的一半，别让文件无限长
                 val it = map.entries.iterator()
