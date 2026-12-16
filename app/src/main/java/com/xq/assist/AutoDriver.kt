@@ -134,8 +134,6 @@ object AutoDriver {
     private var transitRetry = 0
     /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
     private var unexplained = 0
-    /** 从什么时候开始等红方先走（0 = 没在等） */
-    private var redWaitSince = 0L
     /** 上一帧读到的盘面 + 连续读到同一盘面的次数：动画中间帧不算数 */
     private var stableFen = ""
     private var stableCount = 0
@@ -573,11 +571,18 @@ object AutoDriver {
                 // lastFen 为空 = 我们刚启动/刚接手，对手可能已经走完好几步了。
                 // 以前拿开局盘面当基准试一次，结果中途启动时连续 5 帧「无法解释」白等 5 秒
                 // （17:11 实测），而且毫无意义 —— 红方那几步早走完了，开局盘面永远对不上。
-                // 直接以这一帧为基准，轮次交给下面的「将军关系」和「等红方先走」兜底。
+                // 随时介入：直接以这一帧为基准，并且**先按「轮到我方」走一手**。
+                // 真正轮到谁由 JJ 自己校验：真没轮到，点击不生效，verify 立刻翻成「等对手」
+                // （用户实测不变量：只要真轮到我们走，点击从来不会没生效）。
+                // 以前这里把轮次扔给「等红方先走」的 12 秒守卫兜底，执黑中途点自动必干等 12 秒
+                // —— 人机对战里红方（AI）落子极快，用户刚点自动就已经是黑方回合（17:38 实测）。
                 if (lastFen.isEmpty() && !pureOpening) {
-                    LogFile.w(TAG, "无基准，直接以当前盘面为基准：${shot.fen}")
+                    LogFile.w(TAG, "无基准，直接以当前盘面为基准并接手（先按轮到我方试一手）：${shot.fen}")
                     lastFen = shot.fen
-                    turnFor = -1
+                    turnFor = mine
+                    sawOppMove = true   // 认定「中途介入」，不再等对手先走
+                    needOppMove = false
+                    needOppSince = 0L
                     unexplained = 0
                     waitSince = 0L
                 }
@@ -706,33 +711,11 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
-                // 执黑新局：必须先真看到红方走了一步才允许我们动手，否则下一帧读歪就白送一子。
-                // 以前这里写 lastFenMover != Pc.RED，但它每帧都被清成 -1，等于永远成立；
-                // 加上 verify 的「对手已应招」分支漏了 applied++，于是我们自己走完一步后
-                // 又被这条守卫拦住干等 12 秒，超时后连走第二步（17:11 实测：车4进5 → 车4平7）。
-                if (mine == Pc.BLACK && applied == 0 && !sawOppMove) {
-                    stillCount = 0
-                    lastSeenFen = shot.fen
-                    val nowW = System.currentTimeMillis()
-                    if (redWaitSince == 0L) redWaitSince = nowW
-                    if (nowW - redWaitSince < 12000L) {
-                        status("等红方先走")
-                        later(pollMs) { step() }
-                        return@post
-                    }
-                    // 干等 12 秒还没见到红方落子：说明我们启动得晚，红方早就走完了，
-                    // 而旧基准解释不了当前盘面。此时按当前盘面接手（认定轮到我方）。
-                    // 风险是万一真轮到红方，JJ 会拒收这步点击，复查会发现盘面没变并重试，
-                    // 不会把子走错位置。
-                    LogFile.w(TAG, "等红方先走超时 12 秒，按当前盘面接手：${shot.fen}")
-                    redWaitSince = 0L
-                    lastFen = shot.fen
-                    turnFor = mine
-                    sawOppMove = true   // 已经决定接手，别再掉回 12 秒等待的循环
-                    needOppMove = false // 接手就是认定「对手那步早走完了」，硬闸门放行
-                    needOppSince = 0L
-                }
-                redWaitSince = 0L
+                // 旧「执黑新局必须先等红方走一步（12 秒）」守卫已删除：
+                // 开局盘面由上面 turnFor = Pc.RED 兜住（执黑时自然会走「等对手走」分支，不会被抢走）；
+                // 中途介入则已被「无基准」分支直接设成轮到我方，真没轮到由 verify 翻轮次收口。
+                // （旧守卫在执黑中途启动时 applied==0、sawOppMove==false 恒成立，必干等 12 秒；
+                //  17:11 还出现过超时后连走两步：车4进5 → 车4平7。）
                 // 硬闸门：走成一步之后还没见到对手的应招，绝不再走（防「对方没走我却继续下」）。
                 // 这条不依赖任何识别 —— 轮次判定每一条都会被动画/漏拍/误读骗过去，
                 // 只有「我们自己刚走完」这个状态是记账记出来的。
