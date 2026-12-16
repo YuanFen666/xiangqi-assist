@@ -1472,3 +1472,21 @@ if (w > hh) {
 **为什么不「转 90° 再认」**：真横屏时棋盘本身是横着摆的，转完照样认不对，只会从「假网格」变成「另一种假网格」。明确拒帧 + 提示用户转回竖屏才是诚实做法。
 
 备份 `tools/tmp/emu/AutoReader.kt.bak-r32`；APK 2026-12-09 19:31 重建 `BUILD SUCCESSFUL in 1m 2s`。**尚未装机验证**（当时手机未连接）。
+
+
+## 4.6 2026-12-16 r34（0.3.7）：自动定位棋盘 + 标定准星偏移修复
+
+**改动 1：全自动定位棋盘（不用再手点四角）**
+- 引擎新增 `xq.vision.jj.JjAutoGrid`（`engine/src/main/kotlin/xq/vision/jj/JjAutoGrid.kt`）：对整屏帧 `detect(px,w,h)` 找 9×10 格心网格。
+  - 列：每列统计 y∈[0.1h,0.75h] 的暗竖线分（±3 窗口、阈值 12、归一化×100）→ 找峰（minVal 10 / minDist 20）→ 取最强 16 峰、按「任意两峰差 ÷ 格数 k（k=1..8）」聚类（容差 1.5% 峰距）找最常见间距 → 枚举锚点评估命中（9 格 ±4px 内算命中，优先 hit 数、其次 sum 分）→ 最小二乘精修；间距约束 w×0.075..0.125、minHit 7（防锁到 1/2、1/3 子谐波）。
+  - 楚河：对 9 条内列各自在 y∈[0.35h,0.65h] 找最长竖线缺失段（长 60k..170k，k=w/1145），过滤 ≥0.75×最长者取中位，得到楚河上下沿 gLo/gHi 与中线 yr。
+  - 行：在 x∈[x0-0.2dx, x0+8dx+0.2dx] 统计 y∈[0.1h,0.95h] 横线峰（minVal 12 / minDist 25）→ 枚举 d∈[115k,124k]（步 0.25）与 off∈[-2,2]（步 0.5），a0=yr+(off-4.5)d，两轮分配（容差 9→5）**并强制校验 |a+4d-gLo|≤9、|a+5d-gHi|≤9（楚河锚点，防整行错位）**→ 取命中最多、误差最小者。
+  - `JjAutoGridResult(ok,x0,dx,y0,dy,colHits,rowHits,reason)`，`corners()` 返回四角**格心** `[x0,y0, x0+8dx,y0, x0+8dx,y0+9dy, x0,y0+9dy]`（识别器按 u=c/8、v=r/9 双线性插值，见 `JjRecognizer.kt:116`）。
+- 校验：`JjAutoGridCheckKt`（`tools/tmp/emu/gt7.json` + 7 张真机 `.rgba`）——**网格 7/7 与手工标定差 ≤4px（实测 ≤3.4px）；用自动角点直接跑完整引擎（setCorners→learnBoard→process(live=true)）逐格颜色 630/630**，单图定位 17–57ms。`JjVerifyKt` 金标准仍 `VERIFY OK 7/7，84 项全过`。
+- 界面：`FloatPanel.onClick` 未标定时先 `autoCalibrate(c,true)`（抓帧→`JjVision.autoCalibrate`→成功存四角并进入「待学开局」，失败自动退回手动点四角）；菜单加「自动定位棋盘（按当前画面）」按钮；原「重新标定」改名「手动标定（取 4 点）」。自动定位成功会 Toast 提示「请把棋盘摆成开局后再点标定」。
+
+**改动 2：标定准星固定偏移**
+- 根因：`PickView.onTouchEvent` 存的是 `e.rawX/rawY`（屏幕坐标），`onDraw` 直接拿它当视图本地坐标画 —— 浮窗带状态栏/刘海偏移时准星就画歪。
+- 修法：`pts` 存 4 个数 `[rawX, rawY, e.x, e.y]`；onDraw 用 `[2],[3]` 本地坐标画准星与连线；`done()` 仍回传 `[0],[1]` 屏幕坐标（存盘给识别用）。
+
+**发布**：versionCode 9→10 / versionName 0.3.7；`gradle :app:assembleDebug` 成功（30s，`app-debug.apk` 73,044,654 B，debug 签名，和真机已装签名一致）。**尚未真机验证**（手机未连）——剩下只差连手机实测：自动定位 → 学开局 → 识别 → 走棋 → 浮窗准星。

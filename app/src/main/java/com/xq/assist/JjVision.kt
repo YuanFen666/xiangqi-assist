@@ -143,6 +143,25 @@ object JjVision {
         }
     }
 
+    /**
+     * 全自动标定：按当前帧自动找棋盘 9 列 10 行的格心网格，成功就落盘四角（四角格心）。
+     * 只改角点，不学开局底图；调用方仍需让用户摆成开局再点「标定」学底图。
+     */
+    fun autoCalibrate(px: IntArray, w: Int, h: Int): xq.vision.jj.JjAutoGridResult {
+        val r = try {
+            xq.vision.jj.JjAutoGrid.detect(px, w, h)
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "autoCalibrate failed: ${t.message}")
+            return xq.vision.jj.JjAutoGridResult(false, 0.0, 0.0, 0.0, 0.0, 0, 0, "异常 ${t.message}")
+        }
+        if (!r.ok) return r
+        val c = r.corners()
+        val saved = try { setCorners(c) } catch (t: Throwable) {
+            android.util.Log.w(TAG, "autoCalibrate setCorners failed: ${t.message}"); false
+        }
+        return if (saved) r else xq.vision.jj.JjAutoGridResult(false, r.x0, r.dx, r.y0, r.dy, r.colHits, r.rowHits, "保存四角失败")
+    }
+
     /** D2 标定用：开局点「标定」后拿一帧调这里学模板（返回 learned/ok 等由界面判成功与否）。 */
     fun learnFrom(px: IntArray, w: Int, h: Int): JjLearnResult {
         ensure()

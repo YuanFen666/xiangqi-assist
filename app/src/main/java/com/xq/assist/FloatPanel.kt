@@ -1048,9 +1048,75 @@ object Calib {
         val c = ctx.applicationContext
         if (overlay != null || learning) return
         when {
-            !JjVision.hasCorners() -> startPick(c)
+            !JjVision.hasCorners() -> autoCalibrate(c, true)
             isPending(c) -> learnNow(c)
             else -> showMenu(c)
+        }
+    }
+
+    /**
+     * 全自动定位棋盘：抓一帧 → JjVision.autoCalibrate（识别 9×10 网格，直接落盘四角）→ 进入「待学开局」。
+     * fallbackPick=true 时失败自动退回手动点四角；菜单里重找时传 false，失败只提示。
+     */
+    fun autoCalibrate(ctx: Context, fallbackPick: Boolean) {
+        val c = ctx.applicationContext
+        if (learning) return
+        val ok = canOverlay(c)
+        if (!ok && !fallbackPick) {
+            Toast.makeText(c, "请先给「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        learning = true
+        HintBus.plain("正在自动定位棋盘…")
+        FloatHost.forceHide()
+        AutoReader.grabBitmap { bmp ->
+            if (bmp == null) {
+                main.post {
+                    learning = false
+                    FloatHost.resume()
+                    HintBus.plain("取帧失败：请确认截屏权限和屏幕常亮，再试一次")
+                    Toast.makeText(c, "取帧失败，请稍后再点「标定」", Toast.LENGTH_LONG).show()
+                    notifyChanged()
+                    if (fallbackPick) startPick(c)
+                }
+                return@grabBitmap
+            }
+            Thread {
+                var good = false
+                var msg = "自动定位失败"
+                try {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val px = IntArray(w * h)
+                    bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    try { bmp.recycle() } catch (t: Throwable) { }
+                    val r = JjVision.autoCalibrate(px, w, h)
+                    good = r.ok
+                    msg = if (good) {
+                        "已自动定位棋盘（格距 ${"%.1f".format(r.dx)}×${"%.1f".format(r.dy)}px）。请把棋盘摆成开局后再点「标定」学习开局底图"
+                    } else {
+                        "自动定位失败（${r.reason}）" + if (fallbackPick) "，改手动点四角" else "：请让棋子棋盘完整可见再试"
+                    }
+                    LogFile.w(
+                        TAG,
+                        "autoCalibrate ok=${r.ok} reason=${r.reason} x0=${r.x0} dx=${r.dx} y0=${r.y0} dy=${r.dy} col=${r.colHits} row=${r.rowHits}"
+                    )
+                } catch (t: Throwable) {
+                    msg = "自动定位异常：${t.message}"
+                    LogFile.w(TAG, "autoCalibrate 异常：$t")
+                }
+                val goodFinal = good
+                main.post {
+                    learning = false
+                    FloatHost.resume()
+                    if (goodFinal) setPending(c, true)
+                    HintBus.plain(msg)
+                    Toast.makeText(c, msg, Toast.LENGTH_LONG).show()
+                    notifyChanged()
+                    if (!goodFinal && fallbackPick) startPick(c)
+                }
+            }.apply { name = "xq-calib-auto"; isDaemon = true }.start()
+            Unit
         }
     }
 
@@ -1283,7 +1349,7 @@ object Calib {
             setPadding(0, dp(3), 0, dp(3))
         }
         card.addView(tv("棋盘标定：${status(c)}", 15f, "#FFFFD54F", true))
-        card.addView(tv("学习开局：把棋盘摆成开局后点它，抓当前帧学底图\n重新标定：依次点棋盘 左上→右上→右下→左下 四角\n清除标定：删掉已存的四角", 12f, "#FFC8CCD0"))
+        card.addView(tv("学习开局：把棋盘摆成开局后点它，抓当前帧学底图\n自动定位：按当前画面自动找棋盘（竖线+楚河+横线）\n手动标定：依次点棋盘 左上→右上→右下→左下 四角\n清除标定：删掉已存的四角", 12f, "#FFC8CCD0"))
         fun btn(label: String, on: () -> Unit): TextView = TextView(c).apply {
             text = label
             textSize = 14f
@@ -1301,7 +1367,8 @@ object Calib {
             setOnClickListener { removeOverlay(); on() }
         }
         card.addView(btn("学习开局（当前帧）") { learnNow(c) })
-        card.addView(btn("重新标定（取 4 点）") { startPick(c) })
+        card.addView(btn("自动定位棋盘（按当前画面）") { autoCalibrate(c, false) })
+        card.addView(btn("手动标定（取 4 点）") { startPick(c) })
         card.addView(btn("清除标定") { clear(c) })
         card.addView(btn("导出日志") { LogExport.share(c) })
         card.addView(btn("取消") { notifyChanged() })
@@ -1380,11 +1447,11 @@ object Calib {
                 canvas.drawText(orderTxt[i], w / 2f - 86f * d + i * 48f * d, base, orderPaint)
             }
             for (i in 0 until pts.size - 1) {
-                canvas.drawLine(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], link)
+                canvas.drawLine(pts[i][2], pts[i][3], pts[i + 1][2], pts[i + 1][3], link)
             }
             for (i in pts.indices) {
-                val x = pts[i][0]
-                val y = pts[i][1]
+                val x = pts[i][2]
+                val y = pts[i][3]
                 canvas.drawCircle(x, y, 14f * d, fill)
                 canvas.drawCircle(x, y, 14f * d, stroke)
                 canvas.drawLine(x - 22f * d, y, x + 22f * d, y, stroke)
@@ -1395,7 +1462,8 @@ object Calib {
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-                pts.add(floatArrayOf(e.rawX, e.rawY))
+                // [0..1] 屏幕坐标（存盘给识别用）；[2..3] 视图本地坐标（画准星用，避免浮窗带状态栏偏移时画歪）
+                pts.add(floatArrayOf(e.rawX, e.rawY, e.x, e.y))
                 invalidate()
                 val n = pts.size
                 if (n >= 4) {
