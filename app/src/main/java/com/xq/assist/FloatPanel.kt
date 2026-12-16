@@ -1303,6 +1303,7 @@ object Calib {
         card.addView(btn("学习开局（当前帧）") { learnNow(c) })
         card.addView(btn("重新标定（取 4 点）") { startPick(c) })
         card.addView(btn("清除标定") { clear(c) })
+        card.addView(btn("导出日志") { LogExport.share(c) })
         card.addView(btn("取消") { notifyChanged() })
         val cw = (c.resources.displayMetrics.widthPixels - dp(32)).coerceAtMost(dp(320)).coerceAtLeast(dp(200))
         val root = FrameLayout(c).apply {

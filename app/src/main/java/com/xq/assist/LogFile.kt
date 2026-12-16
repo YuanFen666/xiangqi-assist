@@ -28,7 +28,12 @@ object LogFile {
             val d = dir ?: return
             if (!d.exists()) d.mkdirs()
             val f = java.io.File(d, "xq.log")
-            if (f.length() > 1_500_000L) f.delete()
+            if (f.length() > 1_500_000L) {
+                // 轮转：旧的留一份 xq.log.1，导出日志时会两份都带上
+                val old = java.io.File(d, "xq.log.1")
+                old.delete()
+                f.renameTo(old)
+            }
             f.appendText("${System.currentTimeMillis()} $tag $msg\n")
         } catch (t: Throwable) {
         }

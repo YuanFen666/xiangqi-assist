@@ -1,0 +1,137 @@
+package com.xq.assist
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 日志导出：把落盘的 xq.log（以及轮转出来的 xq.log.1）加上设备/版本/标定状态，
+ * 复制到 cacheDir/updates/（FileProvider 已暴露该目录），然后拉起系统分享面板，
+ * 可以直接发微信/QQ/邮件，或存到文件管理器。
+ */
+object LogExport {
+
+    private const val TAG = "LogExport"
+    private const val MAX_BODY = 1_200_000   // 正文最多带 1.2MB，避免分享出去太大
+
+    /** 生成导出文件；失败返回 null */
+    fun build(ctx: Context): File? {
+        return try {
+            val c = ctx.applicationContext
+            val dir = File(c.cacheDir, "updates").apply { mkdirs() }
+            // 只保留本次导出，旧的删掉
+            dir.listFiles { f -> f.name.startsWith("xq-log-") && f.name.endsWith(".txt") }
+                ?.forEach { it.delete() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val out = File(dir, "xq-log-$stamp.txt")
+            val base = c.getExternalFilesDir(null)
+            val cur = File(base, "xq.log")
+            val old = File(base, "xq.log.1")
+
+            val sb = StringBuilder()
+            sb.append("=== 象棋助手日志导出 ===\n")
+            sb.append("导出时间: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())).append('\n')
+            sb.append("版本: ").append(UpdateChecker.currentVersion(c)).append(" (code ").append(versionCode(c)).append(")\n")
+            sb.append("机型: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(", Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
+            val dm = c.resources.displayMetrics
+            sb.append("屏幕: ").append(dm.widthPixels).append('x').append(dm.heightPixels).append(" density=").append(dm.density).append('\n')
+            try {
+                sb.append("标定: hasCorners=").append(JjVision.hasCorners())
+                    .append(" flipped=").append(JjVision.flipped())
+                    .append(" ").append(Calib.status(c)).append('\n')
+            } catch (t: Throwable) {
+                sb.append("标定: 读取失败 ").append(t).append('\n')
+            }
+            sb.append("日志文件: ").append(cur.absolutePath)
+                .append(" 当前=").append(if (cur.exists()) cur.length() else -1)
+                .append(" 上一份=").append(if (old.exists()) old.length() else -1).append('\n')
+            sb.append("=== 日志正文 ===\n")
+
+            val body = StringBuilder()
+            if (old.exists()) body.append(tailOf(old, MAX_BODY / 2))
+            if (cur.exists()) body.append(tailOf(cur, MAX_BODY - body.length.coerceAtMost(MAX_BODY)))
+            if (body.isEmpty()) body.append("(日志文件不存在)\n")
+            sb.append(body)
+
+            out.writeText(sb.toString(), Charsets.UTF_8)
+            out
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "build 失败：$t")
+            null
+        }
+    }
+
+    /** 拉起系统分享面板 */
+    fun share(ctx: Context) {
+        val c = ctx.applicationContext
+        val f = build(c)
+        if (f == null) {
+            Toast.makeText(c, "导出失败：读不到日志", Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(c, "${c.packageName}.updates", f)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "象棋助手日志 " + UpdateChecker.currentVersion(c))
+                putExtra(Intent.EXTRA_TEXT, "象棋助手日志（${f.name}）")
+                clipData = ClipData.newUri(c.contentResolver, "xq-log", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(send, "导出日志").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            c.startActivity(chooser)
+            LogFile.w(TAG, "导出日志：${f.name} ${f.length()} 字节")
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "分享失败：$t")
+            Toast.makeText(c, "导出失败：" + t.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** 只取文件尾部 maxBytes 字节，按行对齐 */
+    private fun tailOf(f: File, maxBytes: Int): String {
+        return try {
+            val len = f.length()
+            val skip = (len - maxBytes).coerceAtLeast(0L)
+            val bytes = java.io.ByteArrayOutputStream()
+            f.inputStream().use { input ->
+                var toSkip = skip
+                while (toSkip > 0) {
+                    val n = input.skip(toSkip)
+                    if (n <= 0) break
+                    toSkip -= n
+                }
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    bytes.write(buf, 0, n)
+                }
+            }
+            val text = String(bytes.toByteArray(), Charsets.UTF_8)
+            if (skip > 0) text.substringAfter('\n', text) else text
+        } catch (t: Throwable) {
+            "(读取 ${f.name} 失败：$t)\n"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCode(ctx: Context): Long {
+        return try {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+        } catch (t: Throwable) {
+            0L
+        }
+    }
+}
