@@ -3,6 +3,7 @@ package com.xq.assist
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import xq.Engine
 import xq.Notation
 import xq.Pc
@@ -221,6 +222,16 @@ object AutoDriver {
 
     fun start(ctx: Context) {
         if (running) return
+        // 无障碍没连着就别起循环了：截屏全靠它，起了也只会读屏失败。
+        // 以前这里不检查，读屏会挂起等 60 秒，用户看到的就是「点自动卡住、浮窗点了没反应」。
+        if (AutoTapService.current() == null) {
+            val msg = "无障碍服务未连接：请到系统设置 → 无障碍 → 已安装的服务 → 象棋助手 重新开启，再点「自动」"
+            LogFile.w(TAG, "start() 中止：$msg")
+            status(msg)
+            HintBus.plain(msg)
+            Toast.makeText(ctx.applicationContext, msg, Toast.LENGTH_LONG).show()
+            return
+        }
         ctxRef = ctx.applicationContext
         AutoReader.resetCache()
         AutoReader.loadSkin(ctx)
@@ -304,7 +315,7 @@ object AutoDriver {
         val thinking = t0 > 0L && now - t0 > 25000L
         LogFile.w(
             TAG,
-            "心跳 状态=$beatNote 空闲=${idle}ms lastFen=${lastFen.take(24)} 思考超时=$thinking"
+            "心跳 状态=$beatNote 空闲=${idle}ms lastFen=${lastFen.take(24)} 思考超时=$thinking 无障碍=${AutoTapService.current() != null}"
         )
         // 读屏卡住超过 12 秒：浮窗会一直隐藏着，这里强制把它放回来，别让界面看起来像死了
         if (AutoReader.stuckMs() > 12000L) {
@@ -376,8 +387,11 @@ object AutoDriver {
                     //  ③ 没找到棋盘 —— 识别侧的问题，多半是浮窗压着棋盘 / 弹窗 / 结算页。
                     //     下一帧无条件把浮窗藏起来再试，重试间隔也放短。
                     if (detail.startsWith("无障碍")) {
-                        status("读屏失败：$detail（重试没用，先停下）")
+                        val msg = "读屏失败：$detail（重试没用，先停下）。请到系统设置 → 无障碍 → 已安装的服务 → 象棋助手 重新开启"
+                        LogFile.w(TAG, msg)
+                        HintBus.plain(msg)
                         stop()
+                        status(msg)
                         return@post
                     }
                     if (detail.startsWith("未标定")) {

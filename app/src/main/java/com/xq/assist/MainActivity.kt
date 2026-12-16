@@ -508,6 +508,14 @@ fun App() {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } catch (e: Exception) {
                         }
+                    } else if (!on && AutoTapService.current() == null) {
+                        // 自动没起来是因为无障碍服务没连着（不是用户点了关闭）
+                        gc.message = "无障碍服务未连接：请到设置里重新开启象棋助手无障碍"
+                        try {
+                            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (e: Exception) {
+                        }
                     } else {
                         gc.message = if (on) "已开启自动落子" else "已关闭自动落子"
                     }

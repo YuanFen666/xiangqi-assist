@@ -1069,17 +1069,24 @@ object Calib {
         learning = true
         HintBus.plain("正在自动定位棋盘…")
         FloatHost.forceHide()
-        AutoReader.grabBitmap { bmp ->
+        AutoReader.grabBitmapEx { bmp, why ->
             if (bmp == null) {
                 main.post {
                     learning = false
                     FloatHost.resume()
-                    HintBus.plain("取帧失败：请确认截屏权限和屏幕常亮，再试一次")
-                    Toast.makeText(c, "取帧失败，请稍后再点「标定」", Toast.LENGTH_LONG).show()
                     notifyChanged()
+                    if (why == "无障碍服务未连接") {
+                        // 无障碍掉线时抓不了帧，退回手动点四角也没意义（学开局同样要抓帧）
+                        val msg = "取帧失败：无障碍服务未连接。请到系统设置 → 无障碍 → 已安装的服务 → 象棋助手 重新开启后再点「标定」"
+                        HintBus.plain(msg)
+                        Toast.makeText(c, "无障碍服务未连接，先重新开启无障碍", Toast.LENGTH_LONG).show()
+                        return@post
+                    }
+                    HintBus.plain("取帧失败（$why）：请确认屏幕常亮，再试一次")
+                    Toast.makeText(c, "取帧失败（$why），请稍后再点「标定」", Toast.LENGTH_LONG).show()
                     if (fallbackPick) startPick(c)
                 }
-                return@grabBitmap
+                return@grabBitmapEx
             }
             Thread {
                 var good = false
@@ -1270,15 +1277,19 @@ object Calib {
         HintBus.plain("正在抓帧学习开局底图…")
         // 不让浮窗进入画面：先无条件藏起来，抓完（grabBitmap 的 fin 或下面兜底）再 resume()。
         FloatHost.forceHide()
-        AutoReader.grabBitmap { bmp ->
+        AutoReader.grabBitmapEx { bmp, why ->
             if (bmp == null) {
                 main.post {
                     learning = false
                     FloatHost.resume()
-                    HintBus.plain("取帧失败：请确认无障碍已开、屏幕常亮，再点「标定」")
-                    Toast.makeText(c, "取帧失败，请稍后再点「标定」", Toast.LENGTH_LONG).show()
+                    val msg = if (why == "无障碍服务未连接")
+                        "取帧失败：无障碍服务未连接。请到系统设置 → 无障碍 → 已安装的服务 → 象棋助手 重新开启后再点「标定」"
+                    else
+                        "取帧失败（$why）：请确认屏幕常亮，再点「标定」"
+                    HintBus.plain(msg)
+                    Toast.makeText(c, msg, Toast.LENGTH_LONG).show()
                 }
-                return@grabBitmap
+                return@grabBitmapEx
             }
             Thread {
                 var ok = false

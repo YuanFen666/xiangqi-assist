@@ -69,7 +69,7 @@ object LogExport {
         }
     }
 
-    /** 拉起系统分享面板 */
+    /** 拉起系统分享面板。正文同时塞进 EXTRA_TEXT（有的接收方只读文本，拿不到文件附件），并另存一份到「下载」目录。 */
     fun share(ctx: Context) {
         val c = ctx.applicationContext
         val f = build(c)
@@ -77,13 +77,14 @@ object LogExport {
             Toast.makeText(c, "导出失败：读不到日志", Toast.LENGTH_LONG).show()
             return
         }
+        val saved = saveToDownloads(c, f)
         try {
             val uri = FileProvider.getUriForFile(c, "${c.packageName}.updates", f)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "象棋助手日志 " + UpdateChecker.currentVersion(c))
-                putExtra(Intent.EXTRA_TEXT, "象棋助手日志（${f.name}）")
+                putExtra(Intent.EXTRA_TEXT, shareText(f))
                 clipData = ClipData.newUri(c.contentResolver, "xq-log", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -91,10 +92,45 @@ object LogExport {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             c.startActivity(chooser)
-            LogFile.w(TAG, "导出日志：${f.name} ${f.length()} 字节")
+            LogFile.w(TAG, "导出日志：${f.name} ${f.length()} 字节" + (if (saved != null) "，已存 $saved" else ""))
+            if (saved != null) Toast.makeText(c, "日志已存到 $saved（分享文本里也带了一份）", Toast.LENGTH_LONG).show()
         } catch (t: Throwable) {
             LogFile.w(TAG, "分享失败：$t")
             Toast.makeText(c, "导出失败：" + t.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** 分享文本：文件头信息 + 日志尾部约 12k 字符，纯文本渠道也能直接看到内容。 */
+    private fun shareText(f: File): String {
+        return try {
+            val all = f.readText(Charsets.UTF_8)
+            val tail = if (all.length <= 12000) all else all.substring(all.length - 12000)
+            "象棋助手日志（${f.name}）\n" + tail
+        } catch (t: Throwable) {
+            "象棋助手日志（${f.name}）"
+        }
+    }
+
+    /** 另存一份到公共「下载」目录（Android 10+ 走 MediaStore，不需要存储权限）；失败返回 null。 */
+    private fun saveToDownloads(ctx: Context, f: File): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return try {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val cr = ctx.contentResolver
+            val uri = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return null
+            cr.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            cv.clear()
+            cv.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            cr.update(uri, cv, null, null)
+            "下载/${f.name}"
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "存下载目录失败：$t")
+            null
         }
     }
 

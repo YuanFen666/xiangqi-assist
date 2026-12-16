@@ -153,11 +153,13 @@ class AutoTapService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        LogFile.w("AutoTapService", "无障碍服务销毁（onDestroy）")
         main.removeCallbacks(pollRunnable)
         super.onDestroy()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        LogFile.w("AutoTapService", "无障碍服务断开（onUnbind）：inst 清空，浮窗保留")
         inst = null
         main.removeCallbacks(pollRunnable)
         AutoPlayer.attach(null)
@@ -279,7 +281,9 @@ class AutoTapService : AccessibilityService() {
         runCatching { dispatchGesture(g, null, null) }
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        LogFile.w("AutoTapService", "无障碍服务被中断（onInterrupt）")
+    }
 
     /** 当前前台包名（缓存值，不碰窗口树——主线程调用它是安全的） */
     fun fgPackage(): String = lastPkg

@@ -52,26 +52,33 @@ object AutoReader {
     private var lastW = 0
     private var lastH = 0
 
-    private var svcWaitCb: ((Shot?, String) -> Unit)? = null
-    private var svcWaitStart = 0L
-    private var svcWaitN = 0
-
     /** D2/界面标定入口：抓一帧（不读盘），交给 JjVision.learnFrom。 */
     fun grabBitmap(onDone: (Bitmap?) -> Unit) {
-        val svc = AutoTapService.current() ?: run { onDone(null); return }
+        grabBitmapEx { b, _ -> onDone(b) }
+    }
+
+    /** 同上，多带回失败原因：无障碍服务未连接 / 抓屏超时 / 抓屏失败。 */
+    fun grabBitmapEx(onDone: (Bitmap?, String) -> Unit) {
+        val svc = AutoTapService.current()
+        if (svc == null) {
+            mainH.post { onDone(null, "无障碍服务未连接") }
+            return
+        }
         FloatHost.pause()
-        val h = Handler(Looper.getMainLooper())
+        val h = mainH
         val done = AtomicBoolean(false)
-        fun fin(b: Bitmap?) {
+        fun fin(b: Bitmap?, why: String) {
             if (!done.compareAndSet(false, true)) return
             h.post {
                 try { FloatHost.resume() } catch (_: Throwable) {}
-                onDone(b)
+                onDone(b, why)
             }
         }
-        h.postDelayed({ fin(null) }, 9000L)
+        h.postDelayed({ fin(null, "抓屏超时") }, 9000L)
         h.postDelayed({
-            try { svc.shoot { bmp -> fin(bmp) } } catch (_: Throwable) { fin(null) }
+            try {
+                svc.shoot { bmp -> fin(bmp, if (bmp == null) "抓屏失败" else "") }
+            } catch (_: Throwable) { fin(null, "抓屏失败") }
         }, 120L)
     }
 
@@ -144,24 +151,6 @@ object AutoReader {
 
     private fun retryGap(attempt: Int): Long = BLACK_GAP_MS shl attempt.coerceIn(0, 2)
 
-    private val svcPoller = object : Runnable {
-        override fun run() {
-            val cb = svcWaitCb ?: return
-            if (AutoTapService.current() != null) {
-                svcWaitCb = null
-                readOnce(appCtx, cb)
-                return
-            }
-            if (System.currentTimeMillis() - svcWaitStart > 60_000L) {
-                svcWaitCb = null
-                cb(null, "无障碍服务未开启")
-                return
-            }
-            svcWaitN++
-            mainH.postDelayed(this, 1000L)
-        }
-    }
-
     /**
      * 读一帧。onResult(shot, detail)：
      * detail 为 "ok"/"读稳" 等见下方 — 失败文本："正在读"、"无障碍服务未开启"、"未标定角点，请先点标定"、
@@ -183,11 +172,24 @@ object AutoReader {
         if (!JjVision.hasCorners()) { onResult(null, "未标定角点，请先点标定"); return }
         val svc = AutoTapService.current()
         if (svc == null) {
-            if (svcWaitCb != null) { onResult(null, "正在读"); return }
-            svcWaitCb = onResult
-            svcWaitStart = System.currentTimeMillis()
-            svcWaitN = 0
-            h.postDelayed(svcPoller, 1000L)
+            // 无障碍服务没连着：最多等 3 秒看它会不会自己连回来，然后如实回「无障碍服务未开启」。
+            // 以前这里把唯一回调挂起等 60 秒，期间其它调用方一律只收到「正在读」——
+            // 界面看起来就是「点自动卡住、点浮窗按钮全都没反应」。
+            val waitStart = System.currentTimeMillis()
+            val tick = object : Runnable {
+                override fun run() {
+                    if (AutoTapService.current() != null) {
+                        readOnce(c, onResult)
+                        return
+                    }
+                    if (System.currentTimeMillis() - waitStart > 3000L) {
+                        onResult(null, "无障碍服务未开启")
+                        return
+                    }
+                    mainH.postDelayed(this, 250L)
+                }
+            }
+            mainH.postDelayed(tick, 250L)
             return
         }
 
