@@ -1492,3 +1492,22 @@ if (w > hh) {
 **发布**：versionCode 9→10 / versionName 0.3.7；`gradle :app:assembleDebug` 成功（30s，`app-debug.apk` 73,044,654 B，debug 签名，和真机已装签名一致）。**尚未真机验证**（手机未连）——剩下只差连手机实测：自动定位 → 学开局 → 识别 → 走棋 → 浮窗准星。
 
 **升级迁移**：`JjVision.attach` 里加了 `migrateOldCorners`——prefs `jj_vision.jj_ver` < 10 时清掉旧 `jj_corners`。因为 0.3.6 及以前的手动标定准星画歪过，旧四角可能不准；首次跑 0.3.7 会回到「未标定」，点标定即走自动定位。第二次打包后 APK 73,267,707 B（`BUILD SUCCESSFUL in 21s`）。
+
+## 4.7 2026-12-16 r35（0.3.8）：真机「只走一步」修复 + 本机模板学习
+
+**问题**（用户 16:00 反馈 + 三张真机截图：开局 / 第一手 / 应招）：装机实测后开局能学、盘面能出、第一手能走，但对手应招后识别不再落地，只走了一步。
+
+**根因**：在 `JjEngine.kt` `process` 的逐格去抖循环里，某格连续 8 帧被判「变了」并接受新值（`streak >= 8` 分支写 `mergedCodes[sm] = raw`）后，下一帧该格又被退回 `prevCodes[sm]`（= 上一版 `stableCodes`，因为盘面一直没落地，它一直是旧值/0）。于是合并码在「旧值 ↔ 新值」之间来回跳，`codesHash` 每帧都变，`codesStable` 永远到不了 2，`codesSettled` 永远 false —— 开局和第一手能落地，是因为那时整盘还没进过门槛；应招帧（r7c6 黑馬 置信度 0.35 < 门槛 0.55）永远落不了地。
+
+**修复**（`JjEngine.kt` 的 `streak >= 8` 分支）：接受新值那一帧加一行 `prevCodes[sm] = raw`，把新值同时写回「上一稳定值」数组（`prevCodes` 就是 `stableCodes` 的引用）。合并码不再回跳，真机三帧回放全部落地。
+
+**本机模板学习**（`JjRecognizer.kt` 新增 `learnTemplatesFromOpening(stats, startMap, flippedNow, clsCodes)`；`JjEngine.learnBoard` 在 `verifyDiff <= 8` 核对通过后调用）：用开局帧里与开局表一致的 31 格棋子（红炮已走到 (2,4)，跳过）生成额外模板，追加到内置 86 个模板之后（不改内置），本机真机：`tpl=117`，z 置信度从 0.27~0.55 抬到 0.57~0.64（多数格 0.96~1.00）。
+
+**试过并撤掉**：`matchCell` 里加模板平移容错（±2px 偏移搜索）。它会把金标准 15 项弄挂（phone1 CONF[0]、phone2 CLASS[7]、phone3 codes[85]、SEQ/PHOTO 的 recognized 等），且对真机 r7c6 无效（置信度只到 0.35）。已完全删除，未保留。
+
+**回归验证**（全部离线，未连手机）：
+- `JjVerifyKt`：`VERIFY OK 7/7，84 项全过`（exit 0）
+- `JjAutoGridCheckKt`：自动定位 `7/7`，自动角点整盘颜色 `630/630`，总耗时 `1365ms`
+- `JjUserCheckKt`（你发的三张真机截图回放）：open#3 / move#3 / reply#4 全部 `codesValid=true codesSettled=true stable=true`；应招帧 `engineFen='r1bakab1r/9/1cn3nc1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C1N2/9/RNBAKABR1 b - - 0 1'`（黑馬 (2,2)(2,6)、红俥从 (9,8) 到 (9,7)、红傌 (7,6)，已对 reply_board.png 逐格核对一致）
+
+**发布**：versionCode 10→11 / versionName `0.3.8`；`gradle :app:assembleDebug` 成功，APK `73,052,902 B`，sha256 `450b747014aed0750405fef27055c17810a357c8b1b9a445c12fbf6d1bb3d9af`；发布目录 `tools/tmp/rel038/`（APK + .sha256 + notes.md）。**尚未真机验证**（手机未连）——只剩装机实测：自动定位 → 学开局 → 走一步 → 等对手应招 → 看是否继续出招。

@@ -154,6 +154,13 @@ class JjEngine {
         val got = if (flippedNow) JjCodes.flipCodes(clsV.codes) else clsV.codes
         val verifyDiff = JjCodes.compare(got, startMap)
         val ok = verifyDiff <= 8
+        // 开局核对通过后，用这一帧里与开局表一致的棋子学本机模板（适配本机分辨率/主题）
+        if (ok) {
+            try {
+                rec.learnTemplatesFromOpening(stats, startMap, flippedNow, clsV.codes)
+            } catch (_: Exception) {
+            }
+        }
 
         val learned = rec.bgModel != null
         val warmTh = if (rec.bgModel != null) rec.bgModel!!.warmThreshold else -1f
@@ -286,6 +293,9 @@ class JjEngine {
                     // 连续 8 帧都不确定，就接受新值，免得永远卡在旧局面上
                     mergedCodes[sm] = raw
                     lowStreak!![sm] = 0
+                    // ★ 同时写回「上一稳定值」，否则下一帧又会退回旧值：合并码在 旧/新 之间来回跳，
+                    //   哈希永远不稳定 → codesSettled 到不了 2 → 真机回复帧永远不落地（只走一步）。
+                    prevCodes[sm] = raw
                 } else {
                     mergedCodes[sm] = prevCodes[sm]
                 }

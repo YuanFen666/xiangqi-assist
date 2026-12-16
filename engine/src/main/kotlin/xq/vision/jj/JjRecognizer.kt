@@ -52,10 +52,15 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
     val patchWeights: FloatArray
 
     /** key -> 归一化模板列表；key 按 1..14 升序（JS for-in 对整数键按数值升序） */
-    private val templates: LinkedHashMap<String, List<JjTpl>>
-    private val templateKeys: List<String>
+    private var templates: LinkedHashMap<String, List<JjTpl>>
+    private var templateKeys: List<String>
 
     val templateCount: Int
+        get() = templateKeys.sumOf { templates[it]!!.size }
+
+    /** 内置模板（从 JjTemplates 来），本机学到的模板只追加不改它 */
+    private val builtinTemplates: LinkedHashMap<String, List<JjTpl>>
+    private var learnedTplCount = 0
 
     init {
         val pw = JjTemplates.PW
@@ -86,15 +91,53 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         }
         val ordered = LinkedHashMap<String, List<JjTpl>>()
         val keys = raw.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
-        var cnt = 0
         for (k in keys) {
-            val l = raw[k]!!
-            ordered[k] = l
-            cnt += l.size
+            ordered[k] = raw[k]!!
         }
+        builtinTemplates = ordered
         templates = ordered
         templateKeys = keys
-        templateCount = cnt
+    }
+
+    /**
+     * 用开局帧里「与开局表一致」的格子学本机模板（适配本机分辨率/主题/JPEG 压缩）。
+     * stats 下标是屏幕格序；flippedNow 时屏幕 (r,c) 对应标准开局格 (9-r, 8-c)。
+     * 只学 clsCodes[sq] == 开局表[标准格] 的棋子，避免把已走动的子学成开局位置的模板。
+     * 返回本次学到的模板数。
+     */
+    fun learnTemplatesFromOpening(
+        stats: Array<JjSample>, startMap: IntArray, flippedNow: Boolean, clsCodes: IntArray
+    ): Int {
+        val learned = LinkedHashMap<String, MutableList<JjTpl>>()
+        var cnt = 0
+        for (sq in 0 until 90) {
+            val r = sq / 9
+            val c = sq % 9
+            val std = if (flippedNow) (9 - r) * 9 + (8 - c) else sq
+            val code = if (std in startMap.indices) startMap[std] else 0
+            if (code == 0) continue
+            if (clsCodes.size <= sq || clsCodes[sq] != code) continue
+            val s = stats[sq]
+            val pw = s.patchW ?: continue
+            val pr = s.patchR ?: continue
+            val pi = s.patchI ?: continue
+            val nw = normalizePatch(pw) ?: continue
+            val nr = normalizePatch(pr) ?: continue
+            val ni = normalizePatch(pi) ?: continue
+            learned.getOrPut(code.toString()) { ArrayList() }.add(JjTpl(code.toString(), nw, nr, ni))
+            cnt++
+        }
+        if (cnt == 0) return 0
+        val merged = LinkedHashMap<String, MutableList<JjTpl>>()
+        for (k in builtinTemplates.keys) merged[k] = ArrayList(builtinTemplates[k]!!)
+        for ((k, l) in learned) merged.getOrPut(k) { ArrayList() }.addAll(l)
+        val keys = merged.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
+        val ordered = LinkedHashMap<String, List<JjTpl>>()
+        for (k in keys) ordered[k] = merged[k]!!
+        templates = ordered
+        templateKeys = keys
+        learnedTplCount = cnt
+        return cnt
     }
 
     /** bundle.js setScoreMode 语义：'mass' / 'mass:0.70' / 'dot' / 'f1' */
