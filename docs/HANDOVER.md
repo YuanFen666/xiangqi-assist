@@ -1490,3 +1490,5 @@ if (w > hh) {
 - 修法：`pts` 存 4 个数 `[rawX, rawY, e.x, e.y]`；onDraw 用 `[2],[3]` 本地坐标画准星与连线；`done()` 仍回传 `[0],[1]` 屏幕坐标（存盘给识别用）。
 
 **发布**：versionCode 9→10 / versionName 0.3.7；`gradle :app:assembleDebug` 成功（30s，`app-debug.apk` 73,044,654 B，debug 签名，和真机已装签名一致）。**尚未真机验证**（手机未连）——剩下只差连手机实测：自动定位 → 学开局 → 识别 → 走棋 → 浮窗准星。
+
+**升级迁移**：`JjVision.attach` 里加了 `migrateOldCorners`——prefs `jj_vision.jj_ver` < 10 时清掉旧 `jj_corners`。因为 0.3.6 及以前的手动标定准星画歪过，旧四角可能不准；首次跑 0.3.7 会回到「未标定」，点标定即走自动定位。第二次打包后 APK 73,267,707 B（`BUILD SUCCESSFUL in 21s`）。

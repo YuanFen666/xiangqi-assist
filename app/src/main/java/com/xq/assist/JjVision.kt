@@ -17,6 +17,8 @@ object JjVision {
     private const val TAG = "JjVision"
     private const val PREF = "jj_vision"
     private const val KEY = "jj_corners"
+    private const val KEY_VER = "jj_ver"
+    private const val VER = 10
 
     private val lock = Any()
     private val engineLock = Any()
@@ -31,7 +33,22 @@ object JjVision {
         synchronized(lock) {
             if (appCtx === app && corners != null) return
             appCtx = app
+            migrateOldCorners(app)
             if (corners == null) loadLocked(app)
+        }
+    }
+
+    /**
+     * 0.3.6 及以前手动标定时准星用屏幕坐标画在视图本地坐标上（浮窗带偏移时会画歪），那时存下的四角可能不准。
+     * 首次跑 0.3.7 时清掉旧角点，让用户重新走「自动定位」。
+     */
+    private fun migrateOldCorners(app: Context) {
+        try {
+            val p = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            if (p.getInt(KEY_VER, 0) < VER) {
+                p.edit().remove(KEY).putInt(KEY_VER, VER).apply()
+            }
+        } catch (_: Throwable) {
         }
     }
 
