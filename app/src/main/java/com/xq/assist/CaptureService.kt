@@ -17,10 +17,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import xq.vision.BoardVision
+import xq.vision.BoardGrid
 
 /**
- * 屏幕抓取服务：用 MediaProjection 取一帧，交给 BoardVision 认盘。
+ * 屏幕抓取服务：用 MediaProjection 取一帧，交给 JjVision（xq.vision.jj.JjEngine）认盘。
  * 结果通过 [Listener] 回传（主线程）。
  */
 class CaptureService : Service() {
@@ -33,11 +33,12 @@ class CaptureService : Service() {
         var listener: Listener? = null
         /** 连续读屏：不停 VirtualDisplay，每 1 秒处理一帧，盘面变了才回调 */
         var continuous = false
-        /** 最近一次识别出的网格：x0, dx, y0, dy */
-        var lastGrid: xq.vision.BoardVision.Grid? = null
+        /** 最近一次识别出的网格（屏幕列行 + flipped） */
+        var lastGrid: BoardGrid? = null
         var lastFen: String? = null
         const val CH_ID = "xq_capture"
         const val NOTI_ID = 41
+        private const val LOWCONF = 0.55f
 
         /** 从授权结果发起一次抓帧 */
         fun grab(ctx: Context, resultCode: Int, data: Intent) {
@@ -106,14 +107,27 @@ class CaptureService : Service() {
                     x++; i += pixelStride
                 }
             }
-            val tpl = TemplateStore.load(this)
-            val res = BoardVision.read(argb, w, h, tpl)
-            lastGrid = res?.grid
-            val changed = res?.fen != lastFen
-            lastFen = res?.fen
-            if (changed || !continuous) {
-                listener?.onFen(res?.fen, res?.lowConfidence ?: -1,
-                    if (res == null) "没找到棋盘" else "网格 ${res.grid.xs[0]}..${res.grid.xs[8]} / ${res.grid.ys[0]}..${res.grid.ys[9]}")
+            val res = JjVision.read(this, argb, w, h, false)
+            val ok = res.recognized && res.engineFen.isNotBlank()
+            if (ok) {
+                val g = JjVision.gridFromCorners(JjVision.flipped())
+                lastGrid = g
+                val fen = res.engineFen
+                val changed = fen != lastFen
+                lastFen = fen
+                if (changed || !continuous) {
+                    val low = res.conf90?.count { it < LOWCONF } ?: 0
+                    listener?.onFen(fen, low,
+                        "网格 ${g.xs[0]}..${g.xs[8]} / ${g.ys[0]}..${g.ys[9]}")
+                }
+            } else {
+                val hadFen = lastFen != null
+                lastGrid = null
+                lastFen = null
+                if (hadFen || !continuous) {
+                    val why = if (!JjVision.hasCorners()) "未标定角点，请先点标定" else "没找到棋盘"
+                    listener?.onFen(null, -1, why)
+                }
             }
         } catch (e: Exception) {
             listener?.onFen(null, -1, "识别出错: ${e.message}")

@@ -2,7 +2,9 @@ package com.xq.assist
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,6 +14,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -26,10 +29,51 @@ import androidx.core.content.res.ResourcesCompat
 object FloatHost {
     @Volatile private var p: FloatPanel? = null
 
+    private const val PREF = "float_panel"
+    private const val KEY_HIDDEN = "userHidden"
+
+    /**
+     * 用户在主界面把浮窗关了。
+     *
+     * 开着的时候 pause() / resume() / forceShow() / 12 秒兜底看门狗**一律不再把它放回来** ——
+     * 否则用户刚关掉，下一帧读屏的 resume() 就又把它弹出来，开关等于没有。
+     */
+    @Volatile var userHidden = false
+        private set
+
     fun ensure(ctx: Context): Boolean {
-        if (!Settings.canDrawOverlays(ctx)) return false
-        if (p == null) p = FloatPanel(ctx.applicationContext).also { it.show() }
+        // JjVision 要先拿到 applicationContext 才能读 SharedPreferences("jj_vision") 里的四角。
+        // 幂等，调多次无副作用；AutoReader.loadSkin 里也会调一次。
+        try { JjVision.attach(ctx.applicationContext) } catch (t: Throwable) {
+            LogFile.w("FloatPanel", "JjVision.attach 失败：$t")
+        }
+        // 2026-12-08 23:57 v14 真机实测：canDrawOverlays=false 时这里**静默** return，
+        // 三例（phone1/6/7）全是 `浮窗=null`，翻遍 App 日志只有一行
+        // `用户开关浮窗：显示=true（浮窗还没创建，可能没给悬浮窗权限）`，定位不到。
+        if (!Settings.canDrawOverlays(ctx)) {
+            LogFile.w("FloatPanel", "ensure 失败：canDrawOverlays=false（去 设置 → 应用 → 象棋助手 → 悬浮窗 打开）")
+            return false
+        }
+        userHidden = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_HIDDEN, false)
+        if (p == null) p = FloatPanel(ctx.applicationContext).also {
+            it.show()
+            if (userHidden) it.setHidden(true)
+        } else if (userHidden) {
+            p?.setHidden(true)
+        }
         return p != null
+    }
+
+    /** 主界面那个开关：显示/隐藏浮窗，并把选择记住。 */
+    fun setUserVisible(ctx: Context, visible: Boolean) {
+        userHidden = !visible
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_HIDDEN, userHidden).commit()
+        if (visible && p == null) ensure(ctx)
+        p?.setHidden(userHidden)
+        LogFile.w(
+            "AutoTap",
+            "用户开关浮窗：显示=" + visible + (if (p == null) "（浮窗还没创建，可能没给悬浮窗权限）" else "")
+        )
     }
 
     /** 上一次识别到的棋盘范围（屏幕坐标），由 AutoReader 每次读盘成功后写入 */
@@ -37,46 +81,71 @@ object FloatHost {
 
     private var hiddenForShot = false
     private var movedAway = false
+    /** 上一帧 pause() 时浮窗确实压着棋盘，于是那一帧是把面板整个藏起来拍的。 */
+    @Volatile var overlapping = false
+        private set
+    fun stillOverlapping(): Boolean = overlapping
+    /** 保留字段但不再使用：自动挪动已整个删掉（见 pause()），留着免得改动拖动处理。 */
+    @Volatile private var forceHideNext = false
+
+    /** 读屏失败后调用。**现在是空操作** —— 以前会「下一帧无条件藏一次」，面板闪一下，
+     *  而位置其实没变、遮挡关系也没变，闪了也白闪。遮挡判断改成每帧先刷新真实位置再比。 */
+    fun hideNextShot() { }
+
+    /** 上一帧抓屏时浮窗有没有被藏起来（诊断用：没藏的话「没找到棋盘」很可能是遮挡） */
+    fun wasHiddenForShot(): Boolean = hiddenForShot
 
     /**
-     * 抓屏前让路。只有浮窗真的压在棋盘上才需要藏——
-     * 之前每步都藏一次，用户看到的就是「浮窗一闪一闪」。
-     * 第一次发现压着棋盘，直接把浮窗挪到棋盘下方，之后就不再闪了。
+     * 抓屏前让路。**绝不挪动浮窗** —— 用户 16:20 明确要求「不要让他乱跑，用户自己会移动到
+     * 不遮挡棋盘的地方」。以前 pause() 会自动把面板挪到棋盘上下方，副作用是识别一失败就
+     * 换个地方，用户刚摆好的位置被顶掉（16:20 截图：用户放在右下角，被挪到了左上角）。
+     *
+     * 现在只做一件事：浮窗当前确实压着棋盘，就这一帧把它藏起来拍，finish() 里的 resume()
+     * 会无条件放回来。**位置一像素都不动。**
      */
     fun pause() {
         val panel = p ?: return
+        // 顶边一旦跑到底线以上（系统挪位 / 收展 / 夹取），先按回底线再量。
+        panel.assertStrip()
+        // 每帧先量真实位置再比：cachedRect 可能是上一次 setCollapsed / 拖动时留下的旧值。
+        panel.refreshNow()
         val b = boardRect
         val r = panel.rect()
-        if (b == null || r == null) {
-            // 还没成功读过盘（不知道棋盘在哪）：宁可多闪一次，也不能让浮窗压着棋盘被拍进去
-            hiddenForShot = true
+        // 逐帧取证：浮窗在「抓屏前」这一刻到底在哪。2026-12-08 真机实测 phone1 有一帧
+        // 落盘成 [258,2133][1145,2406]，而 FloatPanel 的自动夹取/收展日志一条都没有 ——
+        // 不把 pause() 和 finish() 两个时刻都打出来，就分不清是「真被挪了」还是
+        // 「抓屏那几秒主线程卡住、cachedRect 是旧值」。
+        LogFile.w("AutoTap", "抓屏前浮窗=${r?.toShortString() ?: "未知"} ${overlapInfo()}")
+        val hit = b != null && r != null && android.graphics.Rect.intersects(r, b)
+        overlapping = hit
+        hiddenForShot = hit
+        if (hiddenForShot) {
+            LogFile.w(
+                "AutoTap",
+                "浮窗压着棋盘，本帧藏起来拍（位置不动）${overlapInfo()}"
+            )
             panel.setHidden(true)
-            return
         }
-        if (!android.graphics.Rect.intersects(r, b)) { hiddenForShot = false; return }
-        if (!movedAway) {
-            movedAway = true
-            panel.moveToBottom()
-            LogFile.w("AutoTap", "浮窗挡住棋盘，已挪到棋盘下方")
-        }
-        // 挪走的那一帧同样不能拍进去：一律先藏，挪完下一帧自然就不交了
-        hiddenForShot = true
-        panel.setHidden(true)
     }
 
     fun resume() {
-        if (hiddenForShot) {
-            p?.setHidden(false)
-            hiddenForShot = false
-        }
+        // 无条件放回。原来门控在 hiddenForShot 上，但 forceHide()/forceShow() 那条路
+        // （结算页检查、读屏失败后的无条件藏）根本不置这个标志 —— 一旦 forceShow() 没跑到，
+        // 浮窗就永久不显示，而且后面每次 resume() 都被门控挡住、修不回来。
+        // 13:56 实测：点「自动」后浮窗消失 + 读屏超时，就是这个。
+        //
+        // 注意：**不要**在这里把 hiddenForShot 复位成 false。pause() 每帧都会无条件重算它，
+        // 而 TestBench 落盘的 `hiddenForShot` 是**读屏结束时**读的 —— 一复位这个字段就永远
+        // 是 false，bench 的「3.2-A 读屏时不该藏浮窗」那条断言等于形同虚设。
+        if (!userHidden) p?.setHidden(false)
     }
 
-    /** 结算页检查这类「必须看清整屏」的截图：无条件藏起来 */
-    fun moveToTop() { p?.moveToTop() }
+    /** 结算页检查这类「必须看清整屏」的截图：无条件藏起来（**不挪位置**） */
+    fun moveToTop() { p?.setHidden(true) }
 
     fun forceHide() { p?.setHidden(true) }
 
-    fun forceShow() { p?.setHidden(false) }
+    fun forceShow() { if (!userHidden) p?.setHidden(false) }
 
     /** 排查用：浮窗和棋盘各自的范围 + 是否相交。读屏缺子时打出来，一眼分清是遮挡还是识别错 */
     fun overlapInfo(): String {
@@ -110,30 +179,118 @@ class FloatPanel(private val ctx: Context) {
     // 卡片高度固定成两档（收起 / 展开），内容长短不再影响它
     private var cardHCollapsed = 0
     private var cardHExpanded = 0
+    /** 3.2-A 底部空白带的顶边（1145x2560 上 = 2284）。自动夹取绝不许把浮窗顶到它上面。 */
+    private var stripTopPx = 0
+    /** 屏幕高度（像素）。show() 里量一次，assertStrip() 自愈时要用。 */
+    private var screenHPx = 0
+    /** 屏幕 density。show() 里的 dp() 是局部函数，assertStrip() 用不到，这里存一份。 */
+    private var densityF = 3f
+    private fun dpOut(v: Int) = (v * densityF).toInt()
+    /** 上一次「顶边越界自愈」的时间戳，防止在布局回调里来回抖。 */
+    private var lastAssertMs = 0L
+    /** 恒为 false：2026-12-08 用户拍板「拖完松手就夹回底部空白带」，所以不再给「用户拖过」任何豁免。 */
+    private var draggedByUser = false
+    /**
+     * 我们自己每动一次窗口（updateViewLayout / addView / removeViewImmediate）就 +1。
+     * 标题行的触摸处理用它判断「这次 MOVE 的 raw 坐标基准是不是已经变了」——变了就重新取基准，
+     * 否则我们自己挪窗口产生的坐标漂移会被算成用户在拖（真机实测：单点按住 150ms 被算成 dy=-120px）。
+     */
+    private var layoutEpoch = 0
+
+    /**
+     * 手指此刻正按在标题行上（DOWN 已发生、UP 还没来）。
+     *
+     * 2026-12-08 用户实测「拖动浮窗很卡」之后加：`assertStrip()` 会在读屏开始时把越界的浮窗
+     * 按回底线，如果这一刻用户正在拖，窗口会被我们从手指底下拽走 —— 所以拖动期间一律不夹，
+     * 夹取只在松手（ACTION_UP）时做（用户 22:04 拍板的「松手就夹回底部空白带」）。
+     */
+    @Volatile
+    private var dragging = false
+
+    /** 上一次 `wm.updateViewLayout` 的时刻 —— 拖动时按 16ms 节流，别每个 MOVE 都打一次 binder。 */
+    private var lastDragLayoutAt = 0L
+
+    /** 上一次打「拖动中」轨迹日志的时刻 —— 120ms 一条，用来看拖动到底跟不跟手。 */
+    private var lastDragLogAt = 0L
+
     private var btnAutoRefresh: (() -> Unit)? = null
+    private var btnCalibRef: TextView? = null
+    private var calibListener: (() -> Unit)? = null
 
     private val prefs = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE)
     private val tf: Typeface? by lazy { ResourcesCompat.getFont(ctx, R.font.xq_sans) }
+
+    /**
+     * 屏幕真实尺寸（像素）。
+     *
+     * **不能用 `ctx.resources.displayMetrics`** —— 2026-12-08 实测踩过：
+     * 无障碍服务的 Resources 报的是 **2560x1145**（横屏配置），而真实屏幕是 1145x2560。
+     * 按它算出来的横条被摆到棋盘上沿：实测浮窗矩形 `[0,962][1982,1142]`，
+     * 宽 1982 直接超出屏幕（截屏里横条确实从屏幕左边一路顶到右边、右边按钮被切掉）。
+     * 旧代码按 dp 写尺寸、只用 dm 夹位置，所以这个坑一直没露头；3.2-A 改成按屏幕比例后立刻炸。
+     *
+     * 优先取 `Display.getRealMetrics()`（不带应用自己的旋转）；拿不到再退回
+     * `resources.displayMetrics`，最后按「本应用恒为竖屏」把宽高摆正。
+     */
+    private fun screenMetrics(): android.util.DisplayMetrics {
+        val out = android.util.DisplayMetrics()
+        var ok = false
+        try {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(out)
+            ok = out.widthPixels > 0 && out.heightPixels > 0
+        } catch (e: Throwable) {
+            ok = false
+        }
+        if (!ok) out.setTo(ctx.resources.displayMetrics)
+        if (out.widthPixels > out.heightPixels) {
+            val t = out.widthPixels
+            out.widthPixels = out.heightPixels
+            out.heightPixels = t
+        }
+        LogFile.w(
+            "FloatPanel",
+            "屏幕 ${out.widthPixels}x${out.heightPixels} density=${out.density}" +
+                "（resources 原报 ${ctx.resources.displayMetrics.widthPixels}x" +
+                "${ctx.resources.displayMetrics.heightPixels}）"
+        )
+        return out
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
         if (root != null) return
         if (!Settings.canDrawOverlays(ctx)) return
 
-        val dm = ctx.resources.displayMetrics
+        val dm = screenMetrics()
         val density = dm.density
         fun dp(v: Int) = (v * density).toInt()
-        val cardW = dp(186)
-        // 卡片高度固定：内容变长只能在正文里滚动，卡片本身不许长高。
-        // 以前窗口高度是 WRAP_CONTENT，评分行一换行、支招主变一长，卡片就往下长；
-        // 浮窗被挪到棋盘附近时（结算页 moveToTop，或用户自己拖上去），长出来的那截正好压在棋盘上，
-        // 抓屏会把浮窗连同被盖住的棋子一起拍进去 —— 18:35 实测黑炮 (0,8) 就是这么丢的。
-        cardHCollapsed = dp(106)
-        cardHExpanded = dp(206)
+        // 2026-12-08 用户拍板 3.2-A：浮窗改成「棋盘下方横条」，常驻屏幕底部空白带。
+        // 实测 1145x2560 屏（7 张手机截图逐张量过）：
+        //   棋盘外框 y687..1847（几乎满宽 x35..1111）
+        //   下头像环 cy2113 / r87 → y2026..2200；左下角 ≡ 按钮 x35..155 / y2365..2465
+        // ⇒ 可用带 = x ≥ 259（避开 ≡）、y ≥ 2284，按屏幕比例算。
+        //
+        // **按屏幕比例算，不按 dp**（2026-12-08 实测踩过）：这台模拟器 wm density=480 ⇒
+        // density=3.0，dp(254)=762px / dp(78)=234px，比目标带小了一圈（实测浮窗矩形
+        // [383,908][1145,1142] 正好是 762x234）。真机 density 又是另一个值，按 dp 写
+        // 永远对不上；游戏界面本身是按屏幕铺满的，所以带的位置按比例走最稳。
+        val stripLeft = (dm.widthPixels * 0.226f).toInt()          // 259 / 1145
+        // 0.8922 而不是 0.892：2284/2560 = 0.8921875，0.892f 算出来是 2283.5 → toInt() 截成 2283，
+        // 比拍板的「y ≥ 2284」低 1px。实测浮窗矩形顶边就是这个 2283（见 docs/HANDOVER.md 3.2）。
+        val stripTop = (dm.heightPixels * 0.8922f).toInt()         // 2284 / 2560
+        val cardW = (dm.widthPixels - stripLeft).coerceAtLeast(dp(180))
+        // 横条高度：优先占满底部空白带；带子比 dp(78) 还矮（窄屏）时退回 dp(78) 保证内容放得下
+        cardHExpanded = (dm.heightPixels - stripTop - dp(1)).coerceAtLeast(dp(60))
+        stripTopPx = stripTop
+        screenHPx = dm.heightPixels
+        densityF = dm.density
+        // 收起：去掉正文那行，只剩标题+评分+按钮
+        cardHCollapsed = (cardHExpanded * 0.64f).toInt().coerceAtLeast(dp(46))
 
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(7), dp(10), dp(8))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#E6181A20"))      // 半透明深色
@@ -150,57 +307,27 @@ class FloatPanel(private val ctx: Context) {
 
         val t = TextView(ctx).apply {
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 13.5f
+            textSize = 12f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = "象棋助手"
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        // 显式的展开/收起按钮：拖动手柄和它都在标题行上，正文区域专门留给滑动
-        val tog = TextView(ctx).apply {
-            text = if (collapsed) "展开" else "收起"
-            textSize = 10.5f
-            tf?.let { setTypeface(it) }
-            setTextColor(Color.parseColor("#9AA0A6"))
-            setPadding(dp(8), dp(1), dp(0), dp(1))
-            setOnClickListener { setCollapsed(!collapsed) }
-        }
-        val titleRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(t)
-        titleRow.addView(tog)
-        toggle = tog
-        val b = TextView(ctx).apply {
-            setTextColor(Color.parseColor("#E8EAED"))
-            textSize = 11.5f
-            tf?.let { setTypeface(it) }
-            setLineSpacing(dp(1).toFloat(), 1f)
-            // 不再截断：正文放进 ScrollView，超长就上下滑（最多 200dp 高）
-            text = HintBus.text.ifEmpty { "等待读盘…" }
-        }
-        // 可滚动的正文：支招的主变有时很长，截断会看不全
-        val sv = MaxScrollView(ctx, dp(112)).apply {
-            addView(b)
-            isVerticalScrollBarEnabled = true
-            visibility = if (collapsed) View.GONE else View.VISIBLE
-            // 权重吃掉卡片剩下的高度：卡片固定高，正文再长也只在里面滚
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
         // 常驻评分行：自动下棋每一步的引擎结果都会写进 EvalBus，这里跟着刷新。
-        // 放在标题行下面、正文上面 —— 正文可以收起，评分不会跟着藏起来。
+        // 3.2-A 起跟标题并排放在第一行（横条只有 78dp 高，正文那行留给支招文字）。
         val sc = TextView(ctx).apply {
             setTextColor(Color.parseColor("#C8CCD0"))
-            textSize = 11.5f
+            textSize = 11f
             tf?.let { setTypeface(it, Typeface.BOLD) }
             text = EvalBus.text
-            maxLines = 2
+            maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, dp(3), 0, dp(1))
+            setPadding(dp(6), 0, dp(4), 0)
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         scoreTv = sc
         // EvalBus.put 可能来自引擎线程（自动下棋）或 Dispatchers.Default（点「算分」），
@@ -220,17 +347,53 @@ class FloatPanel(private val ctx: Context) {
                 )
             }
         }
+        // 显式的展开/收起按钮：拖动手柄和它都在标题行上，正文区域专门留给滑动
+        val tog = TextView(ctx).apply {
+            text = if (collapsed) "展开" else "收起"
+            textSize = 10.5f
+            tf?.let { setTypeface(it) }
+            setTextColor(Color.parseColor("#9AA0A6"))
+            setPadding(dp(6), dp(1), dp(0), dp(1))
+            setOnClickListener { setCollapsed(!collapsed) }
+        }
+        val titleRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(t)
+        titleRow.addView(sc)
+        titleRow.addView(tog)
+        toggle = tog
+        val b = TextView(ctx).apply {
+            setTextColor(Color.parseColor("#E8EAED"))
+            textSize = 11f
+            tf?.let { setTypeface(it) }
+            setLineSpacing(0f, 1f)
+            // 不再截断：正文放进 ScrollView，超长就上下滑（最多 28dp 高 = 两行）
+            text = HintBus.text.ifEmpty { "等待读盘…" }
+        }
+        // 可滚动的正文：支招的主变有时很长，截断会看不全。
+        // maxH=dp(32)：横条里正文只给两行（11sp × 2 ≈ 29dp），再长就在里面上下滑。
+        val sv = MaxScrollView(ctx, dp(32)).apply {
+            addView(b)
+            isVerticalScrollBarEnabled = true
+            visibility = if (collapsed) View.GONE else View.VISIBLE
+            // 权重吃掉卡片剩下的高度：卡片固定高，正文再长也只在里面滚
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
         card.addView(titleRow)
-        card.addView(sc)
         card.addView(sv)
         title = t
         body = b
         scroller = sv
 
-        // 一行小按钮：读屏 / 求招 / 自动 —— 让「点开应用 → 浮窗出来 → 点自动」只用两次点击
+        // 一行小按钮：读屏 / 求招 / 思Ns / 自动 / 算分 —— 让「点开应用 → 浮窗出来 → 点自动」只用两次点击。
+        // 3.2-A 起五个按钮挤在同一行（横条 253dp 宽，每个约 46dp）。
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
         fun smallBtn(label: String, on: () -> Unit): TextView = TextView(ctx).apply {
             text = label
@@ -238,14 +401,14 @@ class FloatPanel(private val ctx: Context) {
             tf?.let { setTypeface(it, Typeface.BOLD) }
             setTextColor(Color.parseColor("#FFD54F"))
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(2), dp(3), dp(2), dp(3))
             background = GradientDrawable().apply {
-                cornerRadius = dp(7).toFloat()
+                cornerRadius = dp(6).toFloat()
                 setColor(Color.parseColor("#2A2416"))
                 setStroke(dp(1), Color.parseColor("#66FFD54F"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                .apply { marginEnd = dp(6) }
+                .apply { marginEnd = dp(3) }
             setOnClickListener { on() }
         }
         val core = AppCore
@@ -270,7 +433,7 @@ class FloatPanel(private val ctx: Context) {
             expand()
             val c = core.gc
             HintBus.plain("正在读屏…")
-            AutoReader.readOnce(TemplateStore.load(ctx)) { shot, detail ->
+            AutoReader.readOnce { shot, detail ->
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (shot == null) {
                         c.message = "免授权读屏失败：$detail"
@@ -310,54 +473,103 @@ class FloatPanel(private val ctx: Context) {
         row.addView(btnHint)
         row.addView(btnThink)
         row.addView(btnAuto)
-        card.addView(row)
-
-        // 第二行：算分。只算「谁占优」，不出招、不点屏幕 —— 顶上那行常驻评分会被刷新，
+        // 算分：只算「谁占优」，不出招、不点屏幕 —— 顶上那行常驻评分会被刷新，
         // 正文里给出最好的三步各自的分数。求招只给着法、不写评分，所以这两件事必须分开。
-        val row2 = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(5), 0, 0)
-        }
+        // 3.2-A 起它并进同一行（原来独占第二行，横条里放不下两行按钮）。
         val btnScore = smallBtn("算分") {
             expand()
             val c = core.gc
             if (Scorer.running) { HintBus.plain("正在算分…"); return@smallBtn }
             HintBus.plain("正在读屏…")
-            AutoReader.readOnce(TemplateStore.load(ctx)) { shot, detail ->
+            AutoReader.readOnce { shot, detail ->
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     if (shot == null) {
                         c.message = "免授权读屏失败：$detail"
                         HintBus.plain("读屏失败：$detail")
                     } else {
                         c.loadFen(shot.fen, shot.low)
-                        // shot.fen 只有盘面；走子方从「上一手是谁走的」推：红刚走完就是黑走。
-                        // 读不出上一手（glowSide=-1）就按红方走算，和开局一致。
-                        val redToMove = shot.glowSide != 0
+                        // B 路线：engineFen 的走子方段固定填我方（shot.mySide = "red"/"black"），
+                        // 所以红走 = mySide=="red"；mySide 为空时退回看 FEN 的走子方段。
+                        val redToMove = when {
+                            shot.mySide == "red" -> true
+                            shot.mySide == "black" -> false
+                            else -> shot.fen.endsWith(" w - - 0 1") || shot.fen.endsWith(" w")
+                        }
                         Scorer.score(ctx, shot.fen, redToMove) { msg -> HintBus.plain(msg) }
                     }
                 }
             }
         }
-        row2.addView(btnScore)
-        card.addView(row2)
+        row.addView(btnScore)
+        // 标定：未标定 → 取 4 点；刚取完角 → 学开局底图（抓最近一帧）；已标定 → 菜单（学习/重新标定/清除）。
+        val btnCalib = smallBtn(Calib.label()) {
+            expand()
+            Calib.onClick(ctx)
+        }
+        btnCalibRef = btnCalib
+        val cl: () -> Unit = { btnCalibRef?.text = Calib.label() }
+        calibListener = cl
+        Calib.addListener(cl)
+        row.addView(btnCalib)
+        card.addView(row)
 
-        // 默认贴在右侧、屏幕 30% 高处；有历史位置就还原
+        // 3.2-A 默认贴屏幕底部空白带、右对齐（避开左下角 ≡ 按钮）。
+        // 位置键 x3/y3：x/y 是竖卡时代的位置，x2/y2 是「屏幕尺寸算反了」那一版写进去的
+        // （实测浮窗落在 [0,962]，正压棋盘），两版都作废。
+        val initH = if (collapsed) cardHCollapsed else cardHExpanded
         val defX = (dm.widthPixels - cardW).coerceAtLeast(0)
-        // 默认停在棋盘下方空白处：那儿不挡棋，抓屏时不用藏，浮窗就不会闪
-        val defY = (dm.heightPixels - cardHCollapsed - (2 * dm.density).toInt()).coerceAtLeast(0)
+        val defY = (dm.heightPixels - initH - dp(1)).coerceAtLeast(0)
         val lp = WindowManager.LayoutParams(
             cardW,
-            if (collapsed) cardHCollapsed else cardHExpanded,
+            initH,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             // 不带 FLAG_LAYOUT_NO_LIMITS：让系统把浮窗限制在屏幕内，
             // 否则恢复上次位置时会整排按钮掉到屏幕外（实测踩过）。
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            //
+            // 2026-12-08 20:40 真机实测（phone1 帧 1）必须加 FLAG_LAYOUT_IN_SCREEN：
+            // 浮窗 lp.y 一直是 2284，可 `getLocationOnScreen` 实测顶边 2133、底边 2406
+            // —— 差 151px。原因是窗口被布局在**内容框**里而不是整屏里：系统底部一旦出现
+            // 约 151px 的东西（实测同一帧日志里有 `收到系统窗口事件 pkg=com.oplus.safecenter`
+            // 的「保持开启」提示 / 导航条），内容框就从 2560 缩到约 2409，y=2284+273=2557
+            // 超出内容框，于是被系统往上夹到 2136 —— 正好压住下头像环（y2031..2205）和
+            // 下计时牌（y2121..2276），那一帧环读成 0、轮次判反。
+            // 而 `wm.updateViewLayout(card, lp)` 用同样的 lp.y **挪不回来**（下一行日志仍是 2133），
+            // assertStrip() 只能干瞪眼。加了 IN_SCREEN 之后坐标按整屏算，lp.y 就是屏幕绝对 y。
+            // 2026-12-09 10:03 真机 v18 实测：只带 IN_SCREEN 时 ColorOS 仍按内容框夹取
+            // （手势条 154px inset，内容框底边 2406），`2284 + 174 = 2458 > 2406` 于是窗口
+            // 被顶到 2232，七个用例全挂在「浮窗顶边 y=2232 < 2276」。
+            // 加 NO_LIMITS 让窗口按整屏坐标摆；越界由 clampToScreen / assertStrip 自己夹，
+            // 不会像早年那样整排按钮掉到屏幕外。
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = prefs.getInt("x", defX)
-            y = prefs.getInt("y", defY)
+            // 存下来的位置只在「整个窗口都还在屏幕里」时才沿用；换过屏幕尺寸 / 存了脏值就回默认。
+            // 位置键升到 x5/y5：x/y 是竖卡时代的位置，x2/y2 是「屏幕尺寸算反了」那一版写进去的
+            // （实测浮窗落在 [0,962]，正压棋盘），x3/y3 是 3.2-A 第一版写进去的 —— 那一版默认贴到
+            // y=2270，比下计时牌底边（实测 y2275）高 5px，正压牌底；x4/y4 + dragged4 是被
+            // **我们自己注入的手势**写坏的（实测 (258,834) 以及 (155,2164)）。旧存档一律作废。
+            val sx = prefs.getInt("x5", defX)
+            val sy = prefs.getInt("y5", defY)
+            val fits = sx >= 0 && sy >= 0 &&
+                sx + cardW <= dm.widthPixels && sy + initH <= dm.heightPixels
+            // 存档位置必须落在底部空白带里才沿用（2026-12-08 用户拍板：拖完松手就夹回底部空白带）。
+            // 早先有一版是「用户亲手拖过（dragged5=true）就认」，结果浮窗一旦被拖进下计时牌那一栏，
+            // assertStrip() 就永久失效、每帧读屏都得藏窗 —— 3.2-A 直接废掉。现在一律夹回。
+            val sane = fits && sy >= stripTop - 1
+            x = if (sane) sx else defX
+            y = if (sane) sy else defY
+            // 2026-12-08 用户拍板：浮窗常驻底部空白带，拖上去松手就夹回来。
+            // 所以「用户拖过」不再给任何豁免 —— 留着一个恒为 false 的字段只是为了日志好读。
+            draggedByUser = false
+            LogFile.w(
+                "FloatPanel",
+                "横条 ${cardW}x$initH 屏 ${dm.widthPixels}x${dm.heightPixels} " +
+                    "位置=($x,$y) 默认=($defX,$defY) 存档=($sx,$sy) 沿用=$sane 底线=$stripTop"
+            )
         }
 
         var downX = 0f
@@ -365,39 +577,123 @@ class FloatPanel(private val ctx: Context) {
         var startX = 0
         var startY = 0
         var moved = false
+        /** 本次按压里收到过几次 MOVE、第一次 DOWN 是什么时候 —— 用来区分真人拖动和注入的手势。 */
+        var moveCount = 0
+        var downAt = 0L
+        /** 这次按压是不是从本 view 的 ACTION_DOWN 开始的（注入/残留事件不算）。 */
+        var downSeen = false
+        /** DOWN 那一刻的 layoutEpoch；变了说明我们自己挪过窗口，raw 坐标基准已经不准。 */
+        var epochAtDown = 0
         titleRow.setOnTouchListener { _, e ->
+            // 我们自己正在注入手势（点 ColorOS 提示、落子 tap）时，标题行一律不收触摸。
+            // 真机实测：注入的手势落在标题行上会被当成拖动/收展，把浮窗拖进下计时牌那一栏。
+            if (AutoTapService.gestureUntilMs > System.currentTimeMillis()) {
+                downSeen = false
+                return@setOnTouchListener false
+            }
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY
                     startX = lp.x; startY = lp.y
                     moved = false
+                    moveCount = 0
+                    downAt = System.currentTimeMillis()
+                    epochAtDown = layoutEpoch
+                    downSeen = true
+                    dragging = true
+                    lastDragLayoutAt = 0L
                     // 必须消费 DOWN，否则收不到后续 MOVE/UP，拖不动
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    // 拖动时至少留 60dp 在屏内，别把卡片拖丢
+                    if (!downSeen) return@setOnTouchListener false
+                    if (layoutEpoch != epochAtDown) {
+                        // 我们自己在这期间挪过窗口（收展 / 顶边越界自愈 / 自动夹取），
+                        // 同一个物理触点的 raw 坐标基准已经变了 —— 重新取基准，从头计数。
+                        downX = e.rawX; downY = e.rawY
+                        startX = lp.x; startY = lp.y
+                        moveCount = 0
+                        moved = false
+                        downAt = System.currentTimeMillis()
+                        epochAtDown = layoutEpoch
+                        return@setOnTouchListener true
+                    }
+                    // 横条很宽（253dp），拖动时整条夹在屏幕内，不做「留 60dp 在屏内」的半截拖法
                     val minVisible = dp(60)
                     val dx = (e.rawX - downX).toInt()
                     val dy = (e.rawY - downY).toInt()
-                    if (kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6)) moved = true
-                    lp.x = (startX + dx).coerceIn(-cardW + minVisible, dm.widthPixels - minVisible)
-                    lp.y = (startY + dy).coerceIn(0, dm.heightPixels - minVisible)
-                    try { wm.updateViewLayout(card, lp) } catch (ex: Exception) {}
+                    moveCount++
+                    // **必须是真人拖**才算数。2026-12-08 21:15 真机实测：我们自己注入的手势
+                    // 落在浮窗标题行上，两个手势叠在一起就被当成一次拖动，把存档写成
+                    // `x4/y4 = (258,834)` —— 浮窗从此常驻棋盘正中，读屏全废（那一轮 0/6 帧）。
+                    // 注入手势只有 0~2 个 MOVE、整个过程不到 100ms；真人拖动 MOVE 是一串、
+                    // 跨度通常 300ms 以上。阈值取 ≥6 MOVE + ≥250ms（实测注入是 3~6 MOVE / 127~175ms，
+                    // 所以 3/120 那档挡不住）。
+                    if (!moved &&
+                        moveCount >= 6 &&
+                        System.currentTimeMillis() - downAt >= 250L &&
+                        (kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6))
+                    ) {
+                        moved = true
+                        LogFile.w("FloatPanel", "判定为真人拖动 MOVE=$moveCount 跨度=${System.currentTimeMillis() - downAt}ms")
+                    }
+                    if (moved) {
+                        lp.x = (startX + dx).coerceIn(0, (dm.widthPixels - cardW).coerceAtLeast(0))
+                        lp.y = (startY + dy).coerceIn(0, (dm.heightPixels - minVisible).coerceAtLeast(0))
+                        // 2026-12-08 用户实测「拖动浮窗很卡」的根因就在下面这行：
+                        // 拖动自己 `updateViewLayout` 之后 `layoutEpoch++`，下一个 MOVE 一看
+                        // `layoutEpoch != epochAtDown` 就判定「基准变了」，重新取基准并把
+                        // `moveCount` / `moved` 清零 —— 于是**每挪一次就自断一次**，一串 MOVE 里
+                        // 只有 1/8 真正挪了窗口，浮窗一顿一顿地跳。
+                        // 修法：拖动自己挪的窗口不算「基准变了」，把 `epochAtDown` 跟着一起 bump。
+                        // （收展 / 顶边越界自愈 / 自动夹取这些**外部**挪动仍然会 bump 而不跟，
+                        //   重新取基准的逻辑对它们照旧生效。）
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastDragLayoutAt >= 16L) {
+                            try {
+                                wm.updateViewLayout(card, lp)
+                                layoutEpoch++
+                                epochAtDown = layoutEpoch
+                                lastDragLayoutAt = nowMs
+                            } catch (ex: Exception) {}
+                        }
+                        if (nowMs - lastDragLogAt >= 120L) {
+                            lastDragLogAt = nowMs
+                            LogFile.w(
+                                "FloatPanel",
+                                "拖动中 x=${lp.x} y=${lp.y} MOVE=$moveCount 距DOWN=${nowMs - downAt}ms"
+                            )
+                        }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    if (!downSeen) return@setOnTouchListener false
+                    downSeen = false
+                    dragging = false
                     if (!moved) {
                         // 点标题 = 收起/展开（和右边的「收起/展开」等价）
                         setCollapsed(!collapsed)
                     } else {
                         snap(lp, card, dm.widthPixels, dm.heightPixels, cardW)
-                        try { wm.updateViewLayout(card, lp) } catch (ex: Exception) {}
-                        prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply()
+                        // 2026-12-08 用户拍板：松手就夹回底部空白带（3.2-A 常驻 y≥2284）。
+                        // 拖动过程中不夹（跟手），松手才夹 —— x 方向仍然完全自由。
+                        if (stripTopPx > 0) lp.y = lp.y.coerceAtLeast(stripTopPx)
+                        try { wm.updateViewLayout(card, lp); layoutEpoch++ } catch (ex: Exception) {}
+                        prefs.edit().putInt("x5", lp.x).putInt("y5", lp.y).apply()
                         refreshRect(card)
-                        // 用户自己把浮窗拖回棋盘上了：解除「已经让过路」的标记，
-                        // 下次读盘会再把它挪开，否则它会一直压着棋盘闪。
+                        // 用户自己把浮窗拖动过了：解除「已经让过路」的标记，
+                        // 下次读盘会重新判断，否则它会一直压着棋盘闪。
                         FloatHost.notifyUserMoved()
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    // 必须复位，否则一次被系统取消的按压会让 dragging 永久为真，
+                    // assertStrip() 从此再也不夹浮窗（3.2-A 就废了）。
+                    downSeen = false
+                    dragging = false
+                    moved = false
                     true
                 }
                 else -> false
@@ -407,13 +703,27 @@ class FloatPanel(private val ctx: Context) {
         try {
             wm.addView(card, lp)
             card.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> refreshRect(v) }
-            // 布局完成后夹一次：恢复的位置如果会让底部按钮出屏，就往上推
+            // 布局完成后夹一次：恢复的位置如果会让底部按钮出屏，就往上推。
+            // 横条贴屏幕底边，余量只留 1dp（多留会顶到下计时牌 y2216 起）。
             card.post {
                 refreshRect(card)
-                val maxTop = dm.heightPixels - card.height - (12 * dm.density).toInt()
+                // 3.2-A：自动夹取**绝不许把浮窗顶到下计时牌 / 下头像环上**。
+                // 2026-12-08 真机 --panel on 实测（phone2）：浮窗某一帧被顶到 [258,2133][1145,2406]，
+                // 正好压住下头像环（y2026..2200）和下计时牌（y2119..2275）——那一帧 ringLower 直接读成 0、
+                // 盘面下半 4 行读成空、轮次从「我方」翻成「对手」。
+                // 底边放不下就**缩高度**，不挪位置：横条顶边必须留在 stripTopPx 以下。
+                val maxTop = dm.heightPixels - card.height - dp(1)
                 if (card.height > 0 && lp.y > maxTop) {
-                    lp.y = maxTop.coerceAtLeast(0)
-                    try { wm.updateViewLayout(card, lp) } catch (e: Exception) {}
+                    val floor = stripTopPx
+                    lp.y = maxTop.coerceAtLeast(floor)
+                    val room = dm.heightPixels - floor - dp(1)
+                    if (lp.height > room) lp.height = room.coerceAtLeast(dp(60))
+                    try { wm.updateViewLayout(card, lp); layoutEpoch++ } catch (e: Exception) {}
+                    LogFile.w(
+                        "FloatPanel",
+                        "自动夹取 顶=${lp.y} 高=${lp.height} cardH=${card.height} " +
+                            "maxTop=$maxTop floor=$floor 屏=${dm.widthPixels}x${dm.heightPixels}"
+                    )
                     refreshRect(card)
                 }
             }
@@ -428,7 +738,8 @@ class FloatPanel(private val ctx: Context) {
         }
     }
 
-    /** 松手吸附：靠左贴左、靠右贴右，纵向夹在屏幕内，避免整块飞出可视区 */
+    /** 松手夹回屏内：横条很宽，不再做「靠左贴左 / 靠右贴右」的吸附（那样会把整条甩到边上）。
+     *  **不避让棋盘** —— 位置由用户自己决定（16:20 需求），压着棋盘时读屏那一帧会藏起来拍。 */
     private fun snap(
         lp: WindowManager.LayoutParams,
         v: View,
@@ -437,22 +748,65 @@ class FloatPanel(private val ctx: Context) {
         fallbackW: Int
     ) {
         val w = v.width.takeIf { it > 0 } ?: fallbackW
-        lp.x = if (lp.x + w / 2 < screenW / 2) 0 else screenW - w
+        lp.x = lp.x.coerceIn(0, (screenW - w).coerceAtLeast(0))
         val h = if (collapsed) cardHCollapsed else cardHExpanded
         lp.y = lp.y.coerceIn(0, (screenH - h).coerceAtLeast(0))
     }
 
+    /** 藏浮窗的兜底看门狗：12 秒后无论如何放回来（见 setHidden） */
+    private val showWatchdog = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var hiddenSince = 0L
+
     /** 抓屏前把卡片藏起来，免得浮窗挡住棋盘被一起拍进去 */
     fun setHidden(hidden: Boolean) {
         val r = root ?: return
-        // 必须在主线程改视图，抓屏回调在别的线程
-        r.post {
+        // 藏起来的同时把窗口设成不可触摸：否则我们自己注入的手势（点 ColorOS 提示的
+        // dispatchTap、AutoPlayer 的落子 tap）会落在浮窗标题行上，被当成用户拖动。
+        // 2026-12-08 21:15 真机实测存档被写成 `x4/y4=(258,834)`，浮窗从此常驻棋盘正中。
+        runCatching {
+            val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
+            val has = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+            if (hidden != has) {
+                lp.flags = if (hidden) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                wm.updateViewLayout(r, lp)
+                layoutEpoch++
+            }
+        }
+        val want = if (hidden) View.INVISIBLE else View.VISIBLE
+        if (r.visibility == want) {
+            // 状态已经对了就别再打日志/排看门狗（resume() 现在每帧都无条件调一次）
+            if (!hidden) { hiddenSince = 0L; showWatchdog.removeCallbacksAndMessages(null) }
+            return
+        }
+        if (hidden) {
+            // 兜底：藏起来之后 12 秒无论如何放回来。恢复原本只挂在 finish() 上，
+            // 抓屏回调永远不来（ColorOS 的 takeScreenshot 会永久阻塞）或 forceShow() 没跑到，
+            // 浮窗就一直不显示 —— 13:56 实测「点自动后浮窗消失 + 读屏超时」就是这个。
+            hiddenSince = System.currentTimeMillis()
+            showWatchdog.removeCallbacksAndMessages(null)
+            showWatchdog.postDelayed({
+                // 用户自己关掉浮窗时不能兜底放回来，否则开关等于没有。
+                if (hiddenSince > 0L && !FloatHost.userHidden) {
+                    LogFile.w("AutoTap", "浮窗已藏 ${System.currentTimeMillis() - hiddenSince}ms 仍未被放回，兜底强制显示")
+                    hiddenSince = 0L
+                    try { r.visibility = View.VISIBLE } catch (e: Exception) { }
+                }
+            }, 12000L)
+        } else {
+            hiddenSince = 0L
+            showWatchdog.removeCallbacksAndMessages(null)
+        }
+        val apply = {
             try {
-                r.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+                r.visibility = want
                 LogFile.w("AutoTap", "浮窗可见=${!hidden}")
             } catch (e: Exception) {
             }
         }
+        // 已经在主线程就**立刻**改。原来一律 r.post，pause() 本身跑在主线程，
+        // post 会排到下一轮主循环；主线程一忙，120ms 后的抓屏就把还没藏好的浮窗拍进了棋盘。
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) apply() else r.post { apply() }
     }
 
     /** 浮窗当前在屏幕上的真实范围（不含状态栏偏移误差：用 getLocationOnScreen 现算） */
@@ -463,6 +817,14 @@ class FloatPanel(private val ctx: Context) {
             if (v.width <= 0 || v.height <= 0) return
             val loc = IntArray(2)
             v.getLocationOnScreen(loc)
+            // 刚 addView 回来、还没布局的 view 会被量成 (0,0)。3.2-A 的浮窗永远在 y>=stripTop，
+            // 所以 (0,0) 一定是「还没布局」而不是真实位置 —— 别用它覆盖 cachedRect，
+            // 否则 pause() 会拿 [0,0][w,h] 去比 boardRect 判成「不相交」，把压着棋盘的
+            // 浮窗拍进识别（v11 phone1 帧1 就栽在这）。改为挂一个 post，等布局完再量。
+            if (loc[0] == 0 && loc[1] == 0 && cachedRect != null) {
+                v.post { try { refreshRect(v) } catch (e: Exception) {} }
+                return
+            }
             cachedRect = android.graphics.Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
         } catch (e: Exception) {
         }
@@ -473,45 +835,93 @@ class FloatPanel(private val ctx: Context) {
      * 挪到屏幕上方：结算页的「再来一局」在屏幕中下部，浮窗停在那里会正好压住它，
      * 一局打完就把面板收到上面去，让用户自己点。
      */
-    fun moveToTop() {
-        val r = root ?: return
-        // 先收起：收起后的固定高度才放得进棋盘上沿以上那一条，
-        // 展开着挪上去（206dp）底部会压到棋盘上沿以下。
-        if (!collapsed) setCollapsed(true)
-        r.post {
-            try {
-                val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@post
-                val dm = ctx.resources.displayMetrics
-                lp.height = cardHCollapsed
-                lp.y = (110 * dm.density).toInt()
-                wm.updateViewLayout(r, lp)
-                refreshRect(r)
-            } catch (e: Exception) {
-            }
-        }
-    }
+    /** 立刻重量一次真实位置。pause() 每帧调用 —— cachedRect 可能是上一次 setCollapsed /
+     *  拖动时留下的旧值，靠它判断「压没压棋盘」会漏。必须在主线程调用。 */
+    fun refreshNow() { root?.let { refreshRect(it) } }
 
-    fun moveToBottom() {
+    /**
+     * 顶边越界自愈 —— 每帧 pause() 调一次。
+     *
+     * 2026-12-08 真机实测（phone1 帧 1）：浮窗某一帧报在 [258,2133][1145,2406]，压住下头像环
+     * （y2031..2205）和下计时牌（y2121..2276），那一帧环读成 0、轮次判反；而 FloatPanel 自己的
+     * 「自动夹取 / 收展」日志一条都没有 —— 说明**不是我们改的**，是系统把 overlay 窗口挪了位
+     * （同一帧日志里有 `收到系统窗口事件 pkg=com.oplus.safecenter`，ColorOS 弹了「保持开启」提示）。
+     * 所以不能只在 show()/setCollapsed() 里夹，得每帧量一次、越界就按回底线。
+     * 2026-12-08 用户拍板：用户自己把浮窗拖上去也一样夹回（3.2-A 常驻 y≥2284），不再有豁免。
+     */
+    fun assertStrip() {
         val r = root ?: return
-        r.post {
-            try {
-                val lp = r.layoutParams as? WindowManager.LayoutParams ?: return@post
-                val dm = ctx.resources.displayMetrics
-                // 用固定估值而不是实测高度：挪的这一刻面板可能正收起着，实测只有标题那么高，
-                // 于是算出来的位置偏低，展开后整排按钮被屏幕底边裁掉（实测踩过）。
-                val h = if (collapsed) cardHCollapsed else cardHExpanded
-                // 放在屏高 74% 处：棋盘下沿大约就在这里，再往下会被屏幕底边裁掉按钮。
-                lp.y = (dm.heightPixels - h - (2 * dm.density).toInt()).coerceAtLeast(0)
-                wm.updateViewLayout(r, lp)
-                // 这是自动挪的临时位置，不写进 prefs，免得下次启动浮窗被裁在屏幕外
-                refreshRect(r)
-            } catch (e: Exception) {
+        if (stripTopPx <= 0 || screenHPx <= 0) return
+        // 手指正按在标题行上：别把窗口从用户手指底下拽走。夹取只在松手时做。
+        if (dragging) return
+        val now = System.currentTimeMillis()
+        if (now - lastAssertMs < 800L) return
+        val lp = r.layoutParams as? WindowManager.LayoutParams ?: return
+        val loc = IntArray(2)
+        try { r.getLocationOnScreen(loc) } catch (e: Exception) { return }
+        if (loc[1] >= stripTopPx) return
+        lastAssertMs = now
+        val old = lp.y
+        val measured = loc[1]
+        if (old >= stripTopPx) {
+            // lp.y 已经是底线了却还实测越界 ⇒ **系统把 overlay 顶进了内容框**，挪不回来。
+            // 真机实测（2026-12-08 v11 phone1 帧1）：`lp.y=2383 高=174 底线=2284`，
+            // 实测顶边 2232 —— 差 151px，正是 ColorOS 弹「保持开启」提示时底部被占掉的那一条
+            // （`dumpsys window displays` 里 `app=1145x2560`，但提示一弹出来内容框底边就缩到 2409，
+            //  窗口底边 2557 > 2409 被系统夹到 2409-174=2235）。
+            // **这里原来做的是摘挂重建，实测无效**（重建完还是 2232），而且更糟：刚 `addView`
+            // 回来的 view 还没布局，`refreshRect` 把它量成 `[0,0][887,174]`，`pause()` 拿这个
+            // 矩形去比 boardRect 判成「不相交」⇒ 不藏浮窗 ⇒ 压着棋盘的那一帧被拍进识别，
+            // 环下读成 0、轮次判反（v11 phone1 帧1 的 `遮=[258,2232][1145,2406] cov下=28%` 就是它）。
+            // 所以现在**不重建**，只把实测位置写进 cachedRect，让 pause() 判 hitBand 成立、
+            // 这一帧老老实实把浮窗藏起来拍 —— 宁可少一帧，也不出一个错的轮次。
+            // 2026-12-09 10:03：原来这一支只打日志就放弃，于是每一帧都压住下计时牌。
+            // 改成按**实测差值**修正：差多少就往回挪多少，最多试 3 次；
+            // 还装不下（内容框本身就不够高）就把高度缩到「实测底边 - 底线」。
+            var y = old
+            var cur = measured
+            var ok = false
+            for (i in 0 until 3) {
+                y += (stripTopPx - cur)
+                if (y + lp.height > screenHPx) y = screenHPx - lp.height
+                lp.y = y
+                try { wm.updateViewLayout(r, lp); layoutEpoch++ } catch (e: Exception) { break }
+                try { r.getLocationOnScreen(loc) } catch (e: Exception) { break }
+                cur = loc[1]
+                if (cur >= stripTopPx) { ok = true; break }
             }
+            if (!ok) {
+                val room = cur + lp.height - stripTopPx
+                if (room in 1 until lp.height) {
+                    lp.height = room.coerceAtLeast(dpOut(60))
+                    lp.y = stripTopPx
+                    try { wm.updateViewLayout(r, lp); layoutEpoch++ } catch (e: Exception) {}
+                    try { r.getLocationOnScreen(loc) } catch (e: Exception) {}
+                    cur = loc[1]
+                }
+            }
+            LogFile.w(
+                "FloatPanel",
+                "顶边越界修正（系统顶的）实测顶=$measured lp.y=$old → ${lp.y} 高=${lp.height} 修正后实测顶=$cur 底线=$stripTopPx 到位=$ok"
+            )
+        } else {
+            lp.y = stripTopPx
+            val room = screenHPx - stripTopPx - dpOut(1)
+            if (lp.height > room) lp.height = room.coerceAtLeast(dpOut(60))
+            try { wm.updateViewLayout(r, lp); layoutEpoch++ } catch (e: Exception) {}
+            LogFile.w(
+                "FloatPanel",
+                "顶边越界自愈 实测顶=$measured lp.y=$old → ${lp.y} 高=${lp.height} 底线=$stripTopPx"
+            )
         }
+        refreshRect(r)
     }
 
 
     fun hide() {
+        calibListener?.let { Calib.removeListener(it) }
+        calibListener = null
+        btnCalibRef = null
         EvalBus.listener = null
         scoreTv = null
         val r = root ?: return
@@ -520,7 +930,9 @@ class FloatPanel(private val ctx: Context) {
         HintBus.listener = null
     }
 
-    /** 展开/收起正文。收起后只剩标题和按钮，挡棋盘的面积最小 */
+    /** 展开/收起正文。收起后去掉正文那行（50dp），只剩标题+评分+按钮，挡棋盘的面积最小。
+     *  3.2-A 起横条**保持底边不动**、向上长/缩：贴屏幕底时不会因为收起就浮到半空，
+     *  被拖到别处时也只会往上长，不会往下顶到下计时牌。 */
     fun setCollapsed(v: Boolean) {
         collapsed = v
         val r = root ?: return
@@ -528,16 +940,30 @@ class FloatPanel(private val ctx: Context) {
             scroller?.visibility = if (v) View.GONE else View.VISIBLE
             toggle?.text = if (v) "展开" else "收起"
             prefs.edit().putBoolean("collapsed", v).apply()
-            // 卡片高度跟着状态切（收起 106dp / 展开 206dp），内容长短不再影响它；
-            // 顺带把 y 夹回屏幕内，免得展开后整排按钮掉到屏幕底边以下。
             try {
                 val lp = r.layoutParams as? WindowManager.LayoutParams
                 if (lp != null) {
                     val h = if (v) cardHCollapsed else cardHExpanded
-                    val dm = ctx.resources.displayMetrics
+                    val dm = screenMetrics()
+                    // 底边用**实测高度**算，不能用 lp.height：lp.height 在上一次
+                    // updateViewLayout 生效前是旧值，拿它算 bottom 会把底边算低，
+                    // 展开时 lp.y = bottom - h 就一路往上漂（实测漂到 2133，压住下头像环和下牌）。
+                    val curH = if (r.height > 0) r.height else lp.height
+                    val bottom = lp.y + curH          // 先记下原来的底边
                     lp.height = h
-                    lp.y = lp.y.coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
+                    var ny = (bottom - h).coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
+                    // 3.2-A 的底线：顶边不许越过底部空白带（2026-12-08 用户拍板，拖上去也夹回）。
+                    if (stripTopPx > 0) ny = ny.coerceAtLeast(stripTopPx)
+                    lp.y = ny
+                    // 不再避让棋盘：展开长出来的那截要是压到棋盘，读屏那一帧会把它藏起来拍。
+                    // 以前这里会 clampAwayFromBoard() 自动挪走，用户摆好的位置被顶掉（16:20 需求）。
                     wm.updateViewLayout(r, lp)
+                    layoutEpoch++
+                    LogFile.w(
+                        "FloatPanel",
+                        "收展 v=$v 顶=${lp.y} 高=${lp.height} 原高=$curH 底=$bottom " +
+                            "拖过=$draggedByUser 底线=$stripTopPx"
+                    )
                 }
             } catch (e: Exception) {
             }
@@ -560,6 +986,431 @@ private class MaxScrollView(ctx: Context, private val maxH: Int) : android.widge
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         if (maxH > 0 && measuredHeight > maxH) {
             setMeasuredDimension(measuredWidth, maxH)
+        }
+    }
+}
+
+/**
+ * 棋盘标定（B 路线 · JjVision）。
+ *
+ * 流程分两段：
+ *   1) 取 4 点：全屏透明覆盖层，依次点屏幕上的 左上 → 右上 → 右下 → 左下 四个棋盘角。
+ *      坐标直接用 MotionEvent.rawX/rawY（屏幕物理像素，与截图/手势同一坐标系，**不用换算**）；
+ *      点完调 JjVision.setCorners(...)（落盘由 JjVision 负责）并在 float_panel 里记
+ *      jjLearnPending=true，提示「请把棋盘摆成开局后再点「标定」」。
+ *   2) 学开局：再点一次「标定」→ 抓一帧（AutoReader.grabBitmap）→ JjVision.learnFrom(px,w,h)，
+ *      校验 ok（偏差 ≤8 格，说明这一帧确实是开局）就清掉 pending，否则提示摆成开局再试。
+ *   3) 已学完后再点「标定」→ 菜单：学习开局 / 重新标定 / 清除标定 / 取消。
+ */
+object Calib {
+    private const val TAG = "Calib"
+    private const val PREF = "float_panel"
+    private const val KEY_PENDING = "jjLearnPending"
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var overlay: View? = null
+    private var owm: WindowManager? = null
+    @Volatile private var learning = false
+
+    fun addListener(l: () -> Unit) { listeners.addIfAbsent(l) }
+    fun removeListener(l: () -> Unit) { listeners.remove(l) }
+    private fun notifyChanged() {
+        for (l in listeners) {
+            try { l() } catch (t: Throwable) { }
+        }
+    }
+
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    fun isPending(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PENDING, false)
+    private fun setPending(ctx: Context, v: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_PENDING, v).commit()
+    }
+
+    /** 浮窗按钮上的短标签 */
+    fun label(): String = if (JjVision.hasCorners()) "标定✓" else "标定"
+
+    /** 状态文字：未标定 / 已标定（待学开局）/ 已标定 */
+    fun status(ctx: Context): String = when {
+        !JjVision.hasCorners() -> "未标定"
+        isPending(ctx) -> "已标定（待学开局）"
+        else -> "已标定"
+    }
+
+    /** 正在取点 / 学开局（防止重复点） */
+    fun busy(): Boolean = overlay != null || learning
+
+    /**
+     * 标定入口：未标定 → 取 4 点；刚取完角 → 抓帧学开局；已标定 → 菜单。
+     * 浮窗按钮和主界面按钮都走这里。
+     */
+    fun onClick(ctx: Context) {
+        val c = ctx.applicationContext
+        if (overlay != null || learning) return
+        when {
+            !JjVision.hasCorners() -> startPick(c)
+            isPending(c) -> learnNow(c)
+            else -> showMenu(c)
+        }
+    }
+
+    private fun canOverlay(c: Context): Boolean = Settings.canDrawOverlays(c)
+
+    private fun addOverlay(ctx: Context, v: View): Boolean {
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        removeOverlay()
+        return try {
+            wm.addView(v, lp)
+            overlay = v
+            owm = wm
+            true
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "标定层 addView 失败：$t")
+            Toast.makeText(ctx, "打开标定层失败：${t.message}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    fun removeOverlay() {
+        val v = overlay
+        overlay = null
+        val w = owm
+        owm = null
+        if (v != null && w != null) {
+            try { w.removeViewImmediate(v) } catch (t: Throwable) {
+                try { w.removeView(v) } catch (t2: Throwable) { }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 取 4 点
+
+    fun startPick(ctx: Context) {
+        val c = ctx.applicationContext
+        if (!canOverlay(c)) {
+            Toast.makeText(c, "请先给「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        val d = c.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val names = arrayOf("左上", "右上", "右下", "左下")
+        val pick = PickView(c)
+        val hint = TextView(c).apply {
+            text = "点棋盘${names[0]}角  1/4"
+            textSize = 17f
+            setTextColor(Color.parseColor("#FFFFD54F"))
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val sub = TextView(c).apply {
+            text = "依次点棋盘四角：①左上 → ②右上 → ③右下 → ④左下（当前：${status(c)}）"
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFC8CCD0"))
+            setPadding(0, dp(4), 0, 0)
+        }
+        val cancel = TextView(c).apply {
+            text = "取消"
+            textSize = 13f
+            setTextColor(Color.parseColor("#FFFFD54F"))
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#2A2416"))
+                setStroke(dp(1), Color.parseColor("#66FFD54F"))
+            }
+            setOnClickListener { removeOverlay(); notifyChanged() }
+        }
+        val barRow = LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(sub, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(cancel, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) })
+        }
+        val bar = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#E6101216"))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            isClickable = true
+            addView(hint)
+            addView(barRow)
+        }
+        pick.hint = { n -> hint.text = if (n < 4) "点棋盘${names[n]}角  ${n + 1}/4" else "已取满 4 点" }
+        pick.done = { a -> onPicked(c, a) }
+        val root = FrameLayout(c).apply {
+            addView(pick, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            addView(bar, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ))
+        }
+        if (addOverlay(c, root)) LogFile.w(TAG, "进入取点层：${status(c)}")
+    }
+
+    /** 第 4 点点完：存四角、记「待学开局」、提示用户摆成开局再点标定 */
+    private fun onPicked(ctx: Context, a: FloatArray) {
+        removeOverlay()
+        try {
+            JjVision.setCorners(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "setCorners 失败：$t")
+            Toast.makeText(ctx, "保存四角失败：${t.message}", Toast.LENGTH_LONG).show()
+            return
+        }
+        setPending(ctx, true)
+        LogFile.w(
+            TAG,
+            "四角已保存 " + (0 until 4).joinToString(" ") {
+                "(${a[it * 2].toInt()},${a[it * 2 + 1].toInt()})"
+            }
+        )
+        val msg = "四角已保存。请把棋盘摆成开局后再点「标定」学习开局底图"
+        HintBus.plain(msg)
+        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        notifyChanged()
+    }
+
+    // ---------------------------------------------------------------- 学开局
+
+    /**
+     * 抓最近一帧（AutoReader.grabBitmap，内部会先 pause 浮窗）→ 转 ARGB IntArray →
+     * JjVision.learnFrom(px,w,h)。ok=true 才清 pending；否则保持 pending，提示摆成开局再点。
+     */
+    fun learnNow(ctx: Context) {
+        val c = ctx.applicationContext
+        if (learning) return
+        if (!JjVision.hasCorners()) {
+            Toast.makeText(c, "未标定：请先点「标定」取棋盘四角", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!canOverlay(c)) {
+            Toast.makeText(c, "请先给「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        learning = true
+        HintBus.plain("正在抓帧学习开局底图…")
+        // 不让浮窗进入画面：先无条件藏起来，抓完（grabBitmap 的 fin 或下面兜底）再 resume()。
+        FloatHost.forceHide()
+        AutoReader.grabBitmap { bmp ->
+            if (bmp == null) {
+                main.post {
+                    learning = false
+                    FloatHost.resume()
+                    HintBus.plain("取帧失败：请确认无障碍已开、屏幕常亮，再点「标定」")
+                    Toast.makeText(c, "取帧失败，请稍后再点「标定」", Toast.LENGTH_LONG).show()
+                }
+                return@grabBitmap
+            }
+            Thread {
+                var ok = false
+                var msg = "学习失败：未知错误"
+                try {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val px = IntArray(w * h)
+                    bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    try { bmp.recycle() } catch (t: Throwable) { }
+                    val r = JjVision.learnFrom(px, w, h)
+                    ok = r.learned && r.ok
+                    msg = if (ok) {
+                        "开局底图学习成功：模板 ${r.templateCount}，盘面偏差 ${r.verifyDiff}，" +
+                            (if (r.flipped) "我方执黑" else "我方执红")
+                    } else {
+                        "这一帧不像开局（偏差 ${r.verifyDiff}）：请把棋盘摆成开局后再点「标定」"
+                    }
+                    LogFile.w(
+                        TAG,
+                        "learnFrom learned=${r.learned} ok=${r.ok} verifyDiff=${r.verifyDiff} warm=${r.warmThreshold} " +
+                            "templates=${r.templateCount} flipped=${r.flipped} mySide=${r.mySide} " +
+                            "diffNormal=${r.diffNormal} diffFlipped=${r.diffFlipped}"
+                    )
+                } catch (t: Throwable) {
+                    msg = "学习失败：${t.message}"
+                    LogFile.w(TAG, "learnFrom 异常：$t")
+                }
+                val okFinal = ok
+                main.post {
+                    learning = false
+                    if (okFinal) setPending(c, false)
+                    FloatHost.resume()
+                    HintBus.plain(msg)
+                    Toast.makeText(c, msg, Toast.LENGTH_LONG).show()
+                    notifyChanged()
+                }
+            }.apply { name = "xq-calib-learn"; isDaemon = true }.start()
+            Unit
+        }
+    }
+
+    // ---------------------------------------------------------------- 菜单 / 清除
+
+    fun showMenu(ctx: Context) {
+        val c = ctx.applicationContext
+        if (!canOverlay(c)) {
+            Toast.makeText(c, "请先给「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
+            return
+        }
+        val d = c.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#F2181A20"))
+                setStroke(dp(1), Color.parseColor("#66FFD54F"))
+            }
+            isClickable = true
+        }
+        fun tv(t: String, size: Float, color: String, bold: Boolean = false) = TextView(c).apply {
+            text = t
+            textSize = size
+            setTextColor(Color.parseColor(color))
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        card.addView(tv("棋盘标定：${status(c)}", 15f, "#FFFFD54F", true))
+        card.addView(tv("学习开局：把棋盘摆成开局后点它，抓当前帧学底图\n重新标定：依次点棋盘 左上→右上→右下→左下 四角\n清除标定：删掉已存的四角", 12f, "#FFC8CCD0"))
+        fun btn(label: String, on: () -> Unit): TextView = TextView(c).apply {
+            text = label
+            textSize = 14f
+            setTextColor(Color.parseColor("#FFFFD54F"))
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#2A2416"))
+                setStroke(dp(1), Color.parseColor("#66FFD54F"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+            setOnClickListener { removeOverlay(); on() }
+        }
+        card.addView(btn("学习开局（当前帧）") { learnNow(c) })
+        card.addView(btn("重新标定（取 4 点）") { startPick(c) })
+        card.addView(btn("清除标定") { clear(c) })
+        card.addView(btn("取消") { notifyChanged() })
+        val cw = (c.resources.displayMetrics.widthPixels - dp(32)).coerceAtMost(dp(320)).coerceAtLeast(dp(200))
+        val root = FrameLayout(c).apply {
+            setBackgroundColor(Color.parseColor("#88000000"))
+            isClickable = true
+            setOnClickListener { removeOverlay(); notifyChanged() }
+            addView(card, FrameLayout.LayoutParams(cw, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        addOverlay(c, root)
+        LogFile.w(TAG, "打开标定菜单：${status(c)}")
+    }
+
+    fun clear(ctx: Context) {
+        val c = ctx.applicationContext
+        removeOverlay()
+        try {
+            JjVision.clearCorners()
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "clearCorners 异常：$t")
+        }
+        setPending(c, false)
+        val msg = "已清除标定（棋盘四角）"
+        HintBus.plain(msg)
+        Toast.makeText(c, msg, Toast.LENGTH_SHORT).show()
+        LogFile.w(TAG, "clearCorners")
+        notifyChanged()
+    }
+
+    // ---------------------------------------------------------------- 取点视图
+
+    /** 全屏取点层：每点一次画一个带序号 1..4 的准星，前一点到下一点连线。坐标存 rawX/rawY（屏幕像素）。 */
+    private class PickView(c: Context) : View(c) {
+        val pts = ArrayList<FloatArray>()
+        var hint: ((Int) -> Unit)? = null
+        var done: ((FloatArray) -> Unit)? = null
+        private val d = resources.displayMetrics.density
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFFD54F")
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * d
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#55FFD54F")
+            style = Paint.Style.FILL
+        }
+        private val link = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#99FFD54F")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * d
+        }
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 16f * d
+            isFakeBoldText = true
+        }
+        private val orderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFFD54F")
+            textSize = 13f * d
+        }
+        private val orderTxt = arrayOf("① 左上", "② 右上", "③ 右下", "④ 左下")
+
+        init {
+            setBackgroundColor(Color.parseColor("#59000000"))
+            isClickable = true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            // 屏幕下沿的角点顺序提示
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val base = h - 28f * d
+            for (i in 0 until 4) {
+                canvas.drawText(orderTxt[i], w / 2f - 86f * d + i * 48f * d, base, orderPaint)
+            }
+            for (i in 0 until pts.size - 1) {
+                canvas.drawLine(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], link)
+            }
+            for (i in pts.indices) {
+                val x = pts[i][0]
+                val y = pts[i][1]
+                canvas.drawCircle(x, y, 14f * d, fill)
+                canvas.drawCircle(x, y, 14f * d, stroke)
+                canvas.drawLine(x - 22f * d, y, x + 22f * d, y, stroke)
+                canvas.drawLine(x, y - 22f * d, x, y + 22f * d, stroke)
+                canvas.drawText("${i + 1}", x + 9f * d, y - 9f * d, label)
+            }
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                pts.add(floatArrayOf(e.rawX, e.rawY))
+                invalidate()
+                val n = pts.size
+                if (n >= 4) {
+                    val a = FloatArray(8)
+                    for (i in 0 until 4) {
+                        a[i * 2] = pts[i][0]
+                        a[i * 2 + 1] = pts[i][1]
+                    }
+                    val cb = done
+                    // 从触摸派发里返回后再拆窗口，避免在 dispatch 中途 removeView
+                    post { cb?.invoke(a) }
+                } else {
+                    hint?.invoke(n)
+                }
+            }
+            return true
         }
     }
 }

@@ -88,10 +88,10 @@ object Scorer {
                         val sc = when {
                             mateRed != null && mateRed > 0 -> "红方 ${mateRed} 步杀"
                             mateRed != null && mateRed < 0 -> "黑方 ${-mateRed} 步杀"
-                            else -> {
-                                val v = red / 100.0
-                                (if (red >= 0) "+" else "") + String.format(java.util.Locale.US, "%.2f", v)
-                            }
+                            // 胜率 + 定性词 + 「≈多 N 兵」换算，三样都从 EvalText 取。
+                            // 以前这里只给一个裸的 %+.2f，用户 15:37 原话「算出来加减分我看不懂」。
+                            else -> xq.EvalText.winRateText(red) + "　" +
+                                xq.EvalText.verdict(red) + "　" + xq.EvalText.scoreText(red)
                         }
                         lines.add("${i + 1}. $cn　$sc　d${inf.depth}")
                     }

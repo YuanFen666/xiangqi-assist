@@ -13,12 +13,19 @@
     <application
         android:usesCleartextTraffic="true"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:extractNativeLibs="true"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
+        <!-- largeHeap：识别一帧 1145x2560 要同时活着好几份整幅 FloatArray
+             （BoardVision.kt 的 86/109/193/588/1157/1276 行各一份 ≈ 11.7MB）外加
+             sat 的 DoubleArray(sw*(h+1)) ≈ 23MB，峰值 120~150MB。
+             2026-12-08 在 heapgrowthlimit=192m 的模拟器上实测第 1 帧就
+             「OutOfMemoryError thrown while trying to throw OutOfMemoryError」。
+             声明 largeHeap 后按 dalvik.vm.heapsize（本机 512m）给。 -->
 
         <activity
             android:name=".MainActivity"
@@ -64,6 +71,17 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/auto_tap" />
         </service>
+
+        <!-- 设备端测试台（adb 驱动）：展示端把截图 1:1 铺满屏，驱动端连读多帧并把结果写成 JSON。
+             只在模拟器/开发机上用；exported=true 是因为 `am broadcast` 从 shell 发，非导出收不到。 -->
+        <activity
+            android:name=".TestShowActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/AppTheme" />
+        <receiver
+            android:name=".TestBench"
+            android:exported="true" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

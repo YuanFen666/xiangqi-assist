@@ -15,11 +15,11 @@ import java.util.Locale
  */
 object EvalBus {
 
-    /** 胜率：把分数（厘兵）映射成 0~100 的红方胜率估计，±2000 以外按必胜/必败处理 */
-    fun winRate(redCp: Int): Int {
-        val cp = redCp.coerceIn(-2000, 2000)
-        return Math.round(100.0 / (1.0 + Math.exp(-0.00368208 * cp))).toInt()
-    }
+    /**
+     * 胜率 / 定性词 / 分数换算全部走 [xq.EvalText] —— 全工程只此一处实现。
+     * 以前这里和 MainActivity 各抄了一份 winRate，改口径要改两处。
+     */
+    fun winRate(redCp: Int): Double = xq.EvalText.winRate(redCp)
 
     @Volatile
     var redCp: Int = 0
@@ -59,7 +59,8 @@ object EvalBus {
         this.depth = depth
         this.src = src
         this.has = true
-        this.text = body(redCp, mateRed) + "  d" + depth + " " + src
+        // depth/src 已经写进字段了，body() 里的 panelLine 自己会取，不再在外面拼一遍。
+        this.text = body(redCp, mateRed)
         listener?.invoke(text, redCp, mateRed)
     }
 
@@ -88,8 +89,8 @@ object EvalBus {
         if (mateRed != null && mateRed != 0) {
             return if (mateRed > 0) "红方 " + mateRed + " 步杀" else "黑方 " + (-mateRed) + " 步杀"
         }
-        val v = redCp / 100.0
-        val s = (if (redCp >= 0) "+" else "") + String.format(Locale.US, "%.2f", v)
-        return "红方 " + s + "  胜率 " + winRate(redCp) + "%"
+        // 两行：胜率+定性词 / 分数翻译+深度来源。写法收在 EvalText.panelLine 里，
+        // 免得浮窗和别处各拼各的。
+        return xq.EvalText.panelLine(redCp, mateRed, depth, src)
     }
 }

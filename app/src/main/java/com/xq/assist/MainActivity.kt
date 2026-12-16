@@ -112,11 +112,8 @@ data class EvalInfo(
     val top: List<TopMove>
 )
 
-/** 分数 → 红方胜率百分比（Stockfish 那套 logistic 近似，cp 截到 ±2000） */
-private fun winRate(redCp: Int): Int {
-    val cp = redCp.coerceIn(-2000, 2000)
-    return Math.round(100.0 / (1.0 + Math.exp(-0.00368208 * cp))).toInt()
-}
+/** 胜率 / 定性词 / 分数换算统一走 [xq.EvalText] —— 全工程只此一处实现，别再在这里抄一份 */
+private fun winRate(redCp: Int): Double = xq.EvalText.winRate(redCp)
 
 class GameController {
     var pos by mutableStateOf(Position())
@@ -366,8 +363,13 @@ fun App() {
     }
     gc.appCtx = ctx.applicationContext
     gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
+    // 浮窗开关：初值取 FloatHost 里记住的选择（ensure() 会先把它从 prefs 读出来）。
+    var floatOn by remember { mutableStateOf(!FloatHost.userHidden) }
     // 浮窗只要「显示在其他应用上层」权限，和无障碍无关：一进来就挂上
-    LaunchedEffect(Unit) { FloatHost.ensure(ctx) }
+    LaunchedEffect(Unit) {
+        JjVision.attach(ctx.applicationContext)
+        FloatHost.ensure(ctx)
+    }
     val h = gc.hint
 
     MaterialTheme(
@@ -463,8 +465,7 @@ fun App() {
                 }
                 Ctrl("免授权读", modifier = Modifier.weight(1f)) {
                     gc.message = "正在免授权读屏…"
-                    val tpl = TemplateStore.load(ctx)
-                    AutoReader.readOnce(tpl) { shot, detail ->
+                    AutoReader.readOnce { shot, detail ->
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
                             if (shot == null) gc.message = "免授权读屏失败：$detail"
                             else {
@@ -513,6 +514,37 @@ fun App() {
                 Ctrl("新局", modifier = Modifier.weight(1f)) { gc.reset() }
             }
 
+            Spacer(Modifier.height(8.dp))
+
+            // 棋盘标定（B 路线 JjVision）：显示状态 + 入口。标定层是系统悬浮窗，
+            // 点完「标定」后切回游戏、把棋盘摆成开局再点一次「标定」即可学底图。
+            var calibRev by remember { mutableStateOf(0) }
+            DisposableEffect(Unit) {
+                val l: () -> Unit = { calibRev++ }
+                Calib.addListener(l)
+                onDispose { Calib.removeListener(l) }
+            }
+            val calibStatus = remember(calibRev, gc.message) { Calib.status(ctx) }
+            val hasCorners = remember(calibRev, gc.message) { JjVision.hasCorners() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "棋盘标定：$calibStatus",
+                    color = if (hasCorners) Color(0xFF81C784) else TextDim,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Ctrl("标定", on = hasCorners && !Calib.isPending(ctx), modifier = Modifier.weight(0.62f)) {
+                    Calib.onClick(ctx)
+                }
+                Spacer(Modifier.width(8.dp))
+                Ctrl("清除标定", modifier = Modifier.weight(0.82f)) {
+                    Calib.clear(ctx)
+                }
+            }
+
             Spacer(Modifier.height(6.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -548,6 +580,26 @@ fun App() {
                         LogFile.w("MainActivity", "用电脑算棋 = " + v)
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("显示悬浮窗", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(6.dp))
+                Switch(
+                    checked = floatOn,
+                    onCheckedChange = { v ->
+                        floatOn = v
+                        FloatHost.setUserVisible(ctx, v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (floatOn) "关掉后自动下棋照跑，只是不显示面板" else "已隐藏 · 自动下棋照跑",
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    fontFamily = XqFont
                 )
             }
 
@@ -634,7 +686,7 @@ fun App() {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "红方胜率约 ${winRate(ev.redCp)}%",
+                            "红方胜率约 ${xq.EvalText.winRateText(ev.redCp)}",
                             color = TextMain, fontSize = 13.sp, fontFamily = XqFont
                         )
                         Spacer(Modifier.height(6.dp))
@@ -647,7 +699,7 @@ fun App() {
                         ) {
                             Box(
                                 Modifier
-                                    .fillMaxWidth(winRate(ev.redCp) / 100f)
+                                    .fillMaxWidth((winRate(ev.redCp) / 100.0).toFloat())
                                     .height(8.dp)
                                     .background(Color(0xFFE57373))
                             )
@@ -666,15 +718,19 @@ fun App() {
                                     t.chinese, color = Accent, fontSize = 14.sp,
                                     fontFamily = XqFont, modifier = Modifier.width(92.dp)
                                 )
+                                // 胜率排在前面、看得懂的「≈多 N 兵」排在后面。
+                                // 以前这里只有一列裸的 %+.2f（厘兵分数），用户 15:37 原话
+                                // 「算出来加减分我看不懂」—— 现在换成 EvalText 的换算。
                                 Text(
                                     if (t.mateRed != null) {
                                         if (t.mateRed > 0) "红杀${t.mateRed}" else "黑杀${-t.mateRed}"
-                                    } else String.format("%+.2f", t.redCp / 100.0),
+                                    } else xq.EvalText.winRateText(t.redCp),
                                     color = TextMain, fontSize = 13.sp,
-                                    fontFamily = XqFont, modifier = Modifier.width(84.dp)
+                                    fontFamily = XqFont, modifier = Modifier.width(62.dp)
                                 )
                                 Text(
-                                    "${winRate(t.redCp)}%", color = Color(0xFF757575),
+                                    if (t.mateRed != null) "" else xq.EvalText.scoreText(t.redCp),
+                                    color = Color(0xFF757575),
                                     fontSize = 12.sp, fontFamily = XqFont
                                 )
                             }

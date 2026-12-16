@@ -58,7 +58,7 @@ object Adviser {
         busy = true
         busyAt = now
         HintBus.plain("正在读盘…")
-        AutoReader.readOnce(TemplateStore.load(c)) { shot, detail ->
+        AutoReader.readOnce(c) { shot, detail ->
             if (shot == null) {
                 busy = false
                 LogFile.w(TAG, "读盘失败：$detail")
@@ -76,8 +76,6 @@ object Adviser {
             pos.side = AutoDriver.sideOf(shot.grid)
             gc.loadFen(shot.fen, shot.low)
             gc.pos.side = pos.side
-            // 粘性网格：这次读对了，自动下棋接下来可以直接复用，省一次定位
-            AutoReader.stickyGrid = shot.grid.xs + shot.grid.ys
             busy = false
             LogFile.w(TAG, "开始算招，我方=${if (pos.side == Pc.RED) "红" else "黑"}")
             gc.compute(AppCore.scope)

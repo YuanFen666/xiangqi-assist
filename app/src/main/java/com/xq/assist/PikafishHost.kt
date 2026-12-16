@@ -219,6 +219,15 @@ object PikafishHost {
         }
     }
 
+    /** 引擎进程不在了就把槽位清掉，下次调用重新拉起（否则会一直退回自研引擎） */
+    private fun dropIfDead(idx: Int, e: xq.UciEngine, why: String) {
+        val dead = try { !e.isRunning } catch (_: Throwable) { true }
+        if (dead) {
+            LogFile.w("Pikafish", "实例 #$idx 已退出（$why），下次重新拉起")
+            synchronized(this) { if (engs[idx] === e) engs[idx] = null }
+        }
+    }
+
     fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
         val wantPc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
         if (wantPc != RemoteEngine.enabled) {
@@ -227,33 +236,55 @@ object PikafishHost {
             LogFile.w("RemoteEngine", "用电脑算棋 = " + wantPc)
         }
         if (wantPc) analyzeRemote(fen, ms, depth)?.let { return it }
+        val first = searchOnce(ctx, fen, ms, depth)
+        if (first != null && first.bestMove.length >= 4) return first
+        // 第一次没拿到着法：如果进程确实死了（非法盘面把它打死了），重建再试一次。
+        // 12:36 那局实测：读出 3 个黑马 → position 一发过去进程就退 → 静默退回自研 d6。
+        // 只重试一次，避免在同一个坏盘面上死循环。
+        if (engs[0] == null) {
+            LogFile.w("Pikafish", "实例 #0 死了，重建后重试一次 fen=$fen")
+            val again = searchOnce(ctx, fen, ms, depth)
+            if (again != null && again.bestMove.length >= 4) return again
+        }
+        return first
+    }
+
+    private fun searchOnce(ctx: Context, fen: String, ms: Long, depth: Int): UciEngine.Info? {
+        val e = engine(ctx, 0)
+        if (e == null) {
+            LogFile.w("Pikafish", "实例 #0 起不来（engine() 返回 null），本次退回自研引擎 fen=$fen")
+            return null
+        }
         return try {
-            val e = engine(ctx, 0) ?: return null
             // depth 是「到这儿就可以停」的目标，movetime 是硬上限，谁先到谁停
             val info = synchronized(locks[0]) { e.analyze(fen, depth = depth, movetimeMs = ms) }
             // 引擎中途死了（实测：喂进非法盘面后进程静默退出），下次调用必须重建，
             // 否则 engs 指向一个已死对象，会一直退回自研引擎。
-            if (!e.isRunning) {
-                LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
-                synchronized(this) { if (engs[0] === e) engs[0] = null }
+            dropIfDead(0, e, "搜索返回但进程已退出")
+            if (info == null || info.bestMove.length < 4) {
+                LogFile.w("Pikafish", "实例 #0 没给出着法（bestMove=${info?.bestMove}），本次退回自研引擎 fen=$fen")
             }
             info
         } catch (t: Throwable) {
+            // 原来这里是 catch { null }：进程被非法盘面打死 / 管道写失败时异常被整个吞掉，
+            // 而且 engs[0] 还指着那个已死对象 —— 之后每一次调用都失败，
+            // 于是「不知道什么时候就变回自研引擎了」，日志里一个字都没有。
+            LogFile.w("Pikafish", "实例 #0 搜索抛异常：$t fen=$fen")
+            dropIfDead(0, e, "搜索抛异常")
             null
         }
     }
 
     /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
     fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
+        val e = engine(ctx, 0) ?: return emptyList()
         return try {
-            val e = engine(ctx, 0) ?: return emptyList()
             val r = synchronized(locks[0]) { e.search(fen, depth, ms, multiPv) }
-            if (!e.isRunning) {
-                LogFile.w("Pikafish", "引擎已退出，下次重新拉起")
-                synchronized(this) { if (engs[0] === e) engs[0] = null }
-            }
+            dropIfDead(0, e, "MultiPV 搜索返回但进程已退出")
             r
         } catch (t: Throwable) {
+            LogFile.w("Pikafish", "实例 #0 MultiPV 搜索抛异常：$t fen=$fen")
+            dropIfDead(0, e, "MultiPV 搜索抛异常")
             emptyList()
         }
     }
@@ -272,18 +303,17 @@ object PikafishHost {
         gate: (() -> Boolean)? = null
     ): UciEngine.Info? {
         val i = idx.coerceIn(0, INSTANCES - 1)
+        val e = engine(ctx, i) ?: return null
         return try {
-            val e = engine(ctx, i) ?: return null
             val info = synchronized(locks[i]) {
                 if (gate != null && !gate()) return@synchronized null
                 e.analyze(fen, depth = depth, movetimeMs = ms)
             }
-            if (!e.isRunning) {
-                LogFile.w("Pikafish", "引擎 #$i 已退出，下次重新拉起")
-                synchronized(this) { if (engs[i] === e) engs[i] = null }
-            }
+            dropIfDead(i, e, "搜索返回但进程已退出")
             info
         } catch (t: Throwable) {
+            LogFile.w("Pikafish", "实例 #$i 搜索抛异常：$t fen=$fen")
+            dropIfDead(i, e, "搜索抛异常")
             null
         }
     }

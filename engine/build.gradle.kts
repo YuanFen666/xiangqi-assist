@@ -24,3 +24,11 @@ tasks.test {
         showStandardStreams = true
     }
 }
+
+// 离线金标准校验：用 JVM 跑 JjVerifyKt，对七张真机截图逐项比对 tools/tmp/emu/jj_golden.txt
+tasks.register<JavaExec>("verifyJj") {
+    group = "verification"
+    mainClass.set("xq.vision.jj.JjVerifyKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+}

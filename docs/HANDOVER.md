@@ -1,0 +1,1474 @@
+# 象棋助手 xq2 — 交付文档（2026-12-08）
+
+> ## ⭐ 2026-12-09 追加：路线已改成 B（借 jjcheat 识别架构）
+>
+> 主人拍板：**「B，不行再继续尝试C，我只想要在手机上运行」**，并要求「先不直接开工，准备好后给出交接文档和提示词」。
+>
+> - **交接文档**：[`docs/B-ROUTE-PREP.md`](B-ROUTE-PREP.md) —— B 路线可行性取证（**端到端 90/90、FEN 十行全对**）、
+>     两个 jjcheat 仓库的清单与 API、踩过的坑、实施顺序、已知问题
+> - **新对话提示词**：[`docs/B-ROUTE-PROMPT.md`](B-ROUTE-PROMPT.md) —— 直接复制到新对话第一条消息
+> - **⭐ 开工第一件事：先派 6 路智能体并行验证（默认，2026-12-10 定稿）**。
+>   主人 2026-12-09 拍板「创建多个智能体各自验证大方向」、2026-12-10 13:01 明确「**不需要省 token，改成六路全派**」。
+>   模型分工（2026-12-16 主人拍板）：**前端（界面层）用 `cn:minimax-m4`（x0.35）、后端（识别/引擎/驱动层）用 `cn:deepseek-v4.1-flash`（x0.11）**。
+>   子代理已可显式选模型：`cordis.patch.yml` 的 `subagent-model-selection-settings` 已解注释并补了 `global:minimax-m4` / `cn:minimax-m4` 两条白名单；
+>   派单传 `provider: "wb2api"` + `model: "…"` 两字段一起（别只传 `reasoning_effort` —— `dsh-tool-subagent/lib/index.js:67` 会抛错）。
+>   白名单只对**新开的顶层会话**生效（老会话报 `not allowed for this Session`）；六路离线验证全属后端 ⇒ 统一 `cn:deepseek-v4.1-flash`。
+>   一条消息 6 个 subagent 并发，六路互不依赖、都不需要手机、写作用域互不重叠：
+>   `qjs`（QuickJS 落地）/ `gt7`（7 图准确率基线）/ `engine`（自带搜索引擎 vs Pikafish）/
+>   `harden`（Oxmaner 581 行硬化移植）/ `xq2diff`（xq2 资产改造清单）/ `mode2d`（2D/3D 判别 + 标定）。
+>   **⚠ 总纲：一切测试和结论以手机真机是否可行为准，模拟器结果不能当结论**（2026-12-10 13:10 主人拍板）。
+>   活例子：Pikafish 曾因模拟器里「进程秒退、UCI 无响应」被我误判成不可用；真机日志 `live_r23_base.log:636-670`
+>   实测 uciok/readyok/**37 条 bestmove/0 次退回自研引擎**（线程=6 哈希=256MB）—— **真机完全可用，不替换**。
+>   `engine` 路只判断 upstream 自带 JS 引擎（663ms/depth9 带中文记谱和胜率）有没有增量价值、要不要当可选补充，
+>   默认保留 Pikafish。详见 `B-ROUTE-PREP.md` §10.0。
+>   **完整派单手册在 `B-ROUTE-PREP.md` 第 10 节**（§10.2 公共上下文 / §10.3 六路 prompt / §10.4 抽验 / §10.6 手机矩阵）；
+>   §10.7 两批方案降级为可选（只在要省 token / 抽验精力时用）。
+>   父智能体三条硬规矩：子代理结论必须自己抽验；六路跑完自己再跑一遍总闸门
+>   （`probe-upstream-e2e.js` 仍 90/90、`dist/engine.js:3717` 的 `redTh` 仍是 0.20、`probe-redr-gap.js` 分界不变）；
+>   `git status` 核对写作用域。
+> - **⚠ 2026-12-09 21:40 更正**：先前写的「必须用 `vendor/oxmaner/`（fork），上游 `vendor/jjcheat/` 有红黑判反 bug」
+>   **只对了一半**。实测证明**那个 bug 就是一个数**：
+>   `vendor/jjcheat/dist/engine.js:3717` 的 **`redTh: 0.012`**（黑子实测 `redR` 最小 0.0171 > 0.012 ⇒ 16 个黑子全判成红）。
+>   **改成 `redTh: 0.20` 后，upstream 端到端 `setCorners → learnBoard → process` 在 phone1_dc 上 90/90、FEN 十行全对**；
+>   而 **fork 在同一张图上只有 84/90 且 `fen=""` 拒输出**（`recognized=0 / skipReason=illegal`，
+>   它的 `process` 要求从开局锚盘追合法走法，冷喂中局帧就被判非法）。
+>   **⇒ 首选 upstream `vendor/jjcheat/`，fork 降级为补丁来源**（只借它那 581 行硬化：河带 / `devL` / `face` / `alignGridToOpening`）。
+>   **upstream 还自带 JS 搜索引擎**（`src/cst/eval.js` 247 行 + `search.js` 561 行；
+>   `analyzeTop` 实测 663ms / depth 9 / 147 万节点 / 带中文记谱和胜率）⇒ **可以不依赖 Pikafish（更正：真机实测 Pikafish 完全可用、保留，JS 搜索只当可选补充/兜底，见 §10.0）**。
+>   完整实测见 `B-ROUTE-PREP.md` 的 2.3 / 2.4 / 4.7。
+> - **最关键的三条**：
+>   1. **嵌 upstream `dist/engine.js` 前必须把 `redTh: 0.012` 改成 `0.20`**（0.08~0.40 整段可用，7 图最小余量 2.3 倍）。
+>   2. **JJ象棋有 3D 模式**，3D 画面下 2D 网格识别必然全错（`tools/tmp/emu/fail_r33.png` 抓到的就是 3D 透视棋盘）。
+>      之前所有「定位器读错网格」的调试都是在 3D 画面上做的，**方向错了**。
+>   3. **走子方永远写我方**（Oxmaner `HANDOFF.md` r51）。本文档 3.1 的「读计时牌 + 判头像环判轮次」路线
+>      **已被前人证伪**（要维护 `movePly / lastMoverSide / waitingOpponent` 三套状态，真机全部失步）。
+>
+> **本文档其余内容（3.1 / 3.2 的实现细节、bench 回归、浮窗几何）仍然有效**，但**棋盘识别部分已被 B 路线整体替换**。
+> **B 路线下保留 Pikafish**（真机实测完全可用：37 条 bestmove / 0 次退回自研引擎，见 §10.0）；
+> upstream 自带的 JS 搜索引擎只当**可选补充 / 兜底**，不替代 Pikafish。
+> **3.1 的「读计时牌 + 头像环判轮次」在 B 路线下不再需要**（走子方永远写我方，见上方第 3 条铁律），
+> 但代码留着不影响——它只在旧识别链路里被调用。
+
+
+---
+
+> 本文档用于**开新对话直接接手**。包含：项目现状、全部已落地改动、待办问题（含精确定位）、构建/验证命令、踩过的坑。
+> 设备：`YHS8QOVCZH9LRWIF`（ColorOS，`ro.product.cpu.abi=arm64-v8a`，截图 1145×2560）。
+> 项目根：`E:\system\Desktop\xq2`。最新 APK：`app/build/outputs/apk/release/app-release.apk`（84,710,139 字节，2026-12-07 22:18，已装机）。
+
+---
+
+## 0. 一句话现状
+
+识别链路（占位 → 追踪 → 字形 → 网络复核）已经**皮肤无关**并且离线全对；
+**3.1（按计时牌判轮次）和 3.2（浮窗改棋盘下方横条）已经做完**，
+并且**在 MuMu 模拟器和真机 PHP110（ColorOS）上都跑通了整套设备端回归**（见第 3 节）。
+当前只剩：① 落子点击完全没验过（`TestShowActivity` 只显示截图，没有真实棋盘可点）；
+② 游戏画面漂移没验；③ phone4/5/7 的 FEN 不合法（幻子来自河界亮带 / JJ象棋水印，见 3.5.1）；
+④ 无障碍服务每次重装都会被 ColorOS 解绑，要手动开关。
+
+> **整套设备端回归已经能在模拟器和真机上跑**（`tools/tmp/emu/bench.py`），
+> 7 张真实手机截图 1:1 铺屏 → 真实无障碍抓屏连读 6 帧 → JSON 落盘 → 逐项断言。
+> 浮窗几何**逐帧**断言（任何一帧越界 / 压棋盘 / 被藏起来拍都 FAIL）。
+
+## 0.1 本轮验收结果（2026-12-08）
+
+### 模拟器（MuMu `emulator-5554`，1145×2560@480）
+
+| 回归 | 结果 | 日志 |
+|---|---|---|
+| `--panel off` 全量 7 张 | **7 / 7 通过**（exit=0） | `tools/tmp/emu/bench_off_v2.log` |
+| `--panel on` 全量 7 张 | **7 / 7 通过**（exit=0） | `tools/tmp/emu/bench_on_v1.log` |
+| 浮窗顶边 2284 定点复验（`--only phone1 --panel on`） | **1 / 1 通过**，`panelRect=[258,2284][1145,2557]` | `tools/tmp/emu/bench_on_2284.log` |
+
+### 模拟器 r31 复测（2026-12-09 17:38~18:20，`127.0.0.1:5555`，1145×2560@480，MuMu `renderer_mode=dx`）
+
+| 回归 | 结果 | 证据 |
+|---|---|---|
+| r31 别名修复 + **netRefine 门槛版**（最终交付形态）`--panel on` 全量 7 张 | **7 / 7 通过**，phone2_e2 FEN 恢复正确（不再是 `9/9/9`） | 本节 A/B 表 |
+| r31 别名修复 + 无门槛 netRefine `--panel on` 全量 7 张 | **7 / 7 通过**，phone2_e2 FEN 同样正确，但慢 1.8 倍 | 本节 A/B 表 |
+| 未修别名（原 r26 代码）+ 门槛版 | phone2_e2 = `9/9/9/9/9/9/9/9/9/9`，16450 ms | 复现上一任的退化 |
+| `--panel off` 全量 7 张 | 见 `tools/tmp/emu/bench_paneloff_r31.log` | 本轮对照 |
+
+> 结论修正：**r26 的 `netRefine` 门槛本身没错，是调用处的别名 bug**。`netRefine` 所有「没改」早退分支都 `return cells to "<说明>"`（返回传进去的同一个列表对象），而 `BoardVision.kt:1700` 附近写的是
+> `val (cells2, note) = netRefine(...); if (note.isNotEmpty()) { cells.clear(); cells.addAll(cells2); netNote = note }`
+> —— `cells2 === cells` 时等于「先清空、再把清空的自己加回来」，cells 直接变空，整帧退化成空盘。
+> 修法：`if (cells2 !== cells) { cells.clear(); cells.addAll(cells2) }`。修好之后门槛版比无门槛版**更快**（phone2 9063 ms vs 9270 ms，全表同向），所以保留门槛版。
+
+### 真机（PHP110 / ColorOS，`YHS8QOVCZH9LRWIF`，`wm size` override 1145×2560，density 3.5）
+
+| 回归 | 结果 | 日志 |
+|---|---|---|
+| `--panel off` 全量 7 张 | **7 / 7 通过**（exit=0） | `tools/tmp/emu/bench_phone_off_v2.log` |
+| `--panel on` 全量 7 张 | **7 / 7 通过**（exit=0，2026-12-09 11:49，r22） | `tools/tmp/emu/bench_phone_on_v27.log` |
+
+> **`--panel on` 从 6/7 到 7/7 的三段历史**（别再重复查）：
+> 1. **浮窗被用户自己手拖走**（2026-12-08 22:04 用户说破：「其实浮窗是我拖走的，跟代码没关系」）。
+>    `draggedByUser` 一为真 `assertStrip()` 就永久 return，于是每帧都压住 `clockBand`（…2276）
+>    ⇒ `hiddenForShot=true` ⇒ bench 判 FAIL。用户拍板改成「**拖完松手就夹回底部空白带**」
+>    （x 自由、y 不许越过 2284），见第 4 节第四轮 57–61。
+> 2. **浮窗被 ColorOS 顶进内容框**（y=2133 / 2232）：`FLAG_LAYOUT_IN_SCREEN` 压不住手势条那 154px inset，
+>    r14 加 `FLAG_LAYOUT_NO_LIMITS` + `assertStrip` 按实测差值挪回 / 缩高，见第 4.2 节第十四轮。
+> 3. **识别太慢把唯一的识别槽咬死**（v16 只过 3/7）：单帧识别实测 135 秒，槽满的帧不会 `armTimeout`，
+>    于是六帧全是 `ok-槽满丢弃`、fen 空、环/轮次全 None。第十一～二十二轮（r11–r22）把它压回秒级，
+>    见第 4.2 节。**v27 全量 7/7**。
+
+**v27（r22）逐用例落盘值**（`tools/tmp/emu/out_<png>.json`，全部 PASS）：
+
+| 用例 | 成功帧 | 浮窗（逐帧校验） | 耗时 | 备注 |
+|---|---|---|---|---|
+| phone1_dc | 6/6 | `[258,2284][1145,2458]` 6 帧 | 244 ms/帧（像素未变快路径） | FEN `rnbakab2/9/1c2c1n2/p1p1p1p1p/9/6P2/P1r1P3P/1CN2CN2/9/R1BAKABR1` low=0，网格 `x 75..1067 y 741..1812 dx=124.0 dy=119.0 flipped=False` |
+| phone2_e2 | 5/6 | — | — | PASS |
+| phone3_db | 6/6 | — | — | PASS |
+| phone4_ce | 3/6 | — | 冷启动 22~35 秒 | PASS；FEN 仍带幻子（`R x5 / n x3 / r x7 / 红 18 / 黑 17`），只告警不判 FAIL |
+| phone5_fb | 6/6 | — | — | PASS |
+| phone6_e9 | 5/6 | — | — | PASS |
+| phone7_94 | 4/6 | — | — | PASS |
+
+`--panel on` 时**每帧 `FloatHost.wasHiddenForShot()` 都为真**（浮窗要让开 `clockBand`），
+所以每帧都按冷启动预算走完整识别，没有「像素未变」快路径 —— 这就是 phone4 这类慢皮肤单帧 22~35 秒的原因。
+
+真机这一轮修掉了 4 个模拟器测不出来的问题（识别槽位泄漏 + 冷启动预算、浮窗被系统顶到 y=2133、
+`stickyGrid` 测试台不写、GBK 打印崩溃），逐条记在第 4 节 32–41 和第 6 节 17–19。
+
+**7 张用例的计时牌 / 环 / 轮次落盘值**（取每个用例最后一个成功帧，全部与预期一致）：
+
+| 用例 | 上牌 | 下牌 | 环上/环下 | 思考方 | 判 | 成功帧 |
+|---|---|---|---|---|---|---|
+| phone1_dc | 04:51 | 04:15 | 0.01 / 0.72 | 下 | **我方** | 6/6 |
+| phone2_e2 | 03:25 | 02:31 | 0.00 / 0.82 | 下 | **我方** | 6/6 |
+| phone3_db | 03:29 | 02:22 | 0.00 / 0.57 | 下 | **我方** | 6/6 |
+| phone4_ce | 07:53 | 05:22 | 0.10 / 0.39 | 下 | **我方** | 6/6 |
+| phone5_fb | 07:47 | 04:40 | 0.10 / 0.76 | 下 | **我方** | 6/6 |
+| phone6_e9 | 14:52 | 14:37 | 0.00 / 0.62 | 下 | **我方** | 5/6 |
+| phone7_94 | 07:39 | 05:05 | 0.93 / 0.00 | **上** | **对手** | 6/6 |
+
+（`ringUpper` / `ringLower` 是头像倒计时环的暖色占比，高的一方在思考；我方恒在屏幕下方，
+所以「思考方=下」⇒ 轮到我方。逐张明细在 `tools/tmp/emu/out_<png>.json`。）
+
+模拟器上留下的坏帧全是**模拟器黑屏**（`全黑帧 1`，`超时帧 0`），不是识别器问题 —— 见 3.7。
+真机上**全黑帧 0、超时帧 0**（除偶发一次 `抓屏超时`）。
+
+
+
+---
+
+## 1. 立刻要做的第一件事
+
+```
+adb shell dumpsys accessibility | grep -i "binding services"
+```
+
+如果输出 `Binding services:{}`（**2026-12-08 09:37 实测就是这个**），说明无障碍服务**已启用但没绑定**，App 什么都不做、日志里一条 AutoTap 都没有。
+
+- 用 `adb shell settings put secure accessibility_enabled 0/1` **改不动**（实测无效，ColorOS 有自己的闸门）。
+- 必须**人工**：设置 → 无障碍 → 象棋助手 → **关一次再开**（或点 App 主界面那行蓝字「点此重新开启」）。
+- 每次 `adb install -r` 之后都会重新解绑。
+
+---
+
+## 2. 架构：识别链路（这是这个项目的核心，四层）
+
+每帧 `AutoReader.readOnce()` 走这条链，**顺序不能换**：
+
+| 层 | 入口 | 干什么 | 皮肤无关？ |
+|---|---|---|---|
+| ① 占位 | `BoardVision.occupancy()` | 霍夫圆 + 颜色，只判「这格有没有子、是红是黑」，**不认字形** | ✅ 是 |
+| ② 追踪 | `xq.vision.Tracker` | 用「一步合法着法」把上一帧的身份搬到这一帧（`diff` 恰好一增一减且构成合法着法 → 搬身份） | ✅ 是 |
+| ③ 字形 | `BoardVision.read(tpl=…)` | 模板匹配 + 皮肤自标定 `calibrate` + 缺将自愈 + 超编自愈 | ❌ 认皮肤 |
+| ④ 网络复核 | `BoardVision.netRefine(…, net)` | `jj_piece_model.onnx`（MobileNetV3-Large，2,227,312 参数）复核模板低分格 | ❌ 只认 JJ 默认皮肤 |
+
+**为什么需要 ①②**：模板（③）和网络（④）都认皮肤。换皮肤后整盘读错，①② 靠几何+合法着法就能维持正确盘面。
+**② 的锚定来源**：`Tracker.openingAnchor`（纯形状，认开局摆法）→ 失败才退回 ③ 的字形盘面。
+
+### 关键实测数据
+
+- 合成序列 10 图 × 14 步，Tracker **140/140 全对**。
+- 12 张真实截图，网格仲裁（圆盘数差 ≥2 听圆盘数，否则听最弱行投影）**12/12 选对网格**。
+- 网络复核在 12 图上**零回归**（sb1/sb2/dev11/board_now/s3/s4/now8_glow 全部改 0 格）。
+- now11（浅米黄皮肤）：模板整盘读错 → 加网络复核后 **20 子全对**。
+- s1/s5（米黄皮肤）：模板均分 0.23、网络均概率 0.55，**两边都不认识**，只能靠 `openingAnchor`。
+
+### 网络复核的采纳规则（别改，改了会回归）
+
+```kotlin
+val useNet = c.score < 0.70f && nprob > c.score
+```
+
+- **去掉了 `nprob >= 0.85` 那一条**：它把 s4 的 `(0,3)P→R`（模 0.87 / 网 0.85）改错了。
+- 网络在它不认识的皮肤上错的格子，概率**全在 0.79 以下**（sb1 0.79 / sb2 0.79 / dev11 0.79 / s3 0.64 / board_now 0.42）。
+- **裁格必须按网格交点裁，不能按 `Cell.cx/cy`**（粗定位中心会偏 35px，裁出半张子）。
+  代码里用 `sf = if (grid.flipped) 8 - c.file else c.file`、`sr = if (grid.flipped) 9 - c.rank else c.rank`。
+
+---
+
+## 3. 待办（按优先级）
+
+### 3.1 ✅【已完成 2026-12-08】去掉「点了没反应干等」，改成按计时牌判断轮到谁走
+
+**做法**：新增 `engine/src/main/kotlin/xq/vision/ClockJudge.kt`（8,024 字节），
+**真正读计时牌上的 `mm:ss` 数字** + **看头像上的倒计时环**，两路信号合成一个轮次结论。
+
+- **读秒数**：裁出上/下两块计时牌 → 二值化 → 数字分割 → 模板匹配数字 → 得到 `mm:ss`。
+  连续两帧读数**变了** = 那一方的钟在走 = 轮到那一方。
+- **看倒计时环**：量头像外圈那个环的「暖色占比」（`ringUpper` / `ringLower`），
+  占比高的一方就是**正在思考**的一方。我方恒在屏幕下方，所以环在下 ⇒ 轮到我方。
+- **两路互相印证**：`ClockJudge.verdict(now)` 返回 `1`（我方）/ `-1`（对手）/ `0`（看不出）。
+  读数在跳的那一方和环所在的一方一致才给结论，不一致就返回 0 让上层退回老路。
+
+**接线位置**（都已编译进 APK）：
+
+| 文件 | 行号 | 作用 |
+|---|---|---|
+| `AutoReader.kt` | 610 | `private val clockJudge = xq.vision.ClockJudge()` |
+| `AutoReader.kt` | 637 | `var turnByClock: Int = 0`（对外暴露的轮次结论） |
+| `AutoReader.kt` | 647 | `val mask = FloatHost.panelRect()`（浮窗盖住牌时不算证据） |
+| `AutoReader.kt` | 696-704 | `clockJudge.feed(now, up, lo, ru.warm, rl.warm)` → `ringSide` / `turnByClock` / `clockDetail` |
+| `AutoDriver.kt` | 715 | `clockVerdict = clockTurn()` |
+| `AutoDriver.kt` | 1592-1618 | `clockTurn()`：**主信号是 `AutoReader.turnByClock`**，`v == 0` 才退回老的像素指纹；`clockRun >= 2`（连续 2 帧同结论）才采信 |
+| `AutoDriver.kt` | 1627-1635 | `play()`：`clockVerdict < 0 && clockBlock < 4` 时**放弃这手继续等**；连续 4 次都判不是我方回合就不再拦（信号可能不可靠） |
+
+**为什么这解决了干等**：老路靠「连续 3 帧像素有变化」，会被 ① 布局变了采样竖带没罩住牌、
+② 牌被浮窗盖住、③ 秒数位变化太细微漏检 这三条任意一条打死。新路直接读数字，
+**读数只要有几位看得见就能比**，而且环是独立的一路证据，两路都失手才会退回老路。
+
+**顺带修掉的 bug**：上/下计时牌和我方/对手的映射原先是反的（我方恒在屏幕下方，
+但代码把上牌当成了我方）。已在 `ClockJudge` 里改正。
+
+**验证**：
+- 离线 harness：**14/14 读数全对**（7 张图 × 上下两块牌）、**7/7 轮次判定全对**、`ClockJudge` 自检 **12/12**。
+- 设备端（MuMu 模拟器，真实无障碍抓屏）：7 张图**全部**读对计时牌与轮次，
+  例如 phone5_fb 落盘 `上牌=07:47(467s,停,跳0) 下牌=04:40(280s,停,跳0) 环上=0.10 环下=0.76 思考方=下 判=我方`。
+
+
+### 3.2 ✅【已完成 2026-12-08，用户拍板 A 方案】浮窗改成「棋盘下方横条」
+
+**先纠正旧文档里的一个错误结论**：旧版写「实测棋盘网格 `x0≈81, dx≈134` ⇒ 棋盘横向占 x = 81…1153，
+而屏幕只有 1145 宽 ⇒ 浮窗放左右必压棋盘」。**这个网格估错了**。
+在模拟器上按 1:1 铺屏实测 7 张图，网格一律是 `x0=75, x8=1070, dx=124.375, y0=728, y9=1808, dy=120`，
+棋盘外框 `x35..1111` —— **完全在 1145 宽度之内**，左右各留 34px。
+真正的约束不是宽度，是**上下两条带都被计时牌和头像环占着**。
+
+**实测几何**（1145×2560，7 张手机截图逐张量过，写在 `FloatPanel.kt:205-211` 的注释里）：
+
+| 元素 | 屏幕坐标 |
+|---|---|
+| 棋盘外框 | `y687..1847` / `x35..1111` |
+| 下头像倒计时环 | 圆心 `cy=2113`、`r=87` ⇒ `y2026..2200` |
+| 下计时牌 | `y2119..2275` |
+| 左下角 ≡ 按钮 | 米色方块 `x62..126 / y2393..2437`（带深色圆底约 `x35..155 / y2365..2465`） |
+| **⇒ 可用带** | **`x ≥ 259`（避开 ≡）、`y ≥ 2284`（避开牌），即 886×273 px** |
+
+**实现**（`app/src/main/java/com/xq/assist/FloatPanel.kt:217-223`）：
+
+```kotlin
+val stripLeft = (dm.widthPixels * 0.226f).toInt()          // 259 / 1145
+val stripTop  = (dm.heightPixels * 0.8922f).toInt()        // 2284 / 2560
+val cardW = (dm.widthPixels - stripLeft).coerceAtLeast(dp(180))
+cardHExpanded  = (dm.heightPixels - stripTop - dp(1)).coerceAtLeast(dp(60))
+cardHCollapsed = (cardHExpanded * 0.64f).toInt().coerceAtLeast(dp(46))
+```
+
+> `0.8922` 而不是 `0.892`：`2284/2560 = 0.8921875`，`0.892f` 算出来是 2283.5 → `toInt()` 截成 **2283**，
+> 比拍板的「y ≥ 2284」低 1px（实测浮窗顶边就是这个 2283）。改成 `0.8922f` 后实测 `panelRect = [258,2284][1145,2557]`。
+
+**关键：按屏幕比例算，不按 dp**。踩过的坑：这台模拟器 `wm density=480 ⇒ density=3.0`，
+按 dp 写 `dp(254)=762px / dp(78)=234px`，比目标带小一圈（实测浮窗矩形 `[383,908][1145,1142]` 正好 762×234）。
+真机 density 又是另一个值，**按 dp 写永远对不上**；游戏界面本身按屏幕铺满，所以带的位置按比例走最稳。
+
+**验证**（设备端，`--panel on` 与 `--panel off` 各跑一遍全量，**都是 7/7**）：
+- `panelRect = [258,2284][1145,2557]` ⇒ 顶边 **2284**（不压下计时牌 y2119..2275）、左边 **258**（不压 ≡ 按钮 x35..155）。
+- `boardRect = [35,687][1110,1847]`，`overlapping = false` ⇒ **不压棋盘**。
+- `hiddenForShot = false` ⇒ **读屏时不用把浮窗藏起来**，浮窗不会闪。
+
+**已知局限（待办）**：`stripTop` 现在是写死比例 `0.892*H`。更稳的做法是**由网格推算**
+（`y9 + 3.9*cell`），这样游戏布局变了也不会压牌。
+
+
+2026-12-08 收到的 7 张截图（`C:\Users\11977\.dsh\attachments\v1\objects\{dc,e2,db,ce,fb,e9,94}\…`，sha256 前两位）里，浮窗都在**棋盘右半边压着右侧两路**。
+
+**已拍板并落地：A 方案**（浮窗改成横向长条，常驻底部空白带）。
+B/C/D 三个方案作废，理由记在这里以免以后重提：
+- B（窄卡片只在上下找空位）：两条带都被计时牌和头像环占着，找不到空位。
+- C（压棋盘时把被压格子从识别里挖掉）：会让识别依赖 Tracker 补全，代价是把「识别正确」变成「猜测正确」。
+- D（半透明）：用户明确要求「不要让他乱跑、不遮挡」，半透明是遮挡的折中而不是解决。
+
+
+### 3.3 ✅【已修 2026-12-08】抓屏超时「死螺旋」：预算涨不起来，一张慢图把整轮掐死
+
+**位置**：`app/src/main/java/com/xq/assist/AutoReader.kt`（`readOnce` 的超时预算 + `armTimeout`）
+
+**症状**：`--panel off` 全量回归里 **phone5_fb 成功帧 0/6、超时帧 6**，9 次 `readOnce`
+（3 帧预热 + 6 帧正式）**全部**报 `抓屏超时`；phone7_94 也只有 3/6、3 个超时帧。
+而这两张图的识别结果其实是对的（时钟、环、轮次都对），**纯粹是被超时掐死的**。
+
+**根因（死螺旋）**：`readOnce` 的超时预算是自适应的
+`budget = (lastReadMs * 2 + 3000).coerceIn(6000, 25000)`，
+但 `lastReadMs` **原来只在识别成功那条路上赋值**（`AutoReader.kt:1233`，`识别结束 …ms` 那一行）。
+于是：某张图比预算慢 → 这一帧超时 → `lastReadMs` 不变 → 下一帧还是同一个偏小的预算 → 继续超时 → ……
+**预算永远涨不起来，一张慢图把整轮全部掐死。**
+外加 25 秒的帽子上限：这台 4 核 x86 模拟器上单帧识别本来就要 20~50 秒，25 秒的帽子必然踩。
+
+**修法**（三处，全部已编译进 APK）：
+
+1. `AutoReader.kt:1028` 附近，`armTimeout` 的超时回调里：**识别慢导致的超时也把 `lastReadMs` 顶上去**
+   ```kotlin
+   if (gotBitmap) {
+       val spent = System.currentTimeMillis() - readStart
+       if (spent > lastReadMs) { lastReadMs = spent; LogFile.w(...) }
+   }
+   ```
+   **只在 `gotBitmap == true`（回调来了、是真的识别慢）时涨**；
+   回调压根没来说明是抓屏通道坏了，那种情况涨预算只会让每帧白等 3 倍时间。
+2. `AutoReader.kt:1004` 附近：预算上限 **25 秒 → 60 秒**。
+   真机一帧 0.4~3 秒，预算恒为下限 6 秒，**这个上限对真机永远是死代码**；
+   它只在慢机器（模拟器）上起作用，不放开就是把慢机器整体判死。
+3. 配套放宽两处等待上限，否则改了上面两条会被测试台自己掐死：
+   - `TestBench.kt`：预热帧 latch 60 秒 → **240 秒**；正式帧 latch 120 秒 → **240 秒**。
+   - `tools/tmp/emu/bench.py`：`wait_for(remote_out, 400)` → **1500 秒**。
+
+**验证**：重跑 `--only phone5,phone7 --panel off`，
+**phone5_fb 成功帧 0/6 → 5/6、超时帧 6 → 0**；**phone7_94 成功帧 3/6 → 5/6、超时帧 3 → 0**，2/2 PASS。
+phone5 修好后的落盘：`fen=rnbakabr1/9/1c2c1n2/p1p1p1p1p/9/2RP1nRC1/P1P1P1P1P/4C1N2/9/RNBAKABR1`（5 帧完全一致）、
+`grid={x0:75,x8:1070,y0:728,y9:1808,dx:124.375,dy:120,flipped:true}`、
+`上牌=07:47(467s,停,跳0) 下牌=04:40(280s,停,跳0) 环上=0.10 环下=0.76 思考方=下 判=我方`。
+
+**旧条目（真机上偶发 7.5 秒才回调）仍未处理**：日志里 `抓屏通道 7505ms 没回调`、`抓屏超时` 计数 20 次。
+已确认不是永久挂死（后来还是回调了）。原计划是 ① 合并在飞请求（同一个 `takeScreenshot` 没回来时不再发第二个）；
+② 放宽 `SHOT_DEAD_MS`。已知背景：平台有**全局 333ms 限速**，已加 CAS 排队冷却 400ms（已落地）。
+
+
+### 3.4 ✅【已完成 2026-12-08】真机实跑验证（PHP110 / ColorOS）
+
+真机：`YHS8QOVCZH9LRWIF`（PHP110，ColorOS，`wm size` override 成 1145×2560，density 3.5）。
+**两个坑先说**：`bench.py` 的 `install_apk()` 会先 `uninstall`，**把人工开好的悬浮窗 appop 一起清掉**；
+真机上 `cmd appops set ... SYSTEM_ALERT_WINDOW allow` 被拒（`uid 2000 does not have
+android.permission.MANAGE_APP_OPS_MODES`）。所以复测必须带 `--no-install --no-push`，
+升级 APK 用 `install -r`（实测**不掉权限**）。
+
+**手动开悬浮窗权限的路径（ColorOS，已实跑成功）**：
+1. `adb shell am start -a android.settings.action.MANAGE_OVERLAY_PERMISSION`
+   （ColorOS 忽略 `-d package:`，只开「全部」列表；搜索框只认中文名，`input text xiangqi` 返「无搜索结果」）
+2. 连滑 28~30 次 `input swipe 570 2100 570 500 120` 到列表底
+3. `uiautomator dump /sdcard/ui.xml`，找 `text="象棋助手"`（`entity_header_title` bounds `[168,632][977,733]`）
+   —— 列表按拼音排序，拉丁字母在前，`象棋助手` 紧跟 `X` 之后
+4. 开关 `android:id/switch_widget` bounds `[900,948][1033,1032]`，点中心 **(966, 990)**
+5. 验：`adb shell appops get com.xq.assist SYSTEM_ALERT_WINDOW` → `SYSTEM_ALERT_WINDOW: allow`
+
+**命令**：
+```bash
+cd /e/system/Desktop/xq2
+PY="/c/Users/11977/AppData/Local/Programs/Python/Python312-32/python.exe"
+PYTHONIOENCODING=utf-8 $PY -u tools/tmp/emu/bench.py --panel on \
+  --no-install --no-push --no-raise \
+  --adb D:/Tools/platform-tools/adb.exe --serial YHS8QOVCZH9LRWIF --expect-size 1145x2560
+```
+
+**真机与模拟器的实测差异**：
+
+| 项 | 模拟器（MuMu `emulator-5554`） | 真机（PHP110） |
+|---|---|---|
+| 单帧耗时（phone1/2/3/6） | 20~50 秒（4 核 x86_64） | **255~560 ms**（追踪命中）/ 14~25 秒（冷启动整读） |
+| 单帧耗时（phone4/5/7） | 40~70 秒 | **44~71 秒**（`low=3`，每帧都重跑完整识别） |
+| 抓屏全黑 | 有（模拟器自己停渲染，见 3.7） | **0 帧** |
+| 悬浮窗权限 | 一条 `cmd appops set` 就过 | 必须手动开；`uninstall` 会清掉 |
+| 浮窗实测矩形 | `[258,2284][1145,2557]` | `[258,2287][1145,2560]`（`getLocationOnScreen` 比 `lp.y=2284` 高 3px，系统 inset） |
+| 浮窗卡片宽度 | 886 | **887**（`cardW = W - stripLeft`，`stripLeft=258`） |
+
+**真机上修掉的两个 bug**（模拟器测不出来）：
+- 冷启动预算不足 + 识别槽位泄漏（`recSlot` 2→1、失败也涨 `lastReadMs`、首帧预算 30s→90s / 上限 120s）。
+  特征：phone4/5/7 成功帧 0/6、日志刷满「识别槽满，丢弃本帧」。
+- 浮窗被**自动夹取**顶到 y=2133，压住下头像环和下计时牌 ⇒ `ringLower=0`、下半盘读空、轮次判反。
+  详见第 6 节第 18 条。
+
+**还没在真机验的**：④ 落子点击（`TestShowActivity` 只显示截图，没有真实棋盘可点）、
+⑤ 游戏画面漂移（皮肤自标定能兜一部分）。① 无障碍抓屏通路、② 悬浮窗授权、③ 性能都已实测通过。
+
+### 3.5 7 张截图里其它待确认的线索
+
+- 浮窗状态行反复出现「盘面变了重读」和「识别中」，需要确认是正常重读还是死循环（看日志里 `盘面已变` 的频次和相邻两次的 FEN 差）。
+- 浮窗卡片在 `cardW dp(150)` 之后**变窄但变高**（文字换行更多），更容易压到上下两条带。要重新量卡片实际高度。
+  （2026-12-08 起这条已作废：浮窗已按 3.2-A 改成底部横条，`cardW` 不再是 `dp(150)` 而是 `W - stripLeft`。）
+
+### 3.5.1 ⚠️【新发现 2026-12-08】phone4 / phone5 / phone7 的 FEN **不合法**（幻子 + 漏子）
+
+`bench.py` 原来只查「FEN 非空」，所以这三张一直算 PASS。**盘面本身是错的**，但计时牌 / 环 / 轮次
+这几项断言用的不是盘面，所以不影响本轮 3.1 / 3.2 的结论。已给 `bench.py` 加了 `fen_illegal()`
+（`MAX={'k':1,'a':2,'b':2,'n':2,'r':2,'c':2,'p':5}` + 红黑各 ≤16 + 必须 10 行），只进 `notes` 告警、**不判 FAIL**。
+
+| 用例 | 红/黑子数 | 非法项 |
+|---|---|---|
+| phone1_dc | 15 / 16 | 合法 |
+| phone2_e2 | 13 / 14 | 合法 |
+| phone3_db | 12 / 10 | 合法 |
+| **phone4_ce** | **18 / 17** | `P x6 > 5`、`R x3 > 2`、`n x3 > 2`、红 18>16、黑 17>16 |
+| **phone5_fb** | **19 / 17** | 同类（`low=3`） |
+| **phone7_94** | **17 / 16** | `A x3 > 2`、`R x3 > 2`、红 17>16 |
+| phone6_e9 | 16 / 16 | 合法 |
+
+**离线复现（改 `BoardVision.kt` 后用这个验）**：
+```bash
+cd /e/system/Desktop/xq2
+KSTD="E:/system/Desktop/xq-tools/gradle-home/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/1.9.23/dbaadea1f5e68f790d242a91a38355a83ec38747/kotlin-stdlib-1.9.23.jar"
+ORT=$(ls E:/system/Desktop/xq-tools/gradle-home/caches/modules-2/files-2.1/com.microsoft.onnxruntime/onnxruntime/1.22.0/*/onnxruntime-1.22.0.jar | head -1)
+CP="pc/build/classes/kotlin/main;engine/build/classes/kotlin/main;$KSTD;$ORT"
+java -Dsun.stdout.encoding=UTF-8 -Dxq.net=app/src/main/assets/jj_piece_model.onnx \
+     -cp "$CP" xq.pc.VisionMainKt tools/tmp/emu/phone4_ce.png app/src/main/assets/tpl/pieces.bin
+```
+`phone4_ce` 输出：`子数=35 未识别=0 低置信=3 高分(>=0.60)=32 自标定命中=0 / 盘面中位色 RGB=202,161,113 / 翻转=true / 开局形状=否`。
+
+**幻子（3 个低置信格全在 FEN 第 5 行 = 屏幕第 4 行、河界上方，本应全空）**：
+
+| FEN 坐标 | 屏幕 (cx, cy) | score | bright | rd | 说明 |
+|---|---|---|---|---|---|
+| (3,5) `P` | (684, 1190) | 0.315 | 0.82 | 69 | 幻子 |
+| (5,5) `n` | (483, 1189) | 0.305 | 0.85 | **0** | **rd=0，压根没有圆盘，纯幻子** |
+| (6,5) `R` | (359, 1231) | 0.232 | 0.88 | 69 | 幻子 |
+
+对照正常子：`rd`（红蓝颜色判别量，不是半径）黑子 12~15、红子 206~268；`bright` 正常 0.44~0.65，
+这三个是 0.82~0.88 —— **明显偏亮**。
+
+**成因（像素采样 + 裁图确认）**：`phone4_ce.png` 在 y≈1140..1200 有一条**比棋盘亮得多的横向条纹**
+（x=359/483/684/800 处 RGB≈(228,190,140)，而 x=572 那条竖线处是正常的 (183,148,106)）；
+y=1220 整行最亮 (240,204,154) 是河界上沿。裁图 `tools/tmp/emu/crop_phantom.png`
+（box=(250,1050,900,1330) 放大 2x）显示该区域是**「JJ象棋」logo 水印 + 楚河/漢界 字样**。
+识别器的圆盘检测把这条亮带当成了子。
+
+**漏子**：FEN 第 9 行（屏幕顶行）只认出 col 0~6 和 8，**col 7 的红傌没认出来**（截图顶行确实 9 个子）。
+
+**网格实测**：FEN row9 cy=730、row5 cy≈1210、row4 cy≈1330（河界 1210..1330）；
+列 x = 1064 − i×123（`flipped=true`，列号镜像）。
+
+**待办**：圆盘检测加一条「该格必须是棋盘底色 / 亮度不得显著高于邻格」的否决规则，
+或把河界带（row4..row5 之间）整体排除出候选格。改完用上面那条离线命令复跑三张图。
+
+### 3.6 ⚠️【最重要】模拟器绿 ≠ 真机绿：两者的差距清单
+
+**用户 2026-12-08 16:01 原话**：「模拟器成功是否意味着真实手机端也能成功？目的是让真实手机端也成功。」
+**答：不能等价，但这一轮验的东西恰好是手机端最容易出错的那一层。**
+
+**已经对真机成立的部分**（不是模拟器的功劳，是拿真机像素验的）：
+7 张测试图就是手机上的真实截图（1145×2560），模拟器 `wm size` 被改成**一模一样**的 1145×2560@480，
+所以 `TestShowActivity` 是 **1:1 像素铺屏** —— 识别器看到的字节和手机上看到的字节是同一批。直接成立的有：
+网格定位、棋子分类、FEN、占位补扫、网络复核、计时牌读数、倒计时环判定、轮次判定、
+3.1 的接线逻辑（纯逻辑，与设备无关）、3.2 浮窗按屏幕比例的几何写法。
+
+**模拟器天然验不到、必须真机验的 5 项**（2026-12-08 已在真机 PHP110 上跑过，①②③ 已通过）：
+
+| 项 | 为什么模拟器测不出来 | 真机实测结果 |
+|---|---|---|
+| ① 无障碍抓屏通路 | MuMu 的黑屏是**模拟器自己停渲染**（见 3.7），真机没这毛病 | ✅ 通过：7 张图 42 帧，**全黑帧 0、超时帧 0** |
+| ② 悬浮窗授权与层级 | 模拟器上 `cmd appops set ... allow` 一条命令就过了 | ✅ 通过：手动开权限后浮窗矩形 `[258,2287][1145,2560]`，不压棋盘不压牌；但 `uninstall` 会清权限（见第 6 节 17 条） |
+| ③ 性能 | 模拟器 4 核 x86_64，单帧 20~50 秒 | ✅ 通过：追踪命中 **255~560 ms/帧**；冷启动整读 14~25 秒；phone4/5/7（`low=3`）仍要 44~71 秒 |
+| ④ 落子点击 | `TestShowActivity` 只显示截图，没有真实棋盘可点 | ❌ **完全没验过** |
+| ⑤ 游戏画面漂移 | 截图是某个时间点的画面 | ❌ 没验；皮肤自标定能兜一部分 |
+
+**已经做的缩小差距动作**：`tools/tmp/emu/bench.py` 已**设备无关化** ——
+新增 `--adb` / `--serial` / `--expect-size` / `--skip-size-check`，
+浮窗安全带阈值（`STRIP_TOP_MIN_BASE=2276` / `STRIP_BOTTOM_BASE=2560` / `STRIP_LEFT_MIN_BASE=200`）
+按实际屏幕等比缩放。手机一插上就能跑同一套 7 张回归（真机已跑通，命令见 3.4）：
+
+```bash
+cd /e/system/Desktop/xq2
+PY="/c/Users/11977/AppData/Local/Programs/Python/Python312-32/python.exe"
+PYTHONIOENCODING=utf-8 $PY -u tools/tmp/emu/bench.py --panel off --no-install --no-push --no-raise \
+  --adb D:/Tools/platform-tools/adb.exe --serial YHS8QOVCZH9LRWIF --expect-size 1145x2560
+```
+
+### 3.7 ✅【已定位并绕过 2026-12-08】MuMu 模拟器抓屏整张全黑
+
+**症状**：设备端回归里成串出现全黑帧（`screencap` 返回 `size (1145, 2560) mean=0.00 max=0 min=0`），
+而且**连左上角那个 4×4 的重绘 poke 点都没有** —— 整张图压根没被画过。
+
+**排查链**（每步都实测过，结论是唯一的）：
+
+1. `screen_view` 实拍：DSH 窗口（`150,56` 尺寸 1619×1036）盖住 MuMu 设备窗口（`785,0` 尺寸 629×1144）约 90%
+   → 最初假设是**遮挡**导致渲染停。
+2. 写 `tools/tmp/emu/raise_mumu.ps1` 把 MuMu 置顶后，`screen_view` 显示**设备窗口在主机上渲染成纯黑**。
+3. `adb exec-out screencap -p` **同样**返回整张纯黑
+   → 排除「只有主机窗口合成坏」，**Android 显示面本身就是黑的**。
+4. `dumpsys power/display/window` 全部报正常：`mWakefulness=Awake`、`mScreenState=ON`、`mRotation=0`、
+   `isKeyguardShowing=false`；`svc power stayon true` + `screen_off_timeout 2147483647` 都已生效；
+   `TestShowActivity.kt:63` 也早就有 `FLAG_KEEP_SCREEN_ON`。
+5. **唯一能救回来的动作**：`adb shell input keyevent KEYCODE_WAKEUP`
+   + `am start -a android.intent.action.MAIN -c android.intent.category.HOME`。
+   救回后连续 48 秒稳定（12 次 screencap 全部 `mean≈80.4 max=255`）。
+6. 置顶（`SetWindowPos HWND_TOPMOST`）**不能**救回来；`desktop_control focus hwnd=0x19D0948` 也失败
+   （`Windows would not hand focus to hwnd 0x19D0948; 'pride_百度搜索…Microsoft Edge' kept it`）
+   —— 后台进程的 `SetForegroundWindow` 被 Windows 挡掉。
+
+⇒ **结论：这不是 Android 熄屏逻辑，是 MuMu 自己在停渲染。** 真机上没有这个毛病。
+
+**绕过办法**（都写进 `bench.py` 了，默认开启）：
+
+- `ScreenKeeper` 线程：每 **1.5 秒**发一次 `adb shell input keyevent KEYCODE_WAKEUP`（`--no-keep-awake` 关掉）。
+- `raise_mumu("on")` 跑前把 MuMu 窗口置顶、跑完 `raise_mumu("off")` 取消（`--no-raise` 关掉）。
+- 副作用：唤醒后显示会转成**横屏**（`mRotation=1`，前台是横屏 launcher `app.lawnchair/.LawnchairLauncher`，
+  `settings put system accelerometer_rotation 0` + `user_rotation 0` **无效**）。
+  **不影响 bench**：`AndroidManifest.xml:80` 已有 `android:screenOrientation="portrait"`，
+  `dumpsys` 里 `TaskSnapshot{com.xq.assist/.TestShowActivity mTaskSize=Point(1145, 2560) mRotation=0}`，
+  实测跑通时 `屏幕=1145x2560 1:1=true`。
+- 代价：看门狗让单帧耗时从 ~23 秒涨到 ~31 秒（约 +30%），可接受。
+
+**`raise_mumu.ps1` 的三个坑**（脚本现存于 `tools/tmp/emu/raise_mumu.ps1`，**必须纯 ASCII**）：
+
+1. **`DllImport` 必须写 `CharSet = CharSet.Unicode`**，否则 `GetClassNameW` / `GetWindowTextW` 按 ANSI 封送
+   StringBuilder，256 字节缓冲被当 UTF-16 写，只读出 1 个字符 —— 实测 `0x19D0948 pid=13968` 打印成 `[Q] M`，类名匹配全部落空。
+2. **MuMu 12 的窗口类是 `Qt5156QWindowIcon`，不是 `MuMuNxDevice`** —— 后者是**进程名**
+   （`desktop_control windows` 显示的是进程名）。脚本改成**按 pid 匹配**：
+   `MuMuNxDevice.exe`(pid 13968) → `0x19D0948 [Qt5156QWindowIcon] MuMu安卓设备`；
+   `MuMuNxMain.exe`(pid 1624) → `0x408D2 [Qt5156QWindowIcon] MuMu模拟器`。
+3. **文件必须纯 ASCII**：Windows PowerShell 5.1 把无 BOM 的 `.ps1` 按 **GBK** 读，
+   UTF-8 中文注释会让语法解析崩（报 `Unexpected token '}' in expression or statement`，行号还指错地方）。
+   标题是中文所以不能按标题匹配，这也是改用 pid 的原因之一。
+4. 另：PowerShell 多行调用需要反引号续行，否则同样报 `Unexpected token '}'`。
+5. MuMu 会自己挪窗口，两次调用读到的 rect 不一样（`(628,0)-(1131,915)` → `(710,0)-(1213,915)` → `(514,258)-(1404,798)`）。
+
+
+
+---
+
+## 4. 已经落地的改动（67 项；1–25 在 2026-12-07 22:18 的 APK 里，26–67 是 2026-12-08 新增）
+
+### 识别
+1. 网格定位重做：圆盘晶格优先于投影（不依赖模板分数），线条精修保留。
+2. 棋子分类去皮肤化：皮肤自标定 `calibrate` + 红度判朝向 + 颜色校正不再被重判覆盖。
+3. 占位补扫：占位判有子但字形漏掉的格子，强制再扫一遍。
+4. 缺将自愈：换皮肤后「將」字形对不上模板被炮抢走 → 整盘缺黑将。**注意顺序：必须放在超编自愈之后**，否则补上的 k 会被超编自愈当成「第 2 个 K」改回去。
+5. 外接框硬约束：棋盘底色块外接框约束 `bestGrid`，治 `y0=930`（把屏外 UI 当末行）复发。
+6. 复查差异不构成合法着法就当识别噪声（治「一直显示盘面变了重读」）。
+7. 霍夫圆占位：光晕把外圈对比度冲掉导致 27% 追丢；光晕注入测试假子 **11 → 1**。
+8. 网格仲裁：`Math.abs(a-b) >= 2` 听圆盘数，否则听最弱行投影。
+9. Tracker 接入 app：每帧先跑 `occupancy()`，追丢才跑字形 `read()`，冷启动用 `openingAnchor`；`AutoDriver.stop()` 重置。
+10. 接 `jj_piece_model.onnx` 做模板复核（`PieceNet.kt` / `PieceNetOnnx.kt` / `netRefine`）。
+11. 长将：app 层记局面历史，落子前判「我方连续将军造成的第 3 次重复」并改招；自研引擎把将军方重复判负。
+
+### 落子 / 轮次
+12. 网格自校正烧 6 次 scan（识别中位 4018ms）→ 加残差/预算/轮次三重约束。
+13. 浮窗不再自己挪动（**删光自动避让**），遮挡时只藏不拍。
+14. `needOppMove` 硬闸门 + 两个放行口（计时器连续 3 帧 / 超时）。
+15. 执黑「等红方先走」12 秒超时接手。
+16. 按将军关系纠正轮次。
+17. 计时牌判定改成只采牌所在的竖带 + 遮挡检测 + **每帧都采**（原来只在像素闸门那条路上采，导致两块牌同时判「在走」）。
+18. 计时器连续 3 帧判我方在走就听计时器，**不再要求「没看到光圈」**（光圈会骗人）。
+
+### 浮窗 / 抓屏
+19. 浮窗常驻不隐藏 + 像素快速通道修正 + 修 `overCount` 越界崩溃（进程死掉导致浮窗消失）。
+20. 浮窗做窄：`cardW dp(186)=651px → dp(150)=525px`。
+21. 浮窗显示开关：`FloatHost.userHidden` + 主界面 Switch。
+22. 抓屏 code=3：查明是平台全局限速 333ms，加 CAS 排队冷却 400ms。
+23. 读屏失败：抓屏通道自愈 + 失败帧存盘诊断。
+
+### 显示
+24. 算分显示优化：胜率一位小数 + 加减分翻译；`winRate` 三处重复实现收成 `EvalText` 一处。
+
+### 参考项目
+25. 从 `YoungerIOS/chess-helper-app`（MIT）取用 `jj_piece_model.onnx` + `jj_piece_map.json`（16 类：`a b c k n p r - . A B C K N P R`）。**只用了模型权重，代码没抄。**
+
+### 2026-12-08 新增（3.1 / 3.2 / 3.3 / 3.7，全部已编译进 APK）
+26. **3.1 计时牌数字识别 + 倒计时环判轮次**：新增 `engine/src/main/kotlin/xq/vision/ClockJudge.kt`（8,024 字节），
+    真读 `mm:ss` + 量头像环暖色占比，两路互相印证。接线见 3.1 表格。离线 14/14 读数、7/7 轮次、自检 12/12。
+27. **3.1 修上/下计时牌与我方/对手的映射**（原来把上牌当我方，实际我方恒在屏幕下方）。
+28. **3.2 浮窗改底部横条**（用户拍板 A 方案）：`FloatPanel.kt:217-223`，按屏幕比例算不按 dp。
+    实测 `panelRect=[258,2283][1145,2557]`，不压棋盘、不压下计时牌、`hiddenForShot=false`。
+29. **3.3 修超时死螺旋**：`AutoReader.kt` 失败时也涨 `lastReadMs`；预算上限 25s→60s；
+    `TestBench.kt` 两处 latch 放宽到 240s。phone5_fb 成功帧 0/6→5/6、超时帧 6→0。
+30. **3.7 绕过 MuMu 抓屏全黑**：`bench.py` 里加 `ScreenKeeper`（每 1.5s `KEYCODE_WAKEUP`）+ `raise_mumu` 置顶；
+    新增 `tools/tmp/emu/raise_mumu.ps1`（纯 ASCII，按 pid 找窗口）。
+31. **`bench.py` 设备无关化**：新增 `--adb` / `--serial` / `--expect-size` / `--skip-size-check`，
+    浮窗安全带阈值按实际屏幕等比缩放；`--only` 支持逗号分隔（原来只认单子串，传 `phone4,phone7` 会静默跑出 `0 / 0 通过`）。
+
+### 2026-12-08 真机轮（32–40，全部已编译进 APK）
+32. **修识别槽位泄漏 + 冷启动预算不足**（真机首轮 4/7 的根因）：`AutoReader.kt`
+    `recSlot` 2→1；识别失败也涨 `lastReadMs`（原来只有成功才涨，失败帧会一直按 30s 预算重试）；
+    首帧预算 30s→90s、上限 120s；加「识别进行中 Nms 阶段=…」心跳（每 3s 一条），
+    否则一张慢图跑 70 秒时日志是全空的，看着像卡死。
+33. **浮窗自动夹取守住底线**：`FloatPanel.kt` `card.post` 里原来写 `lp.y = maxTop.coerceAtLeast(0)`，
+    `maxTop = 屏高 - card.height - dp(1)`；`card.height` 一旦量得比 `lp.height` 大就把浮窗顶到 y=2133，
+    压住下头像环和下计时牌。改成 `lp.y = maxTop.coerceAtLeast(stripTopPx)`，底边放不下就**缩高度**不挪位置。
+34. **收展用实测高度算底边**：`setCollapsed()` 原来 `bottom = lp.y + lp.height`，
+    而 `lp.height` 在上一次 `updateViewLayout` 生效前是旧值 ⇒ 底边算低 ⇒ 展开时一路往上漂。
+    改成 `curH = if (r.height > 0) r.height else lp.height`。
+35. **拖动标记 `draggedByUser`**：用户亲手拖过之后，自动夹取/收展不再把顶边压回 `stripTopPx`
+    （`FloatPanel.kt:158`、`:471`、`:512`）。存档键是 `x4`/`y4`，只在拖动 ACTION_UP 写。
+36. **每帧 `assertStrip()` 顶边自愈**（`FloatPanel.kt`）：真机实测浮窗某一帧报在 `[258,2133][1145,2406]`，
+    而 `FloatPanel` 自己的「自动夹取 / 收展」日志一条都没有 —— **不是我们改的，是系统把 overlay 窗口挪了位**
+    （同一帧日志里有 `收到系统窗口事件 pkg=com.oplus.safecenter`，ColorOS 弹了「保持开启」提示）。
+    所以 `FloatHost.pause()` 每帧先调 `assertStrip()`：实测顶边 < `stripTopPx` 且用户没拖过，
+    就 `lp.y = stripTopPx` + `updateViewLayout`，800ms 冷却防抖，并打日志。
+37. **`pause()` 把下环/下计时牌那条带也算进「必须让路」**：新增 `FloatHost.clockBand`
+    （`AutoReader.finish()` 用 `ClockReader.geomOf(grid)` 算 `ringBotCy-ringR .. pillBotY1` 写进去），
+    浮窗压到这条带就这一帧藏起来拍（位置不动）。3.1 的轮次判定全靠这两样东西，
+    压上去 `ClockReader` 会把采样点全跳过 ⇒ 环读成 0、轮次判反，宁可藏一帧也不出一个错的轮次。
+38. **浮窗被藏起来的那一帧不再当遮挡**：`AutoReader.updateClocks()` 里
+    `val mask = if (FloatHost.wasHiddenForShot()) null else FloatHost.panelRect()` ——
+    截图里根本没有浮窗，再拿它的矩形去裁采样点会把明明看得见的环裁成 0。
+39. **`stickyGrid` 测试台这条路也写**：`AutoReader` 追踪命中 / 完整识别成功两条路径都补上
+    `stickyGrid = g.xs + g.ys`（原来只有 `Adviser.kt:80` / `AutoDriver.kt:521` 会写，
+    测试台每帧都从零跑投影定位，实测 phone2 帧 1 定位歪 12px 读出「上半对、下半全空」的假盘面）。
+    `TestBench` 每个用例开头必须 `AutoReader.stickyGrid = null`（7 张图网格几乎一样，hint 不会被兜底否决）。
+    `BoardVision.read(..., hint)` 自带兜底：按旧网格 `scan(reach=24)`，若 `score>=0.60` 的子 < 12 个就退回 `locate()`。
+40. **`bench.py` 浮窗几何改成逐帧断言**：原来只看最后一个成功帧的 `panelRect`，
+    真机实测「6 帧里只有第 1 帧浮窗被顶到 2133、其余 5 帧都在 2287」的现场会被整个漏掉。
+    现在每一帧都断言顶边 ≥ `STRIP_TOP_MIN`、底边 ≤ 屏幕、左边 ≥ `STRIP_LEFT_MIN`、
+    `overlapping=false`、`hiddenForShot=false`，任何一帧不合格都 FAIL。
+41. **`bench.py` 的 GBK 崩溃**：`print` 里带 `⚠` 在本机控制台（GBK）直接
+    `UnicodeEncodeError: 'gbk' codec can't encode character '\u26a0'`，跑完 4 个用例才崩。
+    `⚠` 改成 `[!]`，并在 `import time` 后加 `sys.stdout/stderr.reconfigure(encoding="utf-8", errors="replace")`。
+
+### 2026-12-08 真机第二轮（42–50，全部已编译进 APK；把 `--panel on` 从 6/7 推到 7/7）
+
+42. **槽满丢弃的帧也读计时牌**（`AutoReader.kt`）：`recSlot.tryAcquire()` 失败时先
+    `val cg = cache?.shot?.grid; if (cg != null) try { updateClocks(px, w, hh, cg) } catch …` 再
+    `h.post { finish(cache?.shot, "ok-槽满丢弃") }`。3.1 的轮次判定**不依赖完整识别**
+    （OCR + 环采样是纯几何活），不补这一步的话上一帧识别超时后，后面几帧的环和轮次全是 0。
+43. **`assertStrip()` 摘挂重建**（`FloatPanel.kt`）：`lp.y` **已经是底线了却还实测越界**时，
+    `wm.updateViewLayout(card, lp)` 用同样的 `lp.y` **挪不回来**（实测自愈日志打的是
+    `lp.y=2284 → 2284`，下一行 `抓屏前浮窗` 仍是 `[258,2133][1145,2406]`）。
+    改成 `wm.removeViewImmediate(r)` + `wm.addView(r, lp)` 强制 WMS 重算 frame。
+    真机 v9 单跑 phone1 日志：`顶边越界自愈（摘挂重建）实测顶=2133 lp.y=2284 高=273 底线=2284` ⇒ 之后 `panelRect` 回到 2284，PASS。
+44. **拖动必须是真人**（`FloatPanel.kt` 标题行 `OnTouchListener`）：新增 `moveCount` / `downAt`，
+    要求 `moveCount >= 3 && now - downAt >= 120ms && (|dx|>6dp || |dy|>6dp)` 才置 `moved = true`。
+    **不修这条的代价是灾难性的**：v8 那轮启动日志打的是
+    `横条 887x273 … 存档=(258,834) 沿用=true` —— 我们自己注入的手势（点 ColorOS 提示的 `dispatchTap`、
+    `AutoPlayer` 的落子 `tap`）两个叠在一起落在标题行上，被当成一次拖动，把 `x4/y4` 写成 `(258,834)`；
+    `fits` 成立 ⇒ `draggedByUser=true` ⇒ `assertStrip` 永久失效，浮窗常驻棋盘正中，
+    那一轮 **0/6 帧**（`读屏失败（没找到棋盘） 原因=投影网格不方（dx=920 dy=540）`）。
+45. **存档加 `dragged4` 标记 + 脏存档一次性救回**（`FloatPanel.kt`）：
+    `val userDragged = prefs.getBoolean("dragged4", false)`、
+    `val sane = fits && (sy >= stripTop - 1 || userDragged)`，`x/y = if (sane) … else defX/defY`；
+    拖动 ACTION_UP 里 `putBoolean("dragged4", true)`。日志加 `拖过=$userDragged`。
+    ⇒ 已经被写坏的 `y4=834` 存档不用 `pm clear` 也能救回来（**别用 `pm clear`**：
+    它会连带抹掉 `SYSTEM_ALERT_WINDOW`，而 `adb shell appops set` 需要
+    `MANAGE_APP_OPS_MODES`，shell uid 2000 没有，实测 `SecurityException`）。
+46. **浮窗藏起来时同时 `FLAG_NOT_TOUCHABLE`**（`FloatPanel.kt` `setHidden()`）：
+    `View.INVISIBLE` 的窗口**照样收触摸**，所以注入的手势还是会打到标题行上。
+    现在 `hidden` 时 `lp.flags or FLAG_NOT_TOUCHABLE`、`show` 时 `and …inv()` + `updateViewLayout`。
+47. **`clickKeepEnabled()` 改查全量窗口**（`AutoPlayer.kt` / `AutoTapService`）：
+    ColorOS 的「保持开启」是**悬浮对话框，常常不是活动窗口**，只查 `rootInActiveWindow` 会一直查不到 ——
+    实测提示弹出后 **4.96 秒**才点掉（`1796735363036 收到系统窗口事件` → `1796735367998 轮询点掉提示`），
+    那 4.96 秒里它一直盖着下计时牌和下头像环（「保持开启」按钮中心实测 **(572,2179)**，
+    正压在 `pillBotY0..Y1 = 2121..2276` 上）。现在先把 `rootInActiveWindow` 加进候选，
+    再遍历 `windows` 把所有 `PROMPT_PKGS` 窗口的 `root` 加进来，一起 BFS 找 `保持开启 / 保持开启无障碍 / Keep enabled`。
+48. **抓屏前主动点掉提示 + 点掉后等重绘**：`AutoTapService.dismissPromptAsync(cb)`（后台线程做，
+    主线程绝不碰窗口树）→ `AutoReader` 在 `shootAgain(0)` 之前调它，
+    `hit` 则等 900ms、`lastPromptDismissMs` 在 1.2s 内则等剩余时间、否则 120ms。
+    新增 `@Volatile var lastPromptDismissMs`（在 `AutoTapService` 的 `companion object` 里，
+    写成实例属性会报 `Unresolved reference`）。
+49. **提示轮询 250ms + `AtomicBoolean` 闸**（`AutoPlayer.kt` `pollRunnable`）：
+    原来 700ms 且依赖 `lastPkg`（事件不来就一直是游戏包名）；改成在后台线程**直接读
+    `rootInActiveWindow.packageName`**（只读一个字符串，不遍历窗口树）。因为 `bgExec` 是单线程、
+    一次窗口树遍历可能上千毫秒，加了 `polling` 闸保证同一时刻只有一个任务，否则 250ms 一个任务会把队列堆起来。
+50. **`FloatPanel` 的 `LayoutParams` 加 `FLAG_LAYOUT_IN_SCREEN`**：加之前 `panelRect` 恒为 `[258,2287][1145,2560]`，
+    加之后是 `[258,2284][1145,2557]` —— 之前那 3px 是内容框偏移。
+    **注意它没有解决「被顶到 2133」**（那得靠 43 的摘挂重建）。
+51. **`bench.py` 槽满帧单列**：新增 `is_stale(f)`（`detail` 含「槽满丢弃」），断言只看
+    `real_frames = [f for f in ok_frames if not is_stale(f)]`，要求 `len(real_frames) >= 2`，
+    目标取 `settled[-1]`（`turnByClock` 非空的最后一帧 —— `ClockJudge` 要连续 2 帧才给结论，
+    头一帧 `turn=0` 是正常的），notes 里打「成功帧 N/M（其中槽满丢弃 K 帧，盘面是缓存、不作断言依据）」。
+
+### 2026-12-08 真机第三轮（52–56，全部已编译进 APK；**根因是用户自己手拖，不是 App**）
+
+> **2026-12-08 22:04 用户纠正（原话）**：「其实浮窗是我拖走的，跟代码没关系」。
+> 下面这段「症状 / 关键取证」里把原因归到「App 自己注入的手势把浮窗拖走」是**错的** ——
+> v9 phone6 那次 FAIL 是用户自己在手机上把浮窗拖上去造成的，`bench.py` 全程只发
+> `input keyevent KEYCODE_WAKEUP`（不注入触摸），`AutoDriver` / 落子日志 0 条也印证了这一点。
+> **52–56 仍然保留，但定位改成「防我们自己注入的手势误触标题行」**，不是修 bug。
+> 真正的修法见下一节「第四轮」：**拖完松手就夹回底部空白带**。
+
+**症状**（`tools/tmp/emu/bench_phone_on_v9_full.log`，6/7）：phone6 报
+`[FAIL] 读屏时把浮窗藏起来了（3.2-A 应当不用藏）：帧0…帧5`。
+日志里浮窗从 `[234,2284][1121,2557]` 被拖到 `[155,2164][1042,2437]` → `[142,2208][1029,2481]`，
+`draggedByUser` 一变真 `assertStrip()` 就**永久失效**，浮窗压住 `clockBand`（…2276）⇒ 每帧都 `hiddenForShot`。
+
+**关键取证**（`tools/tmp/emu/phone_xq_v9f.log`）：
+```
+1796737599028 FloatPanel 判定为真人拖动 MOVE=6 跨度=136ms
+1796737604397 FloatPanel 判定为真人拖动 MOVE=3 跨度=129ms
+1796737605812 FloatPanel 收展 v=true 顶=2372 高=174 原高=273 底=2546 拖过=true 底线=2284
+1796737606692 FloatPanel 收展 v=false 顶=2273 高=273 原高=174 底=2546 拖过=true 底线=2284
+…（收展在 2372 ↔ 2273 之间反复横跳）
+```
+- 全程 `AutoDriver` / 落子日志 **0 条**，`bench.py` 只发 `input keyevent KEYCODE_WAKEUP`（**不注入触摸**），
+  `TestBench.kt` 也不处理 `--ez poke true`。⇒ 手势来自**屏幕外的真人手指**。
+- **「屏幕 1145x2560」那条日志不是 `show()` 打的**，是 `screenMetrics()`（`FloatPanel.kt:210`）打的 ——
+  谁调 `screenMetrics()` 都打，所以它成串出现**不代表浮窗被重建**（`show()` 开头有 `if (root != null) return`，
+  而 `OverlayService` 全项目没人 `startService`，`FloatHost.drop()` 实际不会被调）。
+- **44 的阈值（≥3 MOVE + ≥120ms）挡不住**注入式的短手势：实测 `MOVE=3 跨度=127ms` 就过了。
+  机制：ColorOS 提示一弹出来浮窗被系统顶到 2133（差 151px），`assertStrip()` 触发摘挂重建，
+  **同一个物理触点的 raw 坐标基准跟着窗口 frame 一起跳了 151px** ⇒ 单点按住 150ms 被算成 `dy=-120px` 的拖动。
+
+52. **注入期间浮窗标题行一律不收触摸**（`AutoPlayer.kt` + `FloatPanel.kt`）：
+    `AutoTapService` 的 `companion object` 新增 `@Volatile var gestureUntilMs`；
+    `dispatchTap()` 里 `gestureUntilMs = now + 60 + 250`、`AutoPlayer.tap()` 里 `= now + holdMs + 250`。
+    `FloatPanel` 标题行 `OnTouchListener` 开头加
+    `if (AutoTapService.gestureUntilMs > System.currentTimeMillis()) { downSeen = false; return@setOnTouchListener false }`。
+    ⇒ 注入的手势再也拖不动、也收展不了浮窗；**真人手指完全不受影响**。
+53. **`layoutEpoch` 重新取基准**（`FloatPanel.kt`）：新增 `private var layoutEpoch = 0`，
+    每一次我们自己动窗口（`setCollapsed` / `assertStrip` 摘挂重建与 `updateViewLayout` /
+    `show()` 里 `card.post` 的自动夹取 / `setHidden` 切 `FLAG_NOT_TOUCHABLE` / 拖动自身）都 `layoutEpoch++`。
+    触摸处理里记 `epochAtDown`，MOVE 时发现 `layoutEpoch != epochAtDown` 就
+    `downX/downY = e.rawX/rawY; startX/startY = lp.x/lp.y; moveCount = 0; moved = false; downAt = now` 重新取基准。
+    ⇒ 我们自己挪窗口产生的坐标漂移**不再会被算成用户在拖**。
+54. **拖动阈值提到 `moveCount >= 6 && 跨度 >= 250ms`**（`FloatPanel.kt`）：实测注入是
+    `MOVE=3~6 / 跨度=127~175ms`，真人拖动 MOVE 是一串、跨度通常 300ms 以上。
+55. **`downSeen` 闸**（`FloatPanel.kt`）：只有从**本 view 的 `ACTION_DOWN`** 开始的那次按压才算数；
+    MOVE / UP 收到时 `if (!downSeen) return@setOnTouchListener false`。残留事件（窗口重建后收到的半截手势）直接丢弃。
+56. **位置存档键 `x4/y4/dragged4` → `x5/y5/dragged5`**（`FloatPanel.kt`）：把写坏的存档
+    （实测 `(258,834)` 与 `(155,2164)`）一次性作废，新装机/覆盖装自动回到默认的底部空白带。
+    **注意**：`install -r` 不会清 prefs，但键名换了就等于清了；`pm clear` 仍然会抹掉 `SYSTEM_ALERT_WINDOW`
+    （`adb shell appops set` 需要 `MANAGE_APP_OPS_MODES`，shell uid 2000 没有，实测 `SecurityException`）。
+    （第四轮把 `dragged5` 去掉了 —— 用户拍板「拖完松手就夹回」，不再给「拖过」任何豁免，见下。）
+
+---
+
+### 2026-12-08 真机第四轮（57–61，全部已编译进 APK；**拖完松手就夹回底部空白带**）
+
+**背景**：第三轮把 phone6 的 FAIL 归到「注入手势」，用户 22:04 纠正说是他自己手拖的。
+于是 22:04 用 `ask_user_question` 拍板两件事：
+1. **拖动策略 = 「松手就夹回底部空白带」**（3.2-A 优先，测试结果可重复；代价是没法把浮窗摆到别处）——
+   拖动过程中不夹（跟手），**松手才夹**；**x 方向完全自由**，y 不许越过 `stripTop`（2284）。
+2. **52–56 留着，但归档成「防我们自己注入的手势误触标题行」**（见上一节的纠正说明）。
+
+**v10 全量复测**（`tools/tmp/emu/bench_phone_on_v10_full.log`，exit=1，**4/7**）—— 装的是**还没带**本轮改动的 APK：
+- phone1~phone5 的环 / 轮次 / 浮窗几何全对，`hiddenForShot` 全 false ✅。
+- **phone6 六帧全 `hiddenForShot=true`**、**phone7 帧3 顶边 y=2066 / 帧4-5 左边 x=198** ——
+  都是「用户拖上去的位置被存进 `x5/y5/dragged5`，`draggedByUser` 一为真 `assertStrip()` 就永久 return」。
+- 附带发现：`bench.py:218` 每例开头 `rm xq.log`，导致**上一例的 App 日志直接没了**，
+  v10 只捞到最后一例的 165 行，phone6 为什么被藏查不出来 ⇒ 本轮给 `bench.py` 加了每例 pull 日志。
+
+57. **位置恢复不再认「拖过」**（`FloatPanel.kt`）：删掉 `val userDragged = prefs.getBoolean("dragged5", false)`，
+    `sane = fits && sy >= stripTop - 1`；`draggedByUser` 恒为 `false`。
+    ⇒ 用户把浮窗拖到 y<2284 的位置存档后，下次开浮窗直接判不合法、回默认的底部空白带（自愈）。
+58. **拖动松手夹回**（`FloatPanel.kt` 的 `moved` 分支）：`snap(...)` 之后
+    `if (stripTopPx > 0) lp.y = lp.y.coerceAtLeast(stripTopPx)`，再 `updateViewLayout` + `layoutEpoch++` +
+    `prefs.edit().putInt("x5", lp.x).putInt("y5", lp.y).apply()`（**不再写 `dragged5`**）+
+    `refreshRect(card)` + `FloatHost.notifyUserMoved()`。
+59. **`assertStrip()` 去掉 `draggedByUser` 豁免**：`if (draggedByUser || stripTopPx <= 0 || screenHPx <= 0) return`
+    → `if (stripTopPx <= 0 || screenHPx <= 0) return`。
+60. **`setCollapsed()` 去掉 `!draggedByUser` 条件**：`if (stripTopPx > 0) ny = ny.coerceAtLeast(stripTopPx)`。
+61. **`bench.py` 两处**：
+    - 每例跑完顺手 `adb pull /sdcard/Android/data/com.xq.assist/files/xq.log` → `tools/tmp/emu/app_<tag>.log`
+      （因为 `bench.py:218` 每例开头会 `rm` 它，不拉就没证据了）。
+    - 浮窗左边 `x < STRIP_LEFT_MIN` 从 `[FAIL]` 降级成 `[!]` 提示 —— 用户拍板「x 自由」，
+      ≡ 按钮不是 3.1 读屏依赖的东西，不该判 FAIL。
+
+**已知仍未查清**：`assertStrip()` 只在 `pause()`（读屏开始）里调，
+而 `card.addOnLayoutChangeListener { refreshRect(v) }` 会在读屏**途中**把 `cachedRect` 改成系统顶上去的新位置，
+`rect()` 跟着变 ⇒ 读屏途中浮窗被系统挪位**这一帧不会被自愈**，只能等下一帧的 `pause()`。
+真机上这条只在 ColorOS 弹「保持开启」提示时出现。
+
+---
+
+### 2026-12-08 真机第五轮（62–67，全部已编译进 APK；修「拖动浮窗很卡」+ 摘挂重建把矩形量成 [0,0]）
+
+**用户反馈（23:04 原话）**：「我发现拖动悬浮窗，悬浮窗的移动会很卡」。
+
+**根因（自己读代码找出来的，不是猜的）**：`FloatPanel.kt` 标题行 `ACTION_MOVE` 的 `if (moved)` 分支里是
+```kotlin
+try { wm.updateViewLayout(card, lp); layoutEpoch++ } catch (ex: Exception) {}
+```
+而同一个 `when` 的 `ACTION_MOVE` 开头有
+```kotlin
+if (layoutEpoch != epochAtDown) { /* 重新取基准 */ moveCount = 0; moved = false; … return@setOnTouchListener true }
+```
+⇒ **拖动自己每挪一次窗口就 `layoutEpoch++`，下一个 MOVE 立刻判定「基准变了」，把 `moveCount` / `moved` 清零并重新取基准**。
+一串 MOVE 里只有约 1/8 真正挪了窗口，浮窗永远落后手指 250ms 以上、还一顿一顿地跳。
+铁证（v11 `tools/tmp/emu/app_phone4_ce.log` 219–250 行）：**9 秒里连着 30+ 条 `判定为真人拖动 MOVE=16 跨度=264ms`** ——
+一次连续拖动被自断成了几十次。
+
+62. **拖动自己挪窗口不算「基准变了」**（`FloatPanel.kt`）：`updateViewLayout` 之后
+    `layoutEpoch++; epochAtDown = layoutEpoch`。收展 / 顶边越界自愈 / 自动夹取这些**外部**挪动仍然只 bump 不跟，
+    「重新取基准」的逻辑对它们照旧生效。
+63. **`updateViewLayout` 按 16ms 节流**（`FloatPanel.kt`）：新增 `lastDragLayoutAt`，别每个 MOVE 都打一次 binder。
+64. **拖动期间 `assertStrip()` 不夹**（`FloatPanel.kt`）：新增 `@Volatile private var dragging`，
+    `ACTION_DOWN` 置真、`ACTION_UP` / **`ACTION_CANCEL`** 置假，`assertStrip()` 开头 `if (dragging) return`。
+    加 `ACTION_CANCEL` 是必须的 —— 否则一次被系统取消的按压会让 `dragging` 永久为真，`assertStrip()` 从此再也不夹。
+65. **拖动轨迹日志**（`FloatPanel.kt`）：`moved` 期间每 120ms 打一条
+    `拖动中 x=… y=… MOVE=… 距DOWN=…ms` —— 以后再有人说拖动卡，直接看这条日志的 `MOVE` 是不是单调涨、
+    `距DOWN` 是不是一路涨到手指抬起。
+66. **`assertStrip()` 的「摘挂重建」路径删掉**（`FloatPanel.kt`）：真机实测重建**无效** ——
+    v11 phone1 帧1 `顶边越界自愈（摘挂重建）实测顶=2232 lp.y=2383 高=174 底线=2284`，
+    重建完 `读屏结束时浮窗=[258,2232][1145,2406]` 还是 2232。更糟的是刚 `addView` 回来的 view 还没布局，
+    `refreshRect` 把它量成 **`[0,0][887,174]`**，`pause()` 拿这个矩形去比 `clockBand` 判成「不相交」⇒ 不藏浮窗
+    ⇒ 压着下计时牌的那一帧被拍进识别（`遮=[258,2232][1145,2406] cov下=28%` → 环下读成 0、轮次判反）。
+    现在**不重建**，只留日志 + `refreshRect`，让 `pause()` 判 `hitBand` 成立、这一帧老老实实把浮窗藏起来拍。
+67. **`refreshRect()` 拒收未布局的 `(0,0)` 读数**（`FloatPanel.kt`）：3.2-A 的浮窗永远在 `y >= stripTop`，
+    所以 `(0,0)` 一定是「还没布局」而不是真实位置 —— 原来直接写进 `cachedRect` 会让 `pause()` 误判「不压 clockBand」。
+    现在改成 `v.post { refreshRect(v) }` 等布局完再量。
+
+**这 151px 到底是什么**（`dumpsys window displays`）：`init=1240x2772 560dpi … cur=1145x2560 app=1145x2560`，
+物理屏 1240x2772 被 `wm size` override 成 1145x2560（scale 0.9234）。ColorOS 弹「保持开启」提示时
+底部被占掉一条，换算到 override 空间正好 **151px**（v11 两次实测：2284→2133、2383→2232，都是差 151）。
+⇒ 提示在的时候，底部空白带里**放不下** 174px 的浮窗（2284+174=2458 > 2409），系统只能把它顶上去。
+**这是系统行为，App 挪不回来**；能做的是让那一帧把浮窗藏起来拍（已做），以及尽快点掉提示（`AutoTapService` 已在做）。
+
+**拖动修好的硬证据**（`tools/tmp/emu/drag_trace.sh`，脚本还在，随时可复跑）：
+```
+# 修复后：1.5 秒往右慢拖 300,2360 → 800,2360（面板原本在 x=0）
+FloatPanel 判定为真人拖动 MOVE=16 跨度=259ms
+FloatPanel 拖动中 x=89  y=2284 MOVE=16 距DOWN=261ms
+FloatPanel 拖动中 x=133 y=2284 MOVE=24 距DOWN=389ms
+FloatPanel 拖动中 x=177 y=2284 MOVE=32 距DOWN=521ms
+FloatPanel 拖动中 x=221 y=2284 MOVE=40 距DOWN=654ms
+FloatPanel 拖动中 x=258 y=2284 MOVE=48 距DOWN=786ms      ← 到上限 258（屏宽 1145 − 面板宽 887）
+FloatPanel 拖动中 x=258 y=2284 MOVE=56 距DOWN=918ms
+…
+FloatPanel 拖动中 x=258 y=2284 MOVE=88 距DOWN=1447ms
+# 统计：拖动中 10 条 / 判定为真人拖动 1 条 / 收展 0 条
+# 拖完 prefs：x5=258 y5=2284
+```
+对比修复前：同样一次拖动是 **30+ 条 `判定为真人拖动`**、`MOVE` 每 8 个就归零一次。
+**测拖动时别从右上角起手** —— `x≈783..871` 是「收起」按钮（可点击，会吃掉触摸），要从标题文字那一段起手。
+
+**真机装的是 debug APK**：`bench.py:122` 装的是 `app/build/outputs/apk/debug/app-debug.apk`，
+真机上已装的是 debug 签名，`gradle :app:assembleRelease` 出来的 release APK 直接 `install -r` 会报
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.xq.assist signatures do not match newer version`。
+所以**改了代码要装到真机，必须 `gradle :app:assembleDebug`**，然后
+`adb -s YHS8QOVCZH9LRWIF install -r app/build/outputs/apk/debug/app-debug.apk`（`-r` 不掉权限），
+再 `adb shell settings put secure accessibility_enabled 1`（覆盖装会把无障碍开关置 0），
+最后 `bench.py --panel on --no-install --no-push --serial YHS8QOVCZH9LRWIF --adb D:/Tools/platform-tools/adb.exe`。
+
+
+
+---
+
+## 4.1 2026-12-08 夜～12-09 真机第六～十轮（悬浮窗权限 + ColorOS 提示窗 + clockBand 几何）
+
+这一段全部围绕「真机 `--panel on` 从 6/7 推到 7/7」，逐轮只解决一件事。**第十轮已编译成功，尚未装机验证。**
+
+### 第六轮（68–70）：`PieceNet` 懒加载把 null 永久缓存
+`FloatHost.ensure()` 建浮窗时会自己先读一次屏，那时 `AutoReader.appCtx` 还是 null，
+而 `private val net: PieceNet? by lazy { val ctx = appCtx ?: return@lazy null; … }` 把 null **缓存住了**，
+后面 `appCtx` 就绪也拿不到网络 —— 日志只有 `棋子网络预热完成 0ms（加载失败，退回纯模板）`，
+**没有** catch 分支的 `棋子网络加载失败…` 行，6 帧全是 `detail=正在读`。
+改成 `netLock` + `@Volatile netVal` / `@Volatile netTried` + `private fun net(): PieceNet?`
+（`appCtx` 为 null 时返回 null 但**不落 netTried**），并新增 `netWarmStarted`；
+`AutoTapService.onServiceConnected()` 在 `无障碍服务已连接` 之后、`Watchdog.start()` 之前加
+`try { AutoReader.loadSkin(this) } catch …`。
+
+### 第七轮（71–73）：系统提示窗跳过 + 识别槽超时归还
+- `AutoTapService` 加 `@Volatile var sysWinAtMs`，`AutoReader` 加 `slotOwner: AtomicBoolean?` 与 `sysWinSkips`；
+  识别超时回调里由主线程代为 `recSlot.release()`（日志 `超时放弃：已代为归还识别槽，下一帧可以立刻读`），
+  否则超时那条识别会一直占着唯一的槽，后续帧全变成 `ok-槽满丢弃`。
+- `bench.py` 槽满帧单列：`is_stale()` 判 `槽满丢弃`，`real_frames = [f for f in ok_frames if not is_stale(f)]`，
+  断言用 `settled = [f for f in real_frames if f.get("turnByClock")]`、`last = settled[-1] if settled else real_frames[-1]`
+  （`ClockJudge` 要连续 2 帧才给结论，头一帧 `turn=0` 属正常，不能当 FAIL）。
+
+### 第八轮（74–76）：ColorOS「保持开启」提示窗点不掉
+真机失败帧 `fail-1796743844036.png`（在 `/sdcard/Android/data/com.xq.assist/files/fail-frames/`，不是 `xqtest/`）
+显示：ColorOS 弹「检测到"象棋助手"获取无障碍权限」，按钮 **「保持开启 (4)」带 4 秒倒计时**，
+覆盖 y≈1150..2330（压住整个棋盘下半 + 下计时牌）。
+`AutoPlayer.clickKeepEnabled()` 原来用 `wanted.contains(label)` **精确**匹配，倒计时期间文案是
+`保持开启 (4)` → 永远点不掉。改成 `wanted.any { label.contains(it) }`。
+`bench.py` 在 `settings put secure accessibility_enabled 1` 之后加等待循环（最多 30 秒，每秒
+`dumpsys window windows | grep -c com.oplus.safecenter`，为 0 才开跑）——
+**adb 的 `input tap` 点不掉它，只有 App 自己的 `dispatchGesture` 能点。**
+
+### 第九轮（77–79）：悬浮窗权限自动化
+**ColorOS 不认 appops**：`appops set com.xq.assist SYSTEM_ALERT_WINDOW allow` 报
+`java.lang.SecurityException: uid 2000 does not have android.permission.MANAGE_APP_OPS_MODES`，
+`appops get` 返回 `No operations. / Default mode: default`；
+`am start -a android.settings.action.MANAGE_OVERLAY_PERMISSION -d 'package:com.xq.assist'` 也打不开详情页。
+- 新增 `tools/tmp/emu/grant_overlay.py`：`am force-stop com.android.settings / com.coloros.settings`
+  → `am start -a android.settings.action.MANAGE_OVERLAY_PERMISSION` → 循环 `uiautomator dump /sdcard/xq_ui.xml`
+  + `adb pull` 到 `_ui.xml`，正则找 `text="象棋助手"`（找不到就 `input swipe 570 1900 570 700 220` 上滑，最多 18 次）
+  → tap 该行中心 → 找 `checkable="true"` 或 class 含 `Switch` 的节点，`checked=="true"` 直接成功，否则 tap 后复验。
+  **实测跑通**：`找到「象棋助手」 bounds=(168, 632, 977, 733)` / `开关 bounds=(900, 948, 1033, 1032) checked=True` / `OK: 悬浮窗权限已开`。
+  设置页列表按拼音排序，「象棋助手」在「相机」和「小布记忆」之间；详情页开关在原始像素 (963, 989) 附近。
+- `FloatPanel.kt` 的 `FloatHost.ensure()`：`if (!Settings.canDrawOverlays(ctx)) return false` 之前先
+  `LogFile.w("FloatPanel", "ensure 失败：canDrawOverlays=false（去 设置 → 应用 → 象棋助手 → 悬浮窗 打开）")`，
+  原来静默 return，v14 三例 `浮窗=null` 翻遍日志定位不到。
+- `bench.py`：`canDrawOverlays` 断言改成 `panel_seen = any((f.get("panelRect") or "null") not in ("null","",None) for f in frames)`，
+  只有 `not canDrawOverlays and not panel_seen` 才 FAIL，否则记 note。
+
+**权限会被 uninstall 抹掉**：`adb install -r` 保留悬浮窗权限（23:45 装、23:48 查仍是「允许」）；
+但 `bench.py` 的 `install_apk()` 会先 uninstall 再 install（`bench.py:108-121` 注释：必须 uninstall
+才能清掉 AccessibilityManagerService 攒下的 DEAD ConnectionRecord）。**所以标准姿势是手动 `install -r`
++ `grant_overlay.py` + `bench.py --no-install --no-push`。**
+
+### 第十轮（80–83）：`clockBand` 用墨迹下沿 + 提示窗「等它被点掉再读」
+- **phone6 每帧都把浮窗藏起来拍**：`ClockReader.geomOf` 的 `pillBotY1 = (g.ys[9] + cell * 3.9)` 是
+  **扫描带**（带 padding），不是数字墨迹下沿。phone6 网格 `ys[9]=1820 / cell=120.7` → `pillBotY1 = 2290`，
+  而浮窗 273px 高、屏幕 2560 ⇒ **顶边最大只能 2287**（实测 2284）→ 每帧判「压着下计时牌」把浮窗藏起来。
+  实际数字墨迹下沿 ≈ `pillBotExpect + cell*0.30` = 1820+424.9+36 = **2280 < 2284**，
+  phone1 = 1812+419.6+36 = **2267**。浮窗压的只是空白 padding，读牌完全不受影响。
+  改成 `val inkBot = gm.pillBotExpect + (gm.cell * 0.30).toInt(); val y1 = maxOf(gm.ringBotCy + gm.ringR, inkBot)`，
+  并打日志 `下环/下牌让路带 y=…（扫描带下沿=…，环下沿=…）`。
+- **phone1 帧2 抓屏超时 90 秒**：提示窗 1796745890600 弹出，App 连点 26 次、到 1796745895629 才点掉（倒计时 4 秒），
+  而帧2 在 1796745891088 就开抓了 —— 抓到被盖住的图 → 指纹 91% 不同 → 追踪追丢 → 90 秒超时。
+  原来「跳过本帧」既浪费帧又没解决问题，改成**等它被点掉再读**：
+  `if (sysWinAge in 0L..8000L && stillUp && sysWinSkips < 12) { sysWinSkips++; …; busy = false; h.postDelayed({ readOnce(tpl, onResult) }, 600L); return }`，
+  12 次（≈7 秒）后仍在才 `finish(null, "系统提示窗遮挡-跳过")`。
+  **注意 `readOnce` 是双参重载 `readOnce(tpl: List<BoardVision.Template>, onResult: (Shot?, String) -> Unit)`**，递归时两个参数都要传。
+- `clickKeepEnabled` 加屏幕内过滤（v15 打出过 `按坐标点「保持开启」 572,3522`，y 超出屏幕 2560，是另一个窗口坐标系的节点）：
+  `val dm = resources.displayMetrics; val onScreen = r.width() > 0 && r.height() > 0 && r.centerX() in 0..dm.widthPixels && r.centerY() in 0..dm.heightPixels`。
+- `bench.py` 的「3.2-A 读屏时不该藏浮窗」降级：浮窗顶边 ≥ `STRIP_TOP_MIN` 却被藏，说明是计时牌墨迹下沿偏低、
+  浮窗物理上放不下的正常让路，降成 note；顶边不在安全带内才 FAIL。
+
+### 现在的状态与下一步
+- 源码树 = 第十轮（`AutoReader.kt` / `AutoPlayer.kt` / `bench.py` 都已改完，`gradle :app:assembleDebug` **BUILD SUCCESSFUL**），
+  **设备上装的仍是 v15（第九轮）APK，第十轮尚未验证。**
+- 备份：`.bak-r8` / `.bak-r9` / `.bak-r10` 三个后缀各有一份 `AutoReader.kt` / `AutoPlayer.kt` / `bench.py` / `FloatPanel.kt`。
+- **v15 实测（`tools/tmp/emu/bench_phone_on_v15.log`）**：
+  - `phone7_94` **PASS**（成功帧 6/6，`浮窗=[258,2284][1145,2557]`，FEN 仅提示 `P x6 > 5`）；
+  - `phone6_e9`：识别全对（`FEN=1rbakabnr/9/1cn4c1/p1p1p1p1p/9/9/P1P1P1P1P/2N1C2C1/9/1RBAKABNR`、
+    `网格 x 75..1067 y 734..1820 dx=124.0 dy=120.7 flipped=True`、上牌 14:52 / 下牌 14:37 / 环下 0.62 / 判我方），
+    唯一 FAIL 是「读屏时把浮窗藏起来了」；
+  - `phone1_dc`：成功帧 5/6，FAIL 是帧2 浮窗顶边 y=2133 + 藏浮窗（提示窗导致）。
+- **恢复命令（一条串完）**：
+  ```
+  cd /e/system/Desktop/xq2
+  export JAVA_HOME="C:/Program Files/Microsoft/jdk-21.0.13.21-hotspot"
+  export GRADLE_USER_HOME="E:/system/Desktop/xq-tools/gradle-home"
+  /e/system/Desktop/xq-tools/gradle-8.9/bin/gradle --no-daemon :app:assembleDebug
+  adb -s YHS8QOVCZH9LRWIF install -r app/build/outputs/apk/debug/app-debug.apk
+  adb -s YHS8QOVCZH9LRWIF shell settings put secure accessibility_enabled 1
+  python tools/tmp/emu/grant_overlay.py          # 确认悬浮窗权限
+  python tools/tmp/emu/bench.py --panel on --no-install --no-push --serial YHS8QOVCZH9LRWIF --adb D:/Tools/platform-tools/adb.exe
+  ```
+  **`bench.py` 必须带 `--serial`**：`bench.py:40` 的 `SERIAL=""` 默认空，真机 + emulator-5554 同时在线时
+  `adb shell` 直接失败且 stdout 为空，bench 报「屏幕不是 1145x2560」并 `sys.exit(2)`。
+
+---
+
+## 4.2 2026-12-09 真机第十一～二十二轮（把单帧识别从 135 秒压回秒级；`--panel on` 冲 7/7）
+
+这一整段的起点是 **v16 全量真机 `--panel on` 只过 3/7**：三个用例六帧全是 `detail=ok-槽满丢弃`
+（盘面是缓存、fen 空、环/轮次全 None）。根因不是识别错，是**识别太慢把唯一的识别槽咬死** ——
+单帧识别实测 **135 秒**（`lastPhases` 里 `扫描=93911(3次)`），App 进程被系统重启（pid 7085→11586）。
+槽满的帧根本不会 `armTimeout`，所以「超时代为归还」那条路也不触发。
+
+### 第十一轮（r11）`patch_r11.py`：定位预算 + 识别预算上限
+- `BoardVision.kt` `read()` 加 `val locateBudgetMs = if (hinted != null) 3500L else 15000L` + `fun overLocateBudget()`；
+  hint 分支的 `locate()` 退回与 `DiscGrid.locate()` 都加 `&& !overLocateBudget()`；超预算时
+  `failWhy += "；定位预算 … 用完，不再试圆盘晶格（沿用投影网格）"`。
+- `AutoReader.kt:1149` 预算 `90000L` / 上限 `120000L` → 冷启动与上限都改成 `25000L`。
+  原死螺旋：一帧 135 秒把预算永久顶到 120 秒，下一帧更慢。
+
+### 第十二轮（r12）`patch_r12.py`：全局软预算
+- `BoardVision.kt` 加 `val softBudgetMs = 12000L` + `fun overSoft()`；
+  `occupancy()` 改成 `if (overSoft()) { occFixNote = " 占位补扫=软预算 … 用完跳过"; null } else try { occupancy(...) }`；
+  dy 兜底 `if (System.currentTimeMillis() - t0 > 2500L) break` → `|| overSoft()`。
+- 依据：v17 phone4 仍 `识别结束 48945ms`（预算 25 秒却跑完 49 秒）—— r11 只闸住定位阶段，
+  没闸住后面的占位补扫；而且 `scanMs` 在 `occupancy()` 前后被还原，那 34 秒不在 `lastPhases` 账面上。
+
+### 第十三轮（r13）`patch_r13.py`：协作式取消（这一轮是整段的地基）
+- `BoardVision.kt`：加 `@Volatile var cancelAt: Long = 0L`、
+  `class Cancelled : RuntimeException("识别超过外部截止时间，被掐断")`、`private fun checkCancel()`。
+  `checkCancel()` 放在 `scan()` 的 90 格主循环 `for (ri in 0 until 10) for (fi in 0 until 9) {` 开头 ——
+  `occupancy()` 内部也是走 `scan(occupancyOnly=true)`，一处同时盖住扫描与占位补扫。
+  识别线程外层是 `try/catch(Throwable)` + `finally { if (owner.compareAndSet(true,false)) recSlot.release() }`，
+  异常一抛槽立刻还。
+- `AutoReader.kt`：调 `BoardVision.read()` 前 `BoardVision.cancelAt = System.currentTimeMillis() + budget`，
+  用 `try { read(...) } finally { BoardVision.cancelAt = 0L }` 包住。
+- **`bench.py` 帧间隔**：`--gap` 默认 `450` → `5000`（`TestBench.kt:44` 侧 clamp 是 `coerceIn(200, 5000)`，5000 是上限）。
+  450ms 是 MuMu「识别 0.3 秒」时代的值；真机一帧 4~11 秒，450ms 下 6 帧全撞同一个识别槽。
+
+### 第十四轮（r14）`patch_r14.py`：浮窗被系统顶进内容框时真正修回来
+- 窗口 flags 加 `FLAG_LAYOUT_NO_LIMITS`（原来只有 `FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN`）。
+- `assertStrip` 的「系统顶的」分支不再干瞪眼：先按**实测差值**把 `lp.y` 往回挪（最多 3 次），
+  还装不下就把高度缩到「实测底边 − 底线」—— 宁可浮窗矮一点，也绝不能压住下计时牌。
+- 真因：`FLAG_LAYOUT_IN_SCREEN` 在 ColorOS 上压不住手势条那 154px 的 inset —— 内容框底边是 2406，
+  而 `stripTop 2284 + 高 174 = 2458 > 2406`，系统只能把窗口往上夹到 `2406 - 174 = 2232`；
+  `wm.updateViewLayout` 用同样的 `lp.y` 挪不回来，所以原来那一支「只打日志就放弃」。
+
+### 第十五轮（r15）`patch_r15.py`：把取消点铺到 `locate()`
+- `for (y in 0 until h)` 逐行投影 —— 每行一次 `checkCancel()`。
+- `while (i < w * h)` 颜色直方图 —— 每 65536 个像素一次 `checkCancel()`（每次调 `System.currentTimeMillis()` 太贵，按块查）。
+- 无 hint 时的定位预算 15 秒 → 8 秒。
+- 依据：r13 的 `checkCancel()` 只在 `scan()` 里，而冷启动最贵的是 `locate()` 的整屏投影 + 颜色直方图，
+  那里没有取消点，取消永远等不到（v18 phone4 六帧 = 2 个「抓屏超时」+ 4 个「槽满丢弃」）。
+
+### 第十六轮（r16）`patch_r16.py`：网络复核吃软预算 + 可取消
+- `read()` 里 `if (net != null && cells.isNotEmpty())` → `&& !overSoft()`；
+  `netRefine` 的 `while (i0 < cells.size) {` 与 `for (i in i0 until i1) {` 开头各加 `checkCancel()`。
+- 依据：v19 phone4 `识别结束 26362ms … 总=12140`（当时误判成「差的 14.2 秒全在网络复核」，见 r20 的更正）。
+
+### 第十七轮（r17）`patch_r17.py`：截止时间要盖住第二次 / 第三次 read
+v20 实测 25 秒取消**根本没生效**，识别跑到 27 秒以上。两个原因：
+1. `cancelAt` 原本已有 `@Volatile`（我误判成缺、重复加了一遍，导致 `This annotation is not repeatable` 编译失败，已改回单行）。
+2. `cancelAt` 只包住第一次 `read()`，`finally { cancelAt = 0L }` 一执行截止就没了；而 phone4 这类
+   「低置信格子多」的用例必然触发「皮肤变了重读」和「自标定后重读」，那两次 read 在 `cancelAt = 0` 下跑。
+
+改动：删掉第一次 read 的内层 `finally`，`cancelAt` 覆盖整段识别；外层 finally（`AutoReader.kt:1489`）统一
+`BoardVision.cancelAt = 0L`；两处 `val res2 = BoardVision.read(px, w, hh, tpl, stickyGrid)` 包
+`try { … } catch (e: Throwable) { null }`（外层只有 finally 没有 catch，抛 Cancelled 会把整帧吞掉）。
+v21 验证：取消**生效了**（日志出现 `追踪锚定失败：识别超过外部截止时间，被掐断`），但 phone4 仍 32.7 秒。
+
+### 第十八轮（r18）`patch_r18.py`：自愈阶段吃软预算（软跳过，不抛异常）
+- 四处 `bestMatch(` 前插 `if (overSoft()) { healCut = true; break }`，锚点分别是
+  `val kingScore = bestMatch(`、`val alt = bestMatch(`、`val m = bestMatch(g, rb, w, h, v.cx`、`val ks = bestMatch(`。
+  **注意 `val m = bestMatch(` 在文件里出现 2 次，必须带 `v.cx` 才是自愈主循环。**
+- 新增 `private var healCut = false`（在 `occFixNote` 声明后）、read() 开头复位、
+  `lastPhases` 追加 `(if (healCut) " 自愈=软预算用完提前收手" else "")`。
+- **不能用 `checkCancel()`**：read() 外层只有 finally 没有 catch，一抛整帧盘面全丢；宁可少自愈也不能没盘面。
+- 效果：phone4 单帧 32.7s → 26.2s。
+
+### 第十九轮（r19）`patch_r19.py`：冷启动预算 25s → 45s
+`AutoReader.kt:1153-1154` 两处 `25000L` → `45000L`。理由：r18 后 phone4 仍 26.2 秒 > 25 秒预算，
+6 帧全饿死；phone4 是**冷启动慢**（读完一次后面全走「像素未变」快路径 200ms），
+放宽冷启动预算比让 6 帧全饿死对。`cancelAt` 仍按 budget 设，45 秒是硬截止。
+**v23 phone4 单跑 PASS**（`bench_phone_on_v23_p4.log`，exit=0，成功帧 6/6、槽满 0、超时 0）。
+
+### 第二十轮（r20）`patch_r20.py`：备选网格预算闸 + 软预算 12s → 20s
+这一轮同时更正了 r16 的误判。两条真因（证据 `tools/tmp/emu/app_phone4_ce.log`）：
+1. 一次识别里跑了**两次 read()**：主读 + 备选网格重读（`else if (shot != null && BoardVision.altGrid != null)`）。
+   `lastPhases` 只记最后一次的 12140ms，所以「`总=12140` 但实际 `26890ms`」差的 **14.2 秒是被白跑掉的备选重读**
+   —— 它读出的 FEN 和主读一模一样（`备选网格也不行：…` 出现 7 次），纯白跑。
+2. `softBudgetMs = 12000L` 把 PieceNet（皮肤无关的那一层）闸掉了（`if (net != null && cells.isNotEmpty() && !overSoft())`）。
+   phone4 光扫描就要 12~13 秒，等到网络那一步预算已经用完 → 只剩模板识别 → **11/32 子**。
+   r16 之前（网络没被闸）phone4 读出的是 `rnbakabnr/9/1c2c4/p1p1p1p1p/9/3P1nR2/P1P1P1P1P/4C1NC1/9/RNBAKAB1R`（35 子，接近满盘）。
+
+改动：a) 备选网格重读加预算闸 `BoardVision.cancelAt - System.currentTimeMillis() > 10000L`；
+b) `softBudgetMs` 12000 → 20000。
+效果：phone4 从 11 子回到 35 子，**单跑 PASS（6/6 真帧、0 超时）**，但每帧 34.8 秒。
+
+### 第二十一轮（r21）`patch_r21.py`：备选网格只在「主读几乎没认出子」时才跑
+备选重读是给「框约束把正确网格排除掉」兜底的，那种情况的特征是**读出来的盘面几乎是空的**
+（源码注释原话：「框=y644..1883，而正确末行在 1965，框内只剩 y0=675 那个把顶部 UI 当第一行的错解」）。
+phone4 主读已经认出 35 子，重读还是同一个 FEN，纯白烧 13 秒。
+改动：`else if (shot != null && BoardVision.altGrid != null && … && shot.fen.count { it.isLetter() } < 20)`。
+
+### 第二十二轮（r22）：软预算 20s → 28s
+r21 单跑 phone4 时主读又掉回 14 子 —— 因为扫描 13.5s + 占位补扫之后正好卡在 20s 边界上，
+网络时跑时不跑。抬到 28s 让网络稳定跑。备份 `BoardVision.kt.bak-r22`。
+
+### 这一段里量出来的三件事（别再重复踩）
+1. **`lastPhases` 里的 `灰度=` / `红度=` 是耗时毫秒，不是格子数**（`"灰度=" + (tB - tA) + " 红度=" + (tC - tB)`）。
+   `扫描=13475(3次)` 同理，是 `scan()` 的累计毫秒 / 次数。
+2. **`总=` 只等于最后一次 read() 的阶段和。** 一次识别里可能有 2~3 次 read()
+   （皮肤变了重读 / 自标定后重读 / 备选网格重读），`识别结束 Nms` 与 `总=` 的差就是被漏掉的那几次。
+   r16 我把这个差误判成「网络复核」，r20 才查出是备选重读。
+3. **phone4 的定位器从来没坏过。** `lastPhases` 末尾的 `网格=` 才是网格：
+   phone4 `网格=71,992,743,1071`、phone1 `75,992,741,1071`、phone2 `75,992,739,1073` —— 几乎一致。
+   `定位=hint 框=y683..1762 x613..1045` 里的 `框=` 是 `lastLocator` 记的另一个子区域，**不是棋盘范围**。
+   别再照着 `框=` 去改定位器。
+
+### phone4 / phone5 / phone7 的识别质量（已知问题，未解决）
+- phone4_ce.png 实际是满盘约 32 子（顶行 俥相仕帥仕相傌俥 8、二行 炮傌炮 3、三行 兵×5、
+  中间 卒×5、砲×2、底行 車馬象士將士象馬車 9）。
+- r16 把网络闸掉后只读出 **11 子**（`9/9/9/9/2R3P2/6p2/9/9/9/rnbakabn1`）；r20/r22 放回网络后回到 **35 子**，
+  但带幻子（`R x5 > 2; n x3 > 2; r x7 > 2; 红 18 子 > 16; 黑 17 子 > 16`）。
+- 幻子来源：河界那条亮带 + 「JJ象棋」水印被占位补扫（`occupancy()` 的霍夫圆检测）当成棋子。
+- **`bench.py` 的 FEN 合法性只告警不判 FAIL**（`bench.py:436-443` 注释：「识别正确性不在本轮 3.1/3.2 的验收项里」）。
+- 耗时：phone4 单帧 22~35 秒（冷启动），后续帧走「像素未变」快路径约 200ms。
+
+### 关键源码位置（第十一～二十二轮改过的地方）
+`engine/src/main/kotlin/xq/vision/BoardVision.kt`：
+`:20 NET_BATCH = 12`、`:893 @Volatile var cancelAt`、`:895 class Cancelled`、`:897 checkCancel()`、
+`:1263 netRefine(...)`、`:1356 fun read(argb, w, h, tpl, hint, force = null, net = null): Result?`、
+`:1405 val softBudgetMs = 28000L`、`:1406 fun overSoft()`、`:1564` dy 兜底、`:1594` 占位补扫软预算、
+`:1618` 网络复核 `&& !overSoft()`、`:1672 / :1695 / :1751 / :1789` 四处自愈 `healCut`、
+`:1732-1765` 超编自愈主循环（`for (pass in 0 until 6)`，只重判不删子）、`:1832 lastPhases` 拼接、`:1952 scan()`、`:2234 fun fen()`。
+
+`app/src/main/java/com/xq/assist/AutoReader.kt`：
+`:909 @Volatile var stickyGrid`、`:965-993 trackShot()`、`:1000+ anchorTracker()`、`:1153` budget（冷启动 45s）、
+`:1212 armTimeout(budget)`、`:1257` 槽满分支（补读计时牌 + `finish(cache?.shot, "ok-槽满丢弃")`）、
+`:1348-1353` 追踪命中写 stickyGrid、`:1369` 设 `cancelAt`、`:1370` 主 read、`:1391 / :1408` 两处重读（已包 try/catch）、
+`:1429-1445` `anchorTracker` / `altGrid` 备选网格分支、`:1450 识别结束` 日志、`:1489` 外层 finally（清 cancelAt + 还槽）。
+
+### 备份
+`tools/tmp/emu/` 下：`BoardVision.kt.bak-r11 / r12 / r13 / r16 / r18 / r22`、`AutoReader.kt.bak-r11 / r13 / r17 / r19 / r20 / r21`、
+`bench.py.bak-r13`；补丁脚本 `patch_r11.py` … `patch_r22`（r22 是直接 sed）。
+
+---
+
+## 4.3 2026-12-09 实机端到端（JJ象棋真局）—— 软件已经能用
+
+### 结论先说
+
+**在 2D 棋盘的真局上，整条链路已经跑通：读屏 → 识别 FEN → 引擎出招。**
+实测日志（`tools/tmp/emu/phone_xq_*.log`，真机 PHP110，`YHS8QOVCZH9LRWIF`）：
+
+```
+Pikafish 引擎已就绪：/data/app/.../lib/arm64/libpikafish.so
+Pikafish 发送 position fen rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1 multipv=1
+Pikafish out: bestmove c3c4 ponder h7e7
+```
+
+标准开局 32 子全对（`rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR`），
+红先走，引擎给出 `c3c4`（炮二平五）。
+
+### 真局怎么进（必须进这个模式，别的模式识别不了）
+
+手机上的 JJ象棋 包名：**`cn.jj.chess.nearme.gamecenter`**（OPPO 渠道）。
+进法（adb 坐标，1145x2560）：
+
+```
+adb shell monkey -p cn.jj.chess.nearme.gamecenter -c android.intent.category.LAUNCHER 1
+# 首页底部「象棋」按钮       (325, 2018)
+# 棋力评测卡片               (830, 830)
+# 普通场（免费）             (400, 1934)
+```
+
+这条路径进去的就是 **2D 棋盘 + 上/下计时牌 + 头像倒计时环**，和 7 张 bench 截图是同一套布局，
+所以 `BoardVision` 的网格定位器、时钟带推算、浮窗底部空白带全都能对上。
+
+### 3D 棋盘不支持（这是唯一被证实的「用不了」的场景）
+
+JJ象棋 首页的「学棋」页、以及部分模式的棋盘是**3D 透视棋盘**（棋盘躺在桌面上斜着看），
+不是平面 2D 网格。识别器是按 2D 网格写的，在这种画面上必然失败：
+
+```
+AutoTap 追踪锚定被拒：锚点不合法：红帅数量=0（字形读成 9/7P1/3p5/p8/9/9/9/9/9/9）
+AutoTap 计时牌读不到 上=null 下=null 带上=438..594→438..594 带下=2120..2276→2120..2276
+AutoTap 识别结束 43606ms  灰度=8 红度=16 扫描=43293(2次) … 占位补扫=软预算 28000ms 用完跳过
+AutoTap 失败帧已存：fail-1796788573905.png（盘面不可信 fen=9/7P1/3p5/p8/9/9/9/9/9/9 …）
+```
+
+只读出 3 个子、扫描烧满 43 秒、计时牌一个都读不到。
+**要用助手就别进 3D 棋盘模式**；要支持 3D 得另写一套透视变换，代价很大，不在当前范围。
+
+### 浮窗在真局里的位置
+
+浮窗是**显示的**（之前在小图里看不出来，被误判成「没显示」过）。
+实测矩形 `[258,2284][1145,2557]`（底部空白带，x≥258 避开左下角 ≡ 按钮，y≥2284 避开下计时牌），
+内容：「象棋助手 评分: — 收起 / 等待读盘… / 读屏 求招 思4s 自动 算分」。
+
+- **读屏按钮坐标 (360, 2500)**（在浮窗里）。
+- 偏好文件 `/data/data/com.xq.assist/shared_prefs/float_panel.xml`：
+  `collapsed=false`、`userHidden=false`、`y5=2284`。
+- `FloatHost.ensure()` 调用点：`AutoPlayer.kt:127`、`MainActivity.kt:369`（`LaunchedEffect(Unit) { FloatHost.ensure(ctx) }`）、
+  `MainActivity.kt:728`、`OverlayService.kt:50/54`、`TestBench.kt:84`。
+
+### 还没验的（交给手测）
+
+1. **真局上的轮次判定**（计时牌数字 + 头像倒计时环）—— bench 7/7 验过，但真局里还没看它判对没有。
+2. **自动落子**（点「自动」后的落子点击精度）—— 一直排在降级区，没验过。
+3. **浮窗在真局里有没有压住东西** —— 布局上和 bench 一致，但真局底部多一排 沙盘/分析/预警 按钮，
+   需要肉眼确认浮窗顶边 2284 没压到下头像环（下环 cy≈2113 / r≈87 → 底边约 2200）。
+4. **对局中途读屏**（不是开局的标准局面）—— 开局 32 子全对，中残局有幻子风险，见 3.5.1。
+5. **ColorOS 无障碍提示窗**：每次开无障碍都会弹一次「保持开启」安全提示（`com.oplus.safecenter`），
+   App 里有自动点掉它的逻辑（`按坐标点「保持开启」 572,2179`），但真局里会不会干扰需要看一眼。
+
+---
+
+## 5. 构建 / 安装 / 验证命令
+
+### 打包安装
+```bash
+cd /e/system/Desktop/xq2
+# gradle 不在 PATH 里，仓库里也没有 gradlew wrapper —— 唯一的 gradle 在
+# E:/system/Desktop/xq-tools/gradle-8.9/bin/gradle（2026-12-08 实测；`which gradle` / `where gradle` 都是空）
+export JAVA_HOME="C:/Program Files/Microsoft/jdk-21.0.13.21-hotspot"
+export GRADLE_USER_HOME="E:/system/Desktop/xq-tools/gradle-home"
+/e/system/Desktop/xq-tools/gradle-8.9/bin/gradle --no-daemon :app:assembleDebug   # 增量约 46 秒，全量约 5 分钟
+# 真机只能装 debug APK（签名不一致会报 INSTALL_FAILED_UPDATE_INCOMPATIBLE），见第 4 节第三轮末尾
+"D:/Program Files/Netease/MuMu/nx_device/12.0/shell/adb.exe" -s YHS8QOVCZH9LRWIF install -r app/build/outputs/apk/debug/app-debug.apk
+"D:/Program Files/Netease/MuMu/nx_device/12.0/shell/adb.exe" -s YHS8QOVCZH9LRWIF shell settings put secure accessibility_enabled 1
+```
+装完**必须**手动重开无障碍（见第 1 节）—— 覆盖装会把无障碍开关置 0。
+
+### 离线跑识别（改 `BoardVision.kt` 后用这个验，最快）
+```bash
+cd /e/system/Desktop/xq2
+KSTD="E:/system/Desktop/xq-tools/gradle-home/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/1.9.23/dbaadea1f5e68f790d242a91a38355a83ec38747/kotlin-stdlib-1.9.23.jar"
+ORT=$(ls E:/system/Desktop/xq-tools/gradle-home/caches/modules-2/files-2.1/com.microsoft.onnxruntime/onnxruntime/1.22.0/*/onnxruntime-1.22.0.jar | head -1)
+CP="pc/build/classes/kotlin/main;engine/build/classes/kotlin/main;$KSTD;$ORT"
+java -Dsun.stdout.encoding=UTF-8 -Dxq.net=app/src/main/assets/jj_piece_model.onnx \
+     -cp "$CP" xq.pc.VisionMainKt <png> app/src/main/assets/tpl/pieces.bin
+# 第三个参数加 occ → 只跑占位（不认字形），加 fitgrid → 打印网格拟合全过程
+```
+
+### 设备端回归（模拟器 / 真机，7 张真实截图全链路）
+```bash
+cd /e/system/Desktop/xq2/tools/tmp/emu
+PY="C:/Users/11977/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe"
+PYTHONIOENCODING=utf-8 $PY -u bench.py --panel off                 # 全量 7 张
+PYTHONIOENCODING=utf-8 $PY -u bench.py --panel off --only phone5,phone7   # 只跑指定用例
+PYTHONIOENCODING=utf-8 $PY -u bench.py --panel on                  # 带浮窗，验 3.2 几何
+```
+
+**链路**：`TestShowActivity` 把截图 **1:1 铺满全屏** → `TestBench` 用**真实无障碍抓屏**连读 6 帧
+→ 每帧落盘 JSON（`fen` / `low` / `grid` / `topClock` / `botClock` / `ringUpper` / `ringLower` /
+`ringSide` / `turnByClock` / `clockDetail` / `panelRect` / `boardRect` / `overlapping` / `hiddenForShot` / `ms`）
+→ `bench.py` 逐项断言。
+
+**环境常量**：
+- ADB（模拟器）：`/d/Program Files/Netease/MuMu/nx_device/12.0/shell/adb.exe`
+- 设备 `emulator-5554`；`Physical size: 900x1600` / `Override size: 1145x2560` / `Override density: 480`
+- 截图必须放 App 自己的外部私有目录 `/sdcard/Android/data/com.xq.assist/files/xqtest`
+  （Android 11+ 分区存储下，`BitmapFactory.decodeFile("/sdcard/xqtest/..")` 拿到的是 `null`，实测踩过）。
+- 落盘：`bench_report.json`（汇总）+ `out_<png去后缀>.json`（单图明细）。
+
+**有用的开关**：`--no-install` / `--no-push`（APK 和图都已经在设备上时省时间）、
+`--no-keep-awake`（关掉 KEYCODE_WAKEUP 看门狗）、`--no-raise`（不置顶 MuMu）、
+`--no-poke`（关掉 TestShowActivity 左上角 4×4 重绘点）、`--rounds` / `--gap` / `--warm`。
+
+**判定规则**（`bench.py:292-305`）：`is_ok(f)` = `gotCallback` 且 `detail` 以 `ok` 开头且有 `fen`；
+要求**成功帧 ≥ 2**（ClockJudge 的环结论要连续 2 帧、钟停要连续 3 帧，单帧验不了轮次），
+且坏帧（全黑 + 超时）不许过半。断言打在**最后一个成功帧**上。
+
+### 拉手机日志
+```bash
+ADB=D:/Tools/platform-tools/adb.exe
+PID=$($ADB shell pidof com.xq.assist | tr -d '\r')
+timeout 60 $ADB logcat -d -v epoch --pid=$PID > tools/tmp/phone/xq-live.log
+```
+**坑**：`adb` 会起守护进程并撑住 job 不退出，命令末尾要加 `$ADB kill-server; exit 0`，否则会 120 秒超时转后台。
+**日志 tag 不是 `AutoTap` 一个**：实际有 `AutoTap` / `FloatPanel` / `Watchdog` 等多个。用 `-s` 过滤会漏掉大半。
+
+### Python 环境
+```
+C:/Users/11977/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe
+```
+`python` 裸命令是 WindowsApps 桩（exit 9009），**必须用全路径**。已装 `onnxruntime 1.32.0`、`numpy 2.3.5`、`PIL 12.3.0`；**没有 cv2**。
+
+---
+
+## 6. 踩过的坑（别再踩）
+
+1. **无障碍每次重装都解绑**，`settings put` 改不动，只能人工开关。
+2. **adb 守护进程撑住 job**：命令末尾加 `adb kill-server; exit 0`。
+3. **`python` 裸命令不可用**，用全路径；中文输出要 `io.open(..., encoding='utf-8')`，否则 GBK 解码崩。
+4. **`netRefine` 裁格必须按网格交点**，不能用 `Cell.cx/cy`（偏 35px，裁出半张子）。
+5. **缺将自愈必须放在超编自愈之后**，否则补上的将会被改回去。
+6. **`jj_piece_map.json` 里 `-`(7) 和 `.`(8) 都是空格**，别当成两种棋子。
+7. **`onnxruntime-android` AAR 带 4 套 ABI** → APK 106 MB。已加 `ndk { abiFilters += listOf("arm64-v8a") }` 降到 84.7 MB。
+8. **光圈（glow）会骗人**：像素闸门沿用的那一帧 `glowSide` 可能是错的（2026-12-07 用户反馈「红方走完了还等红方走」，白环其实套在红方傌身上）。计时器比光圈硬。
+9. **网络复核的采纳规则不能加 `nprob >= 0.85`**（s4 回归）。
+10. ~~**棋盘占满屏幕宽度**（见 3.2），浮窗放左右必压棋盘。~~
+    **这条是错的，2026-12-08 已纠正**：旧文档的网格估值 `x0≈81, dx≈134` 不准，
+    实测 7 张图一律 `x0=75, x8=1070, dx=124.375`，棋盘外框 `x35..1111` **完全在 1145 宽度之内**。
+    真正的约束是上下两条带都被计时牌和头像环占着，不是宽度。
+11. **超时预算必须在失败时也能涨**（见 3.3）：`lastReadMs` 只在成功路径赋值 ⇒ 一张慢图把整轮掐死。
+    这类 bug 的特征是「识别结果其实是对的，只是被超时判死」——**先看 `detail` 和 `ms`，别急着怀疑识别器**。
+12. **浮窗位置按屏幕比例算，不按 dp**（见 3.2）：模拟器 `wm density=480 ⇒ density=3.0`，
+    按 dp 写会小一圈；真机 density 又不一样，按 dp 写永远对不上。
+13. **MuMu 抓屏全黑是模拟器自己停渲染**（见 3.7），不是 Android 熄屏：
+    `dumpsys` 全报正常（`mScreenState=ON` / `mWakefulness=Awake`），只有 `KEYCODE_WAKEUP` 能救。
+    **`dumpsys` 说正常不代表屏幕真在渲染** —— 这条最耗时间，别再重查一遍。
+14. **`raise_mumu.ps1` 必须纯 ASCII**（见 3.7）：PowerShell 5.1 按 GBK 读无 BOM 的 `.ps1`，
+    UTF-8 中文注释会让语法解析崩；`DllImport` 必须 `CharSet = CharSet.Unicode`；
+    MuMu 12 窗口类是 `Qt5156QWindowIcon` 而不是进程名 `MuMuNxDevice`。
+15. **adb 回包必须显式 `encoding="utf-8", errors="replace"`**：默认按本机 locale（GBK）解码，
+    回包里只要有一个非 GBK 字节（实测 push phone5 时出现 `0x80`）就在读线程里抛 `UnicodeDecodeError`，
+    `subprocess.run` 把它当失败抛出，于是「push 失败」但 err 是空的、文件其实已经推上去了。
+16. **adb 偶尔整条挂住**（实测 `ls ... | wc -l` 卡满 20 秒）：超时也当失败返回，别抛 `TimeoutExpired` 把整轮 bench 打断。
+17. **真机上 `cmd appops set ... SYSTEM_ALERT_WINDOW allow` 会被拒**：
+    `java.lang.SecurityException: uid 2000 does not have android.permission.MANAGE_APP_OPS_MODES`。
+    只能在设置里手动开（路径见 3.4）。**而且 `bench.py` 的 `install_apk()` 会先 `uninstall` 再 `install -g`，
+    uninstall 会把人工开好的悬浮窗 appop 一起清掉** ⇒ 复测必须带 `--no-install --no-push`，
+    否则 `--panel on` 整轮 0/6 还报「没有悬浮窗权限」，看着像识别器坏了。
+    `bench.py` 已加校验：`cmd appops set` 之后立刻 `appops get`，不是 `allow` 就打三行警告。
+    **只 `install -r`（不 uninstall）不会掉权限**（实测 `SYSTEM_ALERT_WINDOW: allow` 仍在）。
+18. **浮窗的「自动夹取」绝不许把顶边顶到底部空白带以上**（2026-12-08 真机 `--panel on` phone2 踩过）：
+    `FloatPanel.show()` 的 `card.post` 夹取原来写 `lp.y = maxTop.coerceAtLeast(0)`，
+    `maxTop = 屏高 - card.height - dp(1)`；`card.height` 一旦量得比 `lp.height` 大，`maxTop` 就算到 2133，
+    浮窗被顶到 `[258,2133][1145,2406]`，正好压住下头像环（y2026..2200）和下计时牌（y2119..2275）
+    ⇒ 那一帧 `ringLower=0`、盘面下半 4 行读成空、轮次从「我方」翻成「对手」。
+    另一条漂移路径：`setCollapsed()` 用 `val bottom = lp.y + lp.height` 算底边，
+    `lp.height` 在上一次 `updateViewLayout` 生效前是旧值 ⇒ 底边算低 ⇒ 展开时 `lp.y = bottom - h` 一路往上漂。
+    **修法**：夹取守住 `stripTopPx` 底线（放不下就**缩 `lp.height`**，不挪位置）；
+    `setCollapsed` 改用实测 `r.height` 算底边；新增 `draggedByUser` 标记，用户亲手拖过之后不再强制压回。
+    两处都加了 `LogFile.w`，排障时先 grep `FloatPanel`。
+    **这类 bug 的特征**：只有 `--panel on` 会挂，`--panel off` 全绿 —— 先怀疑浮窗位置，别怀疑识别器。
+19. **手机上的 Python 不是 `python`**：PATH 上那个 `WindowsApps/python.exe` 在本机 MSYS 里 exit=9009。
+    用 `C:/Users/11977/AppData/Local/Programs/Python/Python312-32/python.exe`
+    或 `C:/Users/11977/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`。
+    **重定向到文件时 stdout 是块缓冲的**，跑着的时候 `tail` 看不到内容不代表它没在跑 ——
+    用 `adb shell dumpsys window | grep mCurrentFocus` 确认 `TestShowActivity` 在前台。
+
+
+---
+
+## 7. 源码地图
+
+### `engine/src/main/kotlin/xq/vision/`
+| 文件 | 大小 | 内容 |
+|---|---|---|
+| `BoardVision.kt` | 108 KB | 网格定位、占位、字形读、超编/缺将自愈、`netRefine` |
+| `DiscGrid.kt` | 14.7 KB | 圆盘晶格定位 |
+| `Tracker.kt` | 11.8 KB | 身份追踪（一步合法着法搬身份）+ `openingAnchor` |
+| `PieceNet.kt` | 1.1 KB | `interface PieceNet { classify(crops): List<Pair<Char,Float>> }` |
+| `PieceNetOnnx.kt` | 4.9 KB | ONNX 实现，80×80 输入，NCHW，/255，双线性缩放，softmaxArgmax |
+| `FrameGate.kt` | 1.6 KB | 帧闸门 |
+| `ClockJudge.kt` | 8.0 KB | **2026-12-08 新增（3.1）**：读计时牌 `mm:ss` 数字 + 量头像倒计时环暖色占比 → 轮次结论 |
+
+### `app/src/main/java/com/xq/assist/`
+| 文件 | 大小 | 内容 |
+|---|---|---|
+| `AutoDriver.kt` | 118 KB | 轮次判定、落子、三道闸门、诊断日志 |
+| `AutoReader.kt` | 46.7 KB | 抓屏、识别调度、计时牌采样、浮窗 mask、超时预算（3.3 死螺旋就在 `readOnce`/`armTimeout`） |
+| `FloatPanel.kt` | 28.9 KB | 浮窗（3.2 底部横条几何在 `:205-223`，`panelRect()` 在 `:132`） |
+| `TestBench.kt` | 9.3 KB | **设备端测试台**：真实无障碍抓屏连读 N 帧 + JSON 落盘（`:180-185` 记 `turnByClock`/`panelRect`/`hiddenForShot`） |
+| `TestShowActivity.kt` | — | 把截图 1:1 铺满全屏（`:63` 有 `FLAG_KEEP_SCREEN_ON`） |
+| `MainActivity.kt` | 32.6 KB | 主界面 + 无障碍重开入口 + 浮窗开关 |
+| `PikafishHost.kt` | 17 KB | 引擎 |
+| `CaptureService.kt` | 6.1 KB | 抓屏服务 |
+| `BoardCanvas.kt` / `Ponder.kt` / `Scorer.kt` / `ReplyBook.kt` / `PosCache.kt` / `EvalBus.kt` / `Adviser.kt` / `AutoPlayer.kt` / `KeepAliveService.kt` / `LogFile.kt` / `TemplateStore.kt` / `UpdateChecker.kt` / `OverlayService.kt` | | 其余 |
+
+### assets
+- `jj_piece_model.onnx`（8,950,257 字节）
+- `tpl/pieces.bin`（模板）
+- `poscache.txt`（392 KB）
+
+### 已有文档（`docs/`）
+`skin-independence.md` / `tracker-design.md` / `disc-veto.md` / `read-failure.md` / `unexplained.md` / `float-clamp.md` / `progress-float.md` / `参考项目调研.md`
+
+### 测试素材
+- **`tools/tmp/emu/`：2026-12-08 新增的设备端回归台**
+  - `bench.py`（24.6 KB）：7 张真实手机截图用例 + 断言 + 看门狗 + 置顶 + 设备无关化开关
+  - `raise_mumu.ps1`（**纯 ASCII**）：按 pid 找 MuMu 窗口并置顶（三个坑见 3.7）
+  - `phone1_dc.png` … `phone7_94.png`：7 张真实手机截图（1145×2560）
+  - `bench_report.json`（汇总）+ `out_<png>.json`（单图明细）+ `bench_*.log`（历史运行日志）
+- `tools/tmp/phone/`：手机截图（`now8.png` / `now8_glow.png` / `now8_float.png` / `now11.png` / `live1.png` / `board8.png` 等）+ 历史日志 `xq-*.log`
+- `tools/shots/`：`sb1.png` / `sb2.png` / `dev11.png` / `board_now.png`（深蓝皮肤）
+- `E:\system\Desktop\xq-tools\s1..s5.png`（米黄皮肤，**我们的模板和网络都不认识**）
+- `tools/tmp/grids.txt`：12 张图的网格 + 我们的 FEN
+- `tools/tmp/onnx_test.py`：ONNX 离线对比脚本
+- `tools/tmp/gh/`：从三个参考仓库下载的文件
+
+---
+
+## 8. 三个参考仓库评估结论
+
+| 仓库 | 语言 | 有用的东西 | 结论 |
+|---|---|---|---|
+| `YoungerIOS/chess-helper-app` | Python | **`jj_piece_model.onnx`**（MobileNetV3-Large，8.95 MB）+ `jj_piece_map.json`；裁格方式 `cut_radius = ((xr+yr)//2)*0.95` | **已取用模型权重**。它只认 JJ 默认皮肤，米黄/深蓝会错（但错的时候概率 <0.79，可以当置信度用） |
+| `YoungerIOS/chess-helper` | Python | 只有 `recognition.py` + 硬编码 `board.json` 坐标 | 无用（坐标写死） |
+| `zencun084-sketch/ChessMaster` | Go | HTTPS MITM 抓微信小程序 JJ 象棋协议 + Pikafish 引擎 | **路线不同**：它走协议抓包，我们走屏幕识别。它的引擎文件（`pikafish.nnue` 53 MB + 8 个 exe）可以参考，但我们已经有 `PikafishHost.kt` |
+
+---
+
+## 9. 开新对话时建议的第一句话
+
+> 接着 `E:\system\Desktop\xq2\docs\HANDOVER.md` 干。3.1（读计时牌判轮次）和 3.2（浮窗改底部横条）已做完并在 MuMu 模拟器上跑通，
+> 现在做 **3.6 里那 5 项真机验证**：先解决第 1 节的无障碍重绑，再把 `tools/tmp/emu/bench.py` 用
+> `--adb / --serial / --expect-size` 在真机上跑同一套 7 张回归，然后验落子点击和悬浮窗授权。
+> 改完代码先跑 `bench.py --panel off` 全量，7/7 绿了再说做好了。
+
+## 4.4 2026-12-09 r29–r31：netRefine 门槛的真实根因 + 模拟器真局端到端
+
+### r29 / r30（上一任，已落地）
+- **r29** = r26 + 只把 `netRefine` 换回 pre-r26 实现（`softBudgetMs` 仍 12000）⇒ phone2_e2 FEN 立刻恢复，3380 ms/帧。
+- **r30** = 交付 APK（无门槛 netRefine）。上一任把「phone2 读出 `9/9/9`」归因为 **netRefine 门槛**，因此整体回退了门槛。
+
+### r31（本轮）：根因是**调用处别名**，不是门槛
+
+`BoardVision.kt` 里 `netRefine` 的**所有**「没改」早退分支都写 `return cells to "<非空说明>"` —— 返回的是**传进去的同一个列表对象**。而调用处（`BoardVision.kt:1700` 附近）是：
+
+```kotlin
+val (cells2, note) = netRefine(argb, w, h, grid, cells, net)
+if (note.isNotEmpty()) { cells.clear(); cells.addAll(cells2); netNote = note }
+```
+
+`cells2 === cells` 时，这段等于「先清空、再把已经清空的自己 addAll 回来」⇒ **cells 直接变空**，整帧退化成空盘。
+门槛版之所以必现，是因为门槛命中时**一定**走那条早退分支（`网络复核=0/N格待查（…整段跳过）`），而 pre-r26 全送时总是构造新列表、从不返回入参。
+
+修法（已落地）：
+
+```kotlin
+if (note.isNotEmpty()) {
+    if (cells2 !== cells) { cells.clear(); cells.addAll(cells2) }
+    netNote = note
+}
+```
+
+同时 `:1411` 的 `val softBudgetMs = 28000L` 改回 `12000L`（= 上一任推荐的 r29 预算）。
+**结论：门槛本身是纯收益**（省掉「27 格全 ≥0.70 模板分」那趟网络复核），修好别名后保留门槛版，这就是最终交付形态。
+
+**交付产物**：`app/build/outputs/apk/debug/app-debug.apk` 88,731,347 B / **19:27 重建**（`BUILD SUCCESSFUL in 32s`，参数同 `build_r30.bat`，日志 `tools/tmp/emu/build_r31_final.log`）——树内 `NET_GATE = 0.70f`（`BoardVision.kt:22`）、`netRefine` 里 5 处门槛引用、`:1710` 别名修复、`softBudgetMs = 12000L`（`:1411`）。备份 `BoardVision.kt.bak-r31`（改前）/ `BoardVision.kt.bak-r28`（门槛 donor）。
+
+### A/B 数据表（同一模拟器 1145×2560@480，`--panel on`，7 张真机截图）
+
+| 版本 | netRefine | 别名修复 | phone1 | phone2 | phone3 | phone4 | phone5 | phone6 | phone7 | phone2 FEN |
+|---|---|---|---|---|---|---|---|---|---|---|
+| r26 原样（对照） | 门槛 0.70 | ✗ | 9918 | **23451** | 21083 | 12515 | 15939 | 9687 | 13852 | **`9/9/9/9/9/9/9/9/9/9`** |
+| **r31-gate（交付）** | 门槛 0.70 | ✓ | 5609 | **9063** | 4810 | 20328 | 30132 | 7593 | 21240 | **正确** |
+| r31-nogate（对照） | 全送 | ✓ | 7210 | 9270 | 7622 | 21735 | 32785 | 8525 | 22040 | 正确 |
+
+单位 ms/帧。两组都是 **7 / 7 通过**；门槛版每一例都不慢于无门槛版（phone1 −22%、phone3 −37%、phone6 −11%），phone2 也从 9270 降到 9063。
+
+### 真局端到端（最高优先级）——结论：**模拟器上目前不可用**
+
+不是「抓屏全黑」一句话能解释，实际是三层叠加：
+
+1. **a11y 抓屏全黑率高**。整份设备日志统计：`抓屏全黑` **342** 次 / 有效帧（`最亮>0`）**17** 次 / `识别结束` 16 次 / `读屏失败` 29 次 ⇒ 约 **1/20** 的帧能用。App 每帧重拍上限 24 次，经常整轮全黑。
+2. **轮次判不出**。拿到正确 FEN 的那一帧，光圈仍是 `白环=无 上一手=未知 环=0.456 起点=0.128`，于是 FEN 的 side 默认成 `w`（红先），实际该黑走 ⇒ 着法给到错误一方。
+3. **Pikafish 在模拟器起不来**（有兜底，不算致命）。日志原文：`Pikafish 进程退出，最后输出：`（**空**，无 stdout/stderr）→ `Pikafish#1 引擎启动失败（uci 握手没回），改用自研引擎` → `Pikafish 实例 #0 起不来（engine() 返回 null），本次退回自研引擎`。**不是崩溃栈，是进程起来立刻退出、UCI 握手无响应**；自研引擎能出着法。
+
+#### 时间线（全部 2026-12-09）
+
+| 时间 | 动作 | 原始证据 |
+|---|---|---|
+| 17:49 | MuMu `renderer_mode` vk→dx 并重启 | `MuMuManager.exe setting -v 0 -k renderer_mode -val dx`；合法值只有 `vk`/`dx` |
+| 17:52 | 无障碍重开后首次抓到**非黑**帧 | `识别结束 2929ms 灰度=39 红度=380 扫描=572(1次) 定位=圆盘(32/40) 框=y795..1739 x624..1018` |
+| 17:58 | 1145×2560 进局（黑方），读屏成功但**网格错** | `网格=76,993,727,1080`；浮窗 `炮五进四 红方占优（+1.10 ≈ 红方多1.1兵）主变：红 炮五进四 → 黑 马8进7 → …`。开局红方 5 路无炮 ⇒ FEN 错 |
+| 18:08 | `wm size` 改 1080×1920 后**重启 MuMu**（覆盖分辨率必须在开机前生效） | 重启后 `Override size: 1080x1920`，抓屏恢复正常 |
+| 18:11 | 进局（黑方），读屏成功且 **FEN 正确** | `Pikafish 实例 #0 起不来（engine() 返回 null），本次退回自研引擎 fen=rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1CN4C1/9/R1BAKABNR w - - 0 1`；与屏幕逐子核对一致（红方已走马八进七，红炮在 b2/h2） |
+| 18:12 | 同局求招 | 引擎回 `炮五进四` 之前先被 Pikafish 两次握手失败挡住，改自研引擎 |
+| 18:13~18:16 | 开「自动」 | `AutoDriver 心跳 状态=盘面不合法（兵/卒位置非法），重读` → `状态=读屏失败：抓屏全黑`；按音量键强制重绘无效（连续 8、9 次全黑） |
+| 全程 | 三次对局 | 全部判负——切出 JJ（`am start` 到助手 / 改 `wm size`）JJ 直接判负 |
+
+**5 步我方着法：0 步。** 不是识别算法不行（有帧时 FEN 逐子正确），是**取不到稳定帧**。
+
+#### 两条可选修法（按性价比排序）
+
+1. **把 MediaProjection 做成浮窗入口**（最有效）。`CaptureService` 用 MediaProjection 抓帧是**真的能拿到画面**：同意投屏后 `CaptureService.onFrame(CaptureService.kt:110)` → `BoardVision.read` 在主线程跑满，看门狗打栈 `主线程卡住 9001ms / 12004ms`（栈顶 `BoardVision.cosine(BoardVision.kt:827)`）。现在这条通道只挂在 MainActivity 的「免授权读」上，切出去 JJ 就判负；把它挪到浮窗按钮（或让浮窗长按触发一次授权后复用）即可绕开 a11y 抓屏。
+2. **识别挪出主线程**。`CaptureService.onFrame` 在 `Handler(Looper.getMainLooper())` 上直接跑 `BoardVision.read`，单帧 9~12 秒必然触发 ANR 级卡顿；应改成单线程 Executor + 结果回主线程。
+
+#### 17:58 那次「网格错」的真正原因：**转置帧**（18:50 之后的复现实验定性）
+
+不是识别器几何不行。设备日志里帧尺寸是 **`AutoTap 识别开始 2560x1145`**（宽高互换），而 `wm size` 报的是竖屏 1145×2560 ⇒ `takeScreenshot` 返回**转置位图**，识别器按 1145×2560 去切，切出来就是 `网格 x 142..766 y 249..942 dx=78.0 dy=77.0` 这种假网格（真盘面 `dx≈124.4`）。
+
+```bash
+$ adb shell dumpsys display | grep -oE 'real [0-9]+ x [0-9]+'
+real 900 x 1600
+largest app 900 x 1600
+real 2560 x 1145          ← 覆盖后的逻辑屏，宽高互换
+$ adb shell wm size
+Override size: 1145x2560   ← 设的却是竖屏
+$ adb shell settings get system user_rotation
+1                          ← 强制横屏 90°，且跨重启保留
+```
+
+- 触发条件：`user_rotation=1`（横屏锁）时设 `wm size`，覆盖被按旋转坐标烘焙成 2560×1145；反向设 `wm size 2560x1145` 又被 MuMu 单轴钳到 1800。
+- **产品缺陷**：`AutoTap` 抓帧后直接用 `bitmap.width/height` 当屏宽高，**不看 `display.getRotation()`**，所以横屏/转过屏时读出完全错误的盘面，`detail=ok` 不报错。修法：抓帧后按 rotation 旋转 90°，或直接拒绝 `rotation != 0` 的帧并提示。
+- 收尾状态：已把 `wm size` 恢复 1145×2560、`density 480`、`user_rotation=0`；MuMu 当前 `shutdown`（编译需要）。下次 `launch` 后先看 `dumpsys display | grep 'real '` 第二行是不是 `real 1145 x 2560`，不是就先 `wm size reset` + 重启再设。
+
+#### `--panel off` 对照：**没拿到**（8 次尝试全 0/7）
+
+| # | 时间 | 做法 | 帧尺寸 | 结果 |
+|---|---|---|---|---|
+| 1 | 18:17 | 开机后 `wm size` → bench | 2560x1145 | 0/7 |
+| 2 | 18:43 | 先 `wm size` 再重启 → 单例 | 2560x1145 | 0/1 |
+| 3 | 18:48 | `renderer_mode` 切回 `vk` → 探针 | 2560x1145 | 0/1 |
+| 4 | 18:53 | `user_rotation 0` → 探针 | 1145x2560 但**全黑** | 0/1 |
+| 5 | 18:58 | `wm size reset` → 原生 900x1600 | 1600x900（仍转置） | 0/1（黑帧 2/3） |
+| 6 | 19:06 | 锁 rotation=0 + 重启 + 设覆盖 | 2560x1145 | 0/7 |
+| 7 | 19:23 | 严格顺序（rotation→reset→覆盖） | 2560x1145 | 0/1 |
+| 8 | 19:26 | 反向 `wm size 2560x1145` | 钳到 1800x1145 | 未跑 |
+
+⇒ 结论：**`--panel off` 的对照这一轮拿不到**，原因是显示覆盖被烘焙成横屏、`1145×2560` 竖屏逻辑屏造不出来，与 r31 代码无关。上一任 17:20~17:36 跑出 7/7 时的环境是「`renderer_mode=vk` + 覆盖 1145×2560 + `user_rotation=0` + 抓屏未黑」，被本轮反复切尺寸/渲染器破坏后复现不出。
+
+### 模拟器环境坑（本轮新踩，会影响任何复现）
+
+- **`renderer_mode` 必须改 `dx`**：`vk` 下 a11y `takeScreenshot` 稳定全黑（`采样=4352 最亮=0 平均=0`），改 dx 后能出真实帧（但成功率仍只有 ~5%）。
+- **`wm size` 覆盖分辨率必须在 MuMu 开机前生效**：开机后再 `wm size` 改来改去，抓屏会退化成全黑（同一 dx 渲染下 24 次重拍全黑）。改尺寸的正确顺序是 `wm size` → 重启 MuMu → 再测。
+- **改尺寸后浮窗不重排**：`mAttrs={(258,2284)(887x273)}` 仍按旧屏高，1080×1920 下 y=2284 直接出屏、所有按钮点不到。必须 `am force-stop com.xq.assist` + `am start -n com.xq.assist/.MainActivity` 让它重新 init（重开后是 `(244,1713)(836x204)`）。
+- **`adb kill-server` 收尾会连累后续所有调用**（server 被 job 杀掉 → 每个 serial 都 `not found`）。要脱离进程树用 WMI：`Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='"D:\Tools\platform-tools\adb.exe" start-server'; CurrentDirectory='D:\Tools\platform-tools'}`。
+- **JJ 模拟器版进局点击链**（1145×2560）：首页「象棋」**(310,2010)** → 「排位赛」**(280,1010)** → 「10分钟」**(450,2020)**；1080×1920 下分别是 **(325,1520)** / **(290,700)** / **(460,1470)**。对局结束弹「快速升级」时先点 X **(940,635)** 再点「再来一局」**(540,1640)**（1080×1920：**(945,655)** / **(540,1660)**）。
+
+
+## 4.5 2026-12-09 r32：横屏帧硬拒（假成功比失败更糟）
+
+**问题**：识别器在 `AutoReader.kt:1276` 拿 `bitmap.width/height` 直接当屏宽高，**从不看 `display.getRotation()`**。整套几何（棋盘带 y 701..1852、上下计时牌、头像倒计时环、「我方恒在屏幕下方」）全是按竖屏量的。
+
+**实测证据**（模拟器 `user_rotation=1`，逻辑屏 `real 2560 x 1145`）：日志 `识别开始 2560x1145`（宽高互换）→ 识别器切出 `dx=78 / y0=249` 的**假网格**、读出完全错误的盘面，而且 `detail=ok` **不报错**。这种「假成功」比明确失败危险得多：浮窗会照着错盘面出招。
+
+**修法**（`AutoReader.kt:1276` 之后，`isAllBlack` 检查通过之后）：
+
+```kotlin
+if (w > hh) {
+    bmp.recycle()
+    LogFile.w("AutoTap", "横屏帧 ${w}x$hh，本助手只认竖屏，请把手机转回竖屏")
+    finish(null, "横屏帧 ${w}x${hh}，请把手机转回竖屏")
+    return@shoot
+}
+```
+
+**为什么不「转 90° 再认」**：真横屏时棋盘本身是横着摆的，转完照样认不对，只会从「假网格」变成「另一种假网格」。明确拒帧 + 提示用户转回竖屏才是诚实做法。
+
+备份 `tools/tmp/emu/AutoReader.kt.bak-r32`；APK 2026-12-09 19:31 重建 `BUILD SUCCESSFUL in 1m 2s`。**尚未装机验证**（当时手机未连接）。

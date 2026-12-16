@@ -7,7 +7,7 @@ import xq.Engine
 import xq.Notation
 import xq.Pc
 import xq.Position
-import xq.vision.BoardVision
+import xq.vision.BoardGrid
 
 /**
  * 自动下棋循环。
@@ -35,7 +35,7 @@ object AutoDriver {
     private const val JJ_PKG = "cn.jj.chess"
 
     /** 标准开局（红在下）。执黑时第一手是红方走，我们不能抢着动 */
-    private const val OPENING_FEN = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR"
+    internal val OPENING_FEN = xq.vision.OPENING_FEN
 
     /** 结算界面「再来一局」按钮中心（1240x2772 实测：预览 (413,1560) × 1.505） */
     private const val BTN_REMATCH_X = 621f
@@ -54,6 +54,51 @@ object AutoDriver {
     private var gen = 0
 
     private var lastFen = ""
+        set(v) {
+            field = v
+            // 基准丢了（换局 / 重读 / 认不出）就意味着局面历史对不上了，清空重来，
+            // 否则上一局残留的键会让这一局误判成「长将」。
+            if (v.isEmpty()) fenHist.clear()
+        }
+
+    /**
+     * 已确认过的局面键（FEN 的盘面部分），按时间顺序。
+     *
+     * 长将判负是中国象棋规则：一方连续将军让局面反复出现，判**将军方**负。
+     * 引擎自己的重复检测要么当和棋（Pikafish 之外的自研引擎原来就是 `return 0`）、
+     * 要么在残局里深度不够看不见，所以这里在 app 层自己判一次，落子前就把长将那步换掉。
+     * 「已确认」= 通过了 [plausible] / 合法着法解释 / 非法盘面体检的那些帧。
+     */
+    private val fenHist = ArrayList<String>(512)
+
+    /** 把一个已确认的局面记进历史（连续重复的同一局面只记一条）。 */
+    private fun notePosition(fen: String) = xq.Repetition.note(fenHist, fen)
+
+    /**
+     * 这步走完会不会让我方构成「长将」（中国象棋规则：长将判负）。
+     * 判据和循环奇偶推导见 [xq.Repetition.wouldPerpetualCheck]。
+     */
+    private fun wouldPerpetualCheck(pos: Position, move: Int, mine: Int): Boolean =
+        xq.Repetition.wouldPerpetualCheck(pos, move, mine, fenHist)
+
+    /**
+     * 长将时换一招：让引擎给前三名，挑第一个不构成重复将军的。
+     * 前三名全都在长将就返回 0（照原招走，宁可犯规也不走更臭的棋）。
+     */
+    private fun pickNonPerpetual(
+        ctx: Context?, fen: String, thinkMs: Long, wantDepth: Int,
+        pos: Position, mine: Int, avoid: Int
+    ): Int {
+        if (ctx == null) return 0
+        val list = try { PikafishHost.analyzeMulti(ctx, fen, thinkMs, wantDepth, 3) } catch (t: Throwable) { emptyList() }
+        for (info in list) {
+            if (info.bestMove.length < 4) continue
+            val m = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
+            if (m == 0 || m == avoid) continue
+            if (!wouldPerpetualCheck(pos, m, mine)) return m
+        }
+        return 0
+    }
     /** 现在轮到谁：0=不知道，Pc.RED / Pc.BLACK。只在盘面真的变了时才重算 */
     private var applied = 0
     private var turnFor = -1
@@ -61,6 +106,27 @@ object AutoDriver {
     private var lastFenMover = -1
     /** 这一局里有没有真见过对手落子。执黑时必须为 true 才允许我们动手（中途启动的兜底见 step 里那段） */
     private var sawOppMove = false
+    /**
+     * 硬闸门：走成一步之后置 true，必须先真看到对手走了一步才允许再走。
+     *
+     * 这是防「对方没走我却继续下」的最后一道独立防线。轮次判定（差分 / 将军关系 / 上一手光圈 /
+     * 计时器）每一条都会因为动画、漏拍、误读而骗我们，只有「我们自己刚走完、对手还没回」这个
+     * 状态是记账记出来的，不依赖任何识别。
+     *
+     * 放行只有两条路：① 差分证明对手走了一步（step 里的 moverByLegalMove 分支）；
+     * ② 计时器连续 3 帧都判我方计时器在走（对手的时钟停了），说明对手早就走完了、只是我们没认出来。
+     */
+    private var needOppMove = false
+    /** needOppMove 从什么时候开始（0 = 没在等），只用于日志和「等太久」的提示 */
+    private var needOppSince = 0L
+    /**
+     * 硬闸门等不到「对手走了一步」的证据时，最多等这么久就放行试一手。
+     *
+     * 旧 3.1 计时器/光圈判定已整条移除，对手走子只看盘面变化（JjEngine.moveDetected），
+     * 等不到证据时到这里放行试一手（21:12 用户截图：已等 17s，盘面明明是对手刚走完）。
+     * 放行是安全的：真轮到对手时 JJ 会拒收这步点击，复查发现盘面没变就重试。
+     */
+    private val NEED_OPP_TIMEOUT_MS = 9000L
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
     private var ponderFen = ""
     /** verify 里连续几次判定「我方那步还在动画里」，最多 3 次 */
@@ -76,6 +142,12 @@ object AutoDriver {
     private var lastMine = -1
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
     private var noEffectFlip = 0
+    /** r27：上一次「点了没生效」翻转发生在什么时候（0 = 没翻转过） */
+    private var noEffectAt = 0L
+    /** r27：翻转那一刻的基准盘面，用来判断「对手是不是真的在走」 */
+    private var noEffectFen = ""
+    /** r27：翻转后等对手这么久盘面还没变，就认定是点击落空而不是轮次判错，翻回来重走 */
+    private val NOEFFECT_FLIPBACK_MS = 12000L
     /** 从什么时候开始在等对手走（0 = 没在等），用于「等太久」才去查结算页 */
     private var waitSince = 0L
     private var retry = 0
@@ -92,16 +164,6 @@ object AutoDriver {
     /** 出招前复查抓屏失败已经重试了几次 */
     private var recheckRetry = 0
 
-    /** 计时器连续几次给出同一个结论（+1 我方 / -1 对手），连续 2 次才算数 */
-    private var clockRun = 0
-    private var clockLast = 0
-
-    /** 最近一次读屏给出的计时器结论：1=我方回合 -1=对手回合 0=看不出来 */
-    private var clockVerdict = 0
-
-    /** 计时器连续几次拦住我们落子；超过 4 次就不再拦（信号可能不可靠，不能把自己锁死） */
-    private var clockBlock = 0
-    private var tpl: List<BoardVision.Template>? = null
     private var ctxRef: Context? = null
 
     @Volatile
@@ -160,8 +222,8 @@ object AutoDriver {
     fun start(ctx: Context) {
         if (running) return
         ctxRef = ctx.applicationContext
-        tpl = TemplateStore.load(ctx)
         AutoReader.resetCache()
+        AutoReader.loadSkin(ctx)
         PosCache.load(ctx)
         ReplyBook.load(ctx)
         // 预判专用的 1 号引擎实例提前在后台拉起来（首次要加载 50MB NNUE，1~3 秒），
@@ -182,10 +244,8 @@ object AutoDriver {
         deadCount = 0
         shotFail = 0
         recheckRetry = 0
-        clockRun = 0
-        clockLast = 0
-        clockVerdict = 0
-        clockBlock = 0
+        needOppMove = false
+        needOppSince = 0L
         thinkingAt = 0L
         gen++
         running = true
@@ -200,6 +260,10 @@ object AutoDriver {
     fun stop() {
         EvalBus.clear()
         running = false
+        // 追踪器记的是「这一局的身份盘面」，停了就得扔：下一局（或用户手动读屏）看到的
+        // 是另一个局面，旧的会一直拿一步合法着法去套，套不上才重新锚定，白白多跑一次
+        // 字形识别。
+        AutoReader.resetTracker()
         Ponder.abort()
         gen++
         thinkingAt = 0L
@@ -271,7 +335,7 @@ object AutoDriver {
 
     private fun step() {
         if (!running) return
-        val t = tpl ?: return
+        val ctxNow = ctxRef ?: return
         // 前台守卫：只挡「我们自己的界面」（主界面里也画了棋盘，会被当成对局）。
         // 其它包名一律放行——JJ 对局时顶层窗口可能是 com.oplus.games（游戏助手浮层），
         // 按「必须是 JJ」判会把正常对局也挡掉（实测卡了整整一局）。
@@ -283,25 +347,90 @@ object AutoDriver {
             later(2000L) { step() }
             return
         }
-        AutoReader.readOnce(t) { shot0, detail ->
+        AutoReader.readOnce(ctxNow) { shot0, detail ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
                 if (shot0 == null) {
+                    // 「正在读」不是失败：上一帧的识别还没跑完。实测一帧识别要 400~900ms，
+                    // 而轮询间隔只有 300ms，所以每两三次轮询必有一次撞上（12:36 那次实跑里
+                    // 27 次「读屏失败」全是这个）。原来它被算进 shotFail、还当成「没找到棋盘」
+                    // 去藏浮窗，于是 8 次轮询（约 2.4 秒）就把自动模式停了 —— 棋还没开始下就被
+                    // 判成「连续读屏失败」。这里单独处理：不计数、不藏浮窗、稍等再问。
+                    if (detail == "正在读") {
+                        later(120L) { step() }
+                        return@post
+                    }
+                    // 2026-12-09 r24：「ok-槽满丢弃」也不是失败 —— 冷启动第一帧实测要 14.3 秒
+                    // （定位=圆盘(32/45) 走了圆盘晶格），这期间轮询进来的帧全撞同一个识别槽，
+                    // 一次丢 3 帧。原来算进 shotFail，8 次就 stop()，于是刚开局就被判死。
+                    if (detail == "ok-槽满丢弃") {
+                        later(900L) { step() }
+                        return@post
+                    }
                     shotFail++
-                    // 抓屏连续失败说明系统的截图通道卡住了（ColorOS 实测会把回调拖到 5 秒以上），
-                    // 与其每 1.5 秒空转，不如停下来提示一次
-                    if (shotFail >= 6) {
-                        status("抓屏连续失败 $shotFail 次（$detail），先停下")
+                    // 三类失败，处理方式完全不同：
+                    //  ① 无障碍服务没开 —— 重试没意义，直接停。
+                    //  ② 抓屏通道（抓屏超时 / 抓屏失败）—— ColorOS 会把 takeScreenshot 永久阻塞，
+                    //     shotPending 只增不减，堆到 2 之后每帧都直接返回 null。复位计数再试。
+                    //  ③ 没找到棋盘 —— 识别侧的问题，多半是浮窗压着棋盘 / 弹窗 / 结算页。
+                    //     下一帧无条件把浮窗藏起来再试，重试间隔也放短。
+                    if (detail.startsWith("无障碍")) {
+                        status("读屏失败：$detail（重试没用，先停下）")
+                        stop()
+                        return@post
+                    }
+                    if (detail.startsWith("未标定")) {
+                        status("读屏失败：$detail（先停下）")
+                        stop()
+                        return@post
+                    }
+                    if (detail.startsWith("抓屏")) {
+                        if (shotFail >= 2) AutoTapService.current()?.resetShotChannel()
+                        if (shotFail >= 6) {
+                            status("抓屏通道连续失败 $shotFail 次（$detail），复位后仍不行，先停下")
+                            stop()
+                            return@post
+                        }
+                        status("读屏失败：$detail")
+                        later(1500L) { step() }
+                        return@post
+                    }
+                    // 不再 hideNextShot()：FloatHost.pause() 已经改成「只避让、不隐藏」，
+                    // 浮窗常驻在棋盘下面。用户 14:05 明确要求过。
+                    if (shotFail >= 8) {
+                        status("连续 $shotFail 次没找到棋盘（$detail），先停下")
                         stop()
                         return@post
                     }
                     status("读屏失败：$detail")
-                    later(1500L) { step() }
+                    later(700L) { step() }
                     return@post
                 }
                 shotFail = 0
                 var shot = shot0
+                // 识别出来的盘面必须合法才收。多一个车/马/炮，Pikafish 的 NNUE 校验会直接杀进程
+                // （12:36 那局实测：读出 3 个黑马 → 进程退出 → 静默退回自研 d6）；
+                // 更麻烦的是后面「同色换子还原」「restoreToBase」都拿它当基准，
+                // 一个非法基准会把整条差分链带歪。先试着修（兵换色 / 超编子换类型），修不好就重读。
+                val bad0 = strictIllegalFen(shot.fen)
+                if (bad0 != null) {
+                    val fixed0 = legalize(shot.fen)
+                    if (fixed0 == null) {
+                        badCount++
+                        LogFile.w(TAG, "读到的盘面不合法（$bad0），修不好，重读：${shot.fen}")
+                        status("盘面不合法（$bad0），重读")
+                        if (badCount >= 5) {
+                            badCount = 0
+                            checkSettlementOrStop()
+                            return@post
+                        }
+                        later(600L) { step() }
+                        return@post
+                    }
+                    LogFile.w(TAG, "读到的盘面不合法（$bad0），已修：${shot.fen} → $fixed0")
+                    shot = shot0.copy(fen = fixed0)
+                }
                 // 同色换子修复：象棋里棋子不会变类型，同一方也不可能两个子叠在一格，
                 // 所以「同一格、同色、但类型变了」100% 是识别错（实测对手走子动画时，紧挨着的
                 // 那一格常被读成红车，差异形如 ~CR）。按旧值还原就能直接认，省一次重读（约 0.8 秒）。
@@ -346,6 +475,15 @@ object AutoDriver {
                 lastSeenFen = shot.fen
                 if (stillCount >= 8) {
                     stillCount = 0
+                    // 有待走的一手还没生效（retry>0）时，盘面不动是**应该的** —— 那是我们点了没反应，
+                    // 不是结算页。13:44 那局就是这样：同一手点了 3 次没生效，看门狗抢先判了结算页
+                    // （还从底部找出一颗绿按钮误命中），而「点击无效 → 翻转轮次」那段（retry>=5）
+                    // 根本没跑到。先让重试逻辑走完。
+                    if (retry > 0) {
+                        LogFile.w(TAG, "盘面连续 8 帧没变，但还有一手没生效（retry=$retry），不看结算页，交给重试逻辑")
+                        later(pollMs) { step() }
+                        return@post
+                    }
                     checkSettlementOrStop()
                     return@post
                 }
@@ -366,6 +504,9 @@ object AutoDriver {
                     return@post
                 }
                 val pos = Position(shot.fen)
+                // 局面历史：长将判负要用（见 wouldPerpetualCheck）。记在这一层是因为走到这里的帧
+                // 已经过了「稳定帧」和「能解释成一步合法着法」两道闸。
+                notePosition(shot.fen)
                 if (!plausible(shot.fen)) {
                     badCount++
                     if (badCount >= 6) {
@@ -379,7 +520,6 @@ object AutoDriver {
                     later(900L) { step() }
                     return@post
                 }
-                AutoReader.stickyGrid = shot.grid.xs + shot.grid.ys
                 if (!hasBothKings(pos)) {
                     badCount++
                     if (badCount >= 4) {
@@ -428,7 +568,10 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 val baseFen = lastFen
-                if (!pureOpening && shot.fen.substringBefore(' ') != baseFen) {
+                // 两边都只取盘面部分比：lastFen 可能是 expected（带走子方后缀），
+                // 而 shot.fen 是 BoardVision.fen() 输出的纯 10 行 —— 只比一半会永远判「变了」，
+                // 接着 moverByLegalMove 因 prev==cur 返回 -1，白白记一次「无法解释」。
+                if (!pureOpening && shot.fen.substringBefore(' ') != baseFen.substringBefore(' ')) {
                     // 先用规则引擎问：上一帧走一步合法着法，能不能得到这一帧？
                     // 能 → 走子方确定，轮次可靠；不能 → 这一帧读错了，重读。
                     // 绝不再「解释不了就翻转轮次」：那条兜底是「马都跳走了他还以为没走」的根因。
@@ -436,11 +579,69 @@ object AutoDriver {
                     val twoStep = raw >= 10
                     val mv = if (twoStep) raw - 10 else raw
                     if (mv == -1) {
+                        // 解释不了。先别急着判「读错了」——实测 415 次事件里 16/17 组是识别错，
+                        // 而最高频的一种是**同色换子**（炮读成车之类）：红炮 C 被读成红车 R，
+                        // 单看这一帧就是「凭空多一个车、少一个炮」，一步合法着法永远解释不了。
+                        // 同色 = 同一方的子，而同一方的子不会被对方吃掉、也不会两个叠在一格，
+                        // 所以这种差异只可能来自识别，按旧值还原是安全的（repairTypeSwap 的注释）。
+                        // 还原后必须再过一遍 moverByLegalMove：只有「还原后正好是一步合法着法」才认，
+                        // 否则宁可不修，交给下面 5 帧重读。
+                        val nd = cellDiff(baseFen, shot.fen)
+                        val fx = if (nd in 1..6) repairTypeSwap(baseFen, shot.fen) else null
+                        // 还原后跟基准一模一样 = 对手根本没走，只是这一帧把某个子认错了。
+                        // 实测 415 次「无法解释」里有 4 组（48 次事件）正是这种：差异只有 1 格，
+                        // 红炮被读成红车（(6,4):C→R / (6,3):C→R / (6,7):C→R）。
+                        // 这种帧以前要白重读 5 次再把基准丢掉重新对齐 —— 而基准本来就是对的。
+                        // 这里直接判「盘面没变，继续等对手」，什么都不改。
+                        //
+                        // 另外两处放宽（restoreToBase）：差异只有 1 格时不要求「同色」——
+                        // 凭空多一个子 / 凭空少一个子同样是单格误读（实测 (6,1):P→p ×9 次、
+                        // (7,7):r→C ×20 次就是这种）；多格时只要**每一格都是同色非空**就算。
+                        // 判据是「还原后正好等于基准」，不是「还原后能解释」，所以不会误放行。
+                        val rb = if (nd in 1..6) restoreToBase(baseFen, shot.fen) else null
+                        if (rb != null) {
+                            LogFile.w(
+                                TAG,
+                                "识别错还原后与基准一致（对手没走）：读到=${shot.fen} " +
+                                    "差异=${diffCells(baseFen, shot.fen)} 还原=$rb"
+                            )
+                            unexplained = 0
+                            stillCount = 0
+                            lastSeenFen = shot.fen
+                            later(pollMs) { step() }
+                            return@post
+                        }
+                        val raw2 = if (fx != null) moverByLegalMove(baseFen, fx, mine) else -1
+                        if (fx != null && raw2 >= 0) {
+                            val ts2 = raw2 >= 10
+                            val mv2 = if (ts2) raw2 - 10 else raw2
+                            LogFile.w(
+                                TAG,
+                                "同色换子识别错，按旧值还原后解释成功：读到=${shot.fen} 还原成=$fx " +
+                                    "差异=${diffCells(baseFen, shot.fen)} mover=${sideName(mv2)}"
+                            )
+                            unexplained = 0
+                            turnFor = if (ts2) mv2 else 1 - mv2
+                            lastFenMover = mv2
+                            if (mv2 != mine || ts2) {
+                                sawOppMove = true
+                                needOppMove = false
+                                needOppSince = 0L
+                            }
+                            lastFen = fx
+                            stillCount = 0
+                            lastSeenFen = fx
+                            later(pollMs) { step() }
+                            return@post
+                        }
                         unexplained++
                         LogFile.w(
                             TAG,
                             "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen} 差异=${diffCells(baseFen, shot.fen)} ${FloatHost.overlapInfo()}"
                         )
+                        // 第 1 次和第 5 次各存一张失败帧：前者是「刚开始不对」，后者是「彻底放弃」，
+                        // 两张对照就能看出是动画残影、换界面、结算页还是网格定位飘了。
+                        if (unexplained == 1 || unexplained >= 5) AutoReader.dumpLastFrame("无法解释$unexplained 读到=${shot.fen}")
                         if (unexplained >= 5) {
                             // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
                             // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
@@ -459,6 +660,11 @@ object AutoDriver {
                     turnFor = 1 - mv
                     lastFenMover = mv
                     if (mv != mine) sawOppMove = true
+                    // 对手真的走了一步（或连走两步）：硬闸门放行
+                    if (mv != mine || twoStep) {
+                        needOppMove = false
+                        needOppSince = 0L
+                    }
                     if (mv == 1 - mine && !twoStep && ponderFen.isNotEmpty()) {
                         // 对手真的走了一步：把「我方落子后的局面 → 他这步」记进统计库，
                         // 下次再走到同一个局面，预判就优先猜这步（引擎最优 ≠ 对手会走）。
@@ -486,45 +692,10 @@ object AutoDriver {
                     waitSince = 0L
                 }
                 if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
-                // JJ 把「上一手」那子外面套一圈亮绿环（17:43 截图实测：半径 60~80px，全棋盘只此一处）。
-                // 差分给不出轮次的时候（中途启动 lastFen 为空、连续 5 帧解释不了而重新对齐），
-                // 靠它直接读出上一手是谁走的，省掉执黑时白等的 12 秒「等红方先走」（17:41 用户反馈）。
-                // 轮次已知时不覆盖差分结论 —— 差分比光圈可靠，光圈只当兜底。
-                if (shot.glowSide >= 0) {
-                    if (turnFor == -1) {
-                        turnFor = 1 - shot.glowSide
-                        LogFile.w(TAG, "轮次未知，按上一手光圈判定：${sideName(shot.glowSide)}方刚走，轮到${sideName(turnFor)}方")
-                    }
-                    if (shot.glowSide != mine) sawOppMove = true
-                }
                 // 执黑新局：必须先真看到红方走了一步才允许我们动手，否则下一帧读歪就白送一子。
                 // 以前这里写 lastFenMover != Pc.RED，但它每帧都被清成 -1，等于永远成立；
                 // 加上 verify 的「对手已应招」分支漏了 applied++，于是我们自己走完一步后
                 // 又被这条守卫拦住干等 12 秒，超时后连走第二步（17:11 实测：车4进5 → 车4平7）。
-                // 第二条信号：计时器。JJ 给双方各显示一个计时器，谁在思考谁的就在跳字，
-                // 比两次截图那一栏的像素就能判出来（不用 OCR）。红方那一栏在棋盘上方、
-                // 永远看得见；黑方那一栏在棋盘下方、会被我们自己的浮窗盖住一部分
-                // （指纹里已经把浮窗挖掉），看得见就用、看不见就自动退回只信红方那条。
-                // 两条都看不出来时仍然退回下面那个 12 秒上限 —— 宁可慢，不能抢走对手的回合。
-                // 计时器判定：每帧都更新，连续 2 次同结论才算数
-                clockVerdict = clockTurn(mine)
-                if (clockVerdict >= 0) clockBlock = 0
-                // 差分说轮到对手、但计时器说我方计时器在走 —— 计时器更直接，改按计时器。
-                // 17:11 实测过执黑连走两步（车4进5 → 车4平7），根因就是差分把
-                // 「我方那步还在动画里」当成了「对手已应招」，计时器不会被动画骗。
-                if (clockVerdict > 0 && turnFor != -1 && turnFor != mine) {
-                    LogFile.w(TAG, "差分说轮到${sideName(turnFor)}方，但计时器显示我方计时器在走，改按计时器")
-                    turnFor = mine
-                    lastFen = shot.fen
-                    waitSince = 0L
-                }
-                // 执黑新局：必须先真看到红方走了一步才允许我们动手。
-                // 没看到上一手光圈时用计时器补：红方计时器停了 / 黑方计时器在走 = 轮到我们。
-                if (mine == Pc.BLACK && applied == 0 && !sawOppMove && shot.glowSide < 0 && clockVerdict > 0) {
-                    LogFile.w(TAG, "没看到上一手光圈，按计时器判定轮到${sideName(mine)}方")
-                    sawOppMove = true
-                    turnFor = mine
-                }
                 if (mine == Pc.BLACK && applied == 0 && !sawOppMove) {
                     stillCount = 0
                     lastSeenFen = shot.fen
@@ -544,15 +715,88 @@ object AutoDriver {
                     lastFen = shot.fen
                     turnFor = mine
                     sawOppMove = true   // 已经决定接手，别再掉回 12 秒等待的循环
+                    needOppMove = false // 接手就是认定「对手那步早走完了」，硬闸门放行
+                    needOppSince = 0L
                 }
                 redWaitSince = 0L
+                // 硬闸门：走成一步之后还没见到对手的应招，绝不再走（防「对方没走我却继续下」）。
+                // 这条不依赖任何识别 —— 轮次判定每一条都会被动画/漏拍/误读骗过去，
+                // 只有「我们自己刚走完」这个状态是记账记出来的。
+                if (needOppMove) {
+                    val nowN = System.currentTimeMillis()
+                    if (needOppSince == 0L) needOppSince = nowN
+                    val waitedN = nowN - needOppSince
+                    if (waitedN > NEED_OPP_TIMEOUT_MS) {
+                        // 放行口二：等不到对手走子证据时不能无限期干等（21:12 用户截图：已等 17s，
+                        // 盘面明明是对手刚走完）。旧计时器判定已移除，证据只来自盘面变化。
+                        //
+                        // 放行是安全的：真轮到对手时 JJ 会拒收这步点击，复查发现盘面没变就重试，
+                        // 不会把子走错位置（和「等红方先走超时 12 秒」同一套兜底）。
+                        LogFile.w(TAG, "已等对手应招 ${waitedN}ms 仍无变化，超时放行试一手")
+                        needOppMove = false
+                        needOppSince = 0L
+                    } else {
+                        stillCount = 0
+                        lastSeenFen = shot.fen
+                        status("等对手应招（已等 ${waitedN / 1000}s）")
+                        if (waitedN > 8000L && waitedN % 8000L < pollMs) {
+                            // 每 8 秒把全部判定依据打一遍：下次遇到「对方走了我还在等」就能一眼看出
+                            // 是差分、光圈、将军关系还是计时器哪一条把轮次判错了。
+                            LogFile.w(
+                                TAG,
+                                "等对手应招已 ${waitedN}ms 仍无变化：turnFor=${sideName(turnFor)} 我方=${sideName(mine)} " +
+                                    "我方被将=$chkMine 对手被将=$chkOpp 盘面=${shot.fen} " +
+                                    "${FloatHost.overlapInfo()}"
+                            )
+                        }
+                        later(pollMs) { step() }
+                        return@post
+                    }
+                }
                 if (turnFor != -1 && turnFor != mine) {
+                    val nowT = System.currentTimeMillis()
+                    if (waitSince == 0L) waitSince = nowT
+                    val waitedT = nowT - waitSince
+                    // r27：翻回来口。上一手「点了没生效」被翻成等对手，可要是等满
+                    // NOEFFECT_FLIPBACK_MS 盘面还是翻转那一刻的基准，说明对手根本没在走 ——
+                    // 那就不是轮次判错，而是点击真的落空了（识别陈旧 / 幻子导致点错格）。
+                    // 这个分支原本没有任何超时，stillCount=0 又让看门狗不会停它，翻错就是永久干等。
+                    if (noEffectAt > 0L && lastMine >= 0 &&
+                        nowT - noEffectAt > NOEFFECT_FLIPBACK_MS &&
+                        (noEffectFen.isEmpty() || shot.fen == noEffectFen)
+                    ) {
+                        LogFile.w(
+                            TAG,
+                            "翻转后等对手 ${nowT - noEffectAt}ms 盘面仍=基准 $noEffectFen，" +
+                                "对手没在走 → 认定是点击落空而非轮次判错，翻回我方重走这一手"
+                        )
+                        status("点击落空不是轮次问题，翻回我方重走")
+                        turnFor = lastMine
+                        noEffectFlip = 0
+                        noEffectAt = 0L
+                        noEffectFen = ""
+                        waitSince = 0L
+                        stillCount = 0
+                        lastSeenFen = shot.fen
+                        // 不 return，掉到下面重新出招
+                    } else {
                     // 还没轮到我们：别抢着动，也别让它被「没进展」的看门狗停掉
                     stillCount = 0
                     lastSeenFen = shot.fen
                     status("等对手走（轮到" + sideName(turnFor) + "方）")
+                    if (waitedT > 8000L && waitedT % 8000L < pollMs) {
+                        // 每 8 秒把全部判定依据打一遍：下次遇到「对方走了我还在等」就能一眼看出
+                        // 是差分、光圈、将军关系还是计时器哪一条把轮次判错了。
+                        LogFile.w(
+                            TAG,
+                            "等对手走已 ${waitedT}ms：turnFor=${sideName(turnFor)} 我方=${sideName(mine)} " +
+                                "我方被将=$chkMine 对手被将=$chkOpp 基准=$baseFen 盘面=${shot.fen} " +
+                                "${FloatHost.overlapInfo()}"
+                        )
+                    }
                     later(pollMs) { step() }
                     return@post
+                    }
                 }
                 pos.side = mine
                 LogFile.w(TAG, "盘面 ${shot.fen} 我方=${if (mine == Pc.RED) "红" else "黑"}")
@@ -618,10 +862,17 @@ object AutoDriver {
                 var boardFen = shot.fen
                 val illeg = strictIllegalFen(shot.fen)
                 if (illeg != null) {
-                    val fixed = repaintPawn(shot.fen)
+                    var fixed = repaintPawn(shot.fen)
+                    var how = "兵/卒换色"
+                    if (fixed == null || strictIllegalFen(fixed) != null) {
+                        // 兵换色救不了就试试「多出来的那个子换类型」—— 12:36 那局是 3 个黑马，
+                        // 换掉一个就合法了；不换的话 position 一发过去 Pikafish 就杀进程。
+                        fixed = repairOverCount(shot.fen)
+                        how = "超编子换类型"
+                    }
                     if (fixed != null && strictIllegalFen(fixed) == null) {
                         boardFen = fixed
-                        LogFile.w(TAG, "盘面违规（$illeg），兵/卒换色后合法：$fixed")
+                        LogFile.w(TAG, "盘面违规（$illeg），$how 后合法：$fixed")
                     } else {
                         badCount++
                         if (badCount >= 5) {
@@ -690,6 +941,15 @@ object AutoDriver {
                         }
                         if (info != null && info.bestMove.length >= 4) {
                             mv = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
+                            if (mv == 0) {
+                                // 引擎给了着法但我们解析不出来：几乎一定是识别出的盘面有问题
+                                // （引擎眼里的局面和我们手里的不一样，比如某格多子/少子）。
+                                LogFile.w(
+                                    TAG,
+                                    "引擎着法解析失败 bestMove=${info.bestMove} tag=$tag fen=$fen " +
+                                        "—— 盘面多半读歪了，下面会退回自研引擎"
+                                )
+                            }
                             if (mv != 0) {
                                 src = tag
                                 pvForPonder = info.pv
@@ -718,6 +978,10 @@ object AutoDriver {
                         }
                     }
                     if (mv == 0) {
+                        // 走到这里 = Pikafish 这一轮没给出可用着法。原因已经由上面的日志逐条记下
+                        // （引擎抛异常 / 进程已退出 / 没给着法 / 着法解析失败），这里再汇总一次，
+                        // 免得以后又出现「不知道为什么变回自研引擎了」。
+                        LogFile.w(TAG, "Pikafish 无可用着法，本次退回自研引擎 fen=$fen")
                         val r = try {
                             Engine(pos.clone(), ttBits = 16).think(depthFor(thinkMs) * 4, thinkMs)
                         } catch (t: Throwable) {
@@ -734,6 +998,19 @@ object AutoDriver {
                                 r.depth,
                                 "自研"
                             )
+                        }
+                    }
+                    // 长将规避：引擎自己的重复检测要么当和棋、要么残局深度不够看不见，
+                    // 所以这里再判一次 —— 我方连续将军把局面走回老地方是犯规，改用次优着法。
+                    if (mv != 0 && wouldPerpetualCheck(pos, mv, mine)) {
+                        LogFile.w(TAG, "长将规避：${Notation.ucci(mv)} 会让我方连续将军回到出现过的局面，换一招")
+                        val alt = pickNonPerpetual(ctx, fen, thinkMs, wantDepth, pos, mine, mv)
+                        if (alt != 0) {
+                            mv = alt
+                            src = "$src+避长将"
+                            LogFile.w(TAG, "长将规避：改走 ${Notation.ucci(alt)}")
+                        } else {
+                            LogFile.w(TAG, "长将规避：前三名都在长将，照原招走（会犯规）")
                         }
                     }
                     val move = mv
@@ -755,12 +1032,12 @@ object AutoDriver {
                             // 出招前再读一次屏：思考这几秒里棋盘可能已经变了
                             // （识别读到的是动画帧/残影，对手其实已经走完）。宁可多花 0.3 秒重读，
                             // 也不能照着过期盘面落子 —— 「马都跳走了他还照着老盘面下」就是这么来的。
-                            val tplNow = tpl
-                            if (tplNow == null) {
+                            val ctxNow2 = ctxRef
+                            if (ctxNow2 == null) {
                                 later(pollMs) { step() }
                             } else {
                                 fun again() {
-                                    AutoReader.readOnce(tplNow) { shot2, _ ->
+                                    AutoReader.readOnce(ctxNow2) { shot2, _ ->
                                         main.post {
                                             if (!running || g != gen) return@post
                                             val f2 = shot2?.fen?.substringBefore(' ')
@@ -781,8 +1058,20 @@ object AutoDriver {
                                                 return@post
                                             }
                                             recheckRetry = 0
-                                            if (f2 != shot.fen.substringBefore(' ')) {
-                                                LogFile.w(TAG, "出招前复查：盘面已变（读到 $f2，原 ${shot.fen}），放弃这手重读")
+                                            val f1 = shot.fen.substringBefore(' ')
+                                            if (f2 != f1) {
+                                                // 盘面只会因一步合法着法而变，而一步着法至少动两格
+                                                // （起点腾空 + 终点落子）。所以「只差一格」或「差的全是
+                                                // 同色非空换子」一定是识别噪声，不是对手走了。
+                                                // 实测 17:30：光圈格（刚落子那格）在 N/R 之间来回抖，
+                                                // 两种读法都满足兵种上限，于是无限「盘面变了，重读」。
+                                                val noise = restoreToBase(f1, f2)
+                                                if (noise != null) {
+                                                    LogFile.w(TAG, "出招前复查：差异是识别噪声（${diffCells(f1, f2)}），沿用原盘面照走")
+                                                    play(shot, move, from, pvOut)
+                                                    return@post
+                                                }
+                                                LogFile.w(TAG, "出招前复查：盘面已变（读到 $f2，原 $f1），放弃这手重读")
                                                 status("盘面变了，重读")
                                                 later(300L) { step() }
                                                 return@post
@@ -812,8 +1101,8 @@ object AutoDriver {
      */
     private fun finishGame() {
         LogFile.w(TAG, "本局结束，停止自动（下一局由用户自己开）")
-        // 结算页的「再来一局」就在屏幕中下部，浮窗停在那儿会压住它，挪到上方去
-        FloatHost.moveToTop()
+        // 浮窗**不挪也不藏**：用户 16:20 明确要求位置由他自己摆。这里已经不自动点
+        // 「再来一局」了，面板压着那个按钮没有功能影响，挪走反而会把用户摆好的位置顶掉。
         stop()
         status("本局结束，已停自动。自己开下一局后再点「自动」")
         HintBus.plain("本局结束，已停自动")
@@ -971,6 +1260,10 @@ object AutoDriver {
         status("连续几次没进展，看看是不是结算页")
         // 浮窗常常正压在「再来一局」上（实测被遮住后绿采样只剩 90px 跨度），先藏起来再截
         FloatHost.forceHide()
+        // 兜底：grabBitmap 的回调可能永远不来（ColorOS 上 takeScreenshot 会永久阻塞），
+        // 那 forceShow() 就永远跑不到，浮窗从此消失 —— 13:56 实测过一回。
+        // 所以不管回调来不来，1.5 秒后无条件放回。
+        main.postDelayed({ FloatHost.forceShow() }, 1500L)
         // 藏起来要等一帧真正合成完，立刻截还是会拍到浮窗（实测）
         main.postDelayed({ AutoReader.grabBitmap { bmp ->
             main.post {
@@ -1021,6 +1314,29 @@ object AutoDriver {
         return out
     }
 
+    /** boardCells 的逆运算：把 10x9 的格子数组写回 FEN 盘面段 */
+    private fun cellsToFen(b: Array<Array<Char?>>): String? {
+        val sb = StringBuilder()
+        for (r in 0 until 10) {
+            if (r > 0) sb.append('/')
+            var empty = 0
+            for (f in 0 until 9) {
+                val c = b[r][f]
+                if (c == null) {
+                    empty++
+                } else {
+                    if (empty > 0) {
+                        sb.append(empty)
+                        empty = 0
+                    }
+                    sb.append(c)
+                }
+            }
+            if (empty > 0) sb.append(empty)
+        }
+        return sb.toString()
+    }
+
     private fun inPalace(r: Int, f: Int, red: Boolean): Boolean =
         f in 3..5 && (if (red) r in 7..9 else r in 0..2)
 
@@ -1063,21 +1379,94 @@ object AutoDriver {
         val b = boardCells(fen) ?: return "棋盘编码不对"
         var kR = 0
         var kB = 0
+        // 子力计数：[0]=红 [1]=黑，下标 0车 1马 2象 3士 4炮 5兵。
+        // 位置检查抓不到「多了一个马」这一类，而 Pikafish 的 NNUE ValidBB 会因为它直接杀进程
+        // —— 12:36 那局实测：读出 3 个黑马，position 一发过去进程就退，日志里只留下一句
+        // 「Pikafish 进程退出」，然后静默退回自研 d6。必须数个数。
+        val cnt = Array(2) { IntArray(6) }
         for (r in 0 until 10) for (f in 0 until 9) {
             val c = b[r][f] ?: continue
             val red = c.isUpperCase()
+            val s = if (red) 0 else 1
             when (c.uppercaseChar()) {
                 'K' -> {
                     if (red) kR++ else kB++
                     if (!inPalace(r, f, red)) return "帅/将在九宫外"
                 }
-                'A' -> if (!onAdvisorPoint(r, f, red)) return "士/仕不在九宫角"
-                'B' -> if (!onElephantPoint(r, f, red)) return "相/象不在田字"
-                'P' -> if (!onPawnPoint(r, f, red)) return "兵/卒位置非法"
+                'A' -> {
+                    if (!onAdvisorPoint(r, f, red)) return "士/仕不在九宫角"
+                    cnt[s][3]++
+                }
+                'B' -> {
+                    if (!onElephantPoint(r, f, red)) return "相/象不在田字"
+                    cnt[s][2]++
+                }
+                'P' -> {
+                    if (!onPawnPoint(r, f, red)) return "兵/卒位置非法"
+                    cnt[s][5]++
+                }
+                'R' -> cnt[s][0]++
+                'N' -> cnt[s][1]++
+                'C' -> cnt[s][4]++
                 else -> {}
             }
         }
         if (kR != 1 || kB != 1) return "帅/将数量不对"
+        val cap = intArrayOf(2, 2, 2, 2, 2, 5)
+        val nm = arrayOf("车", "马", "象", "士", "炮", "兵")
+        for (s in 0..1) for (i in 0..5) {
+            if (cnt[s][i] > cap[i]) {
+                return (if (s == 0) "红" else "黑") + nm[i] + "数=" + cnt[s][i] + " 超上限"
+            }
+        }
+        return null
+    }
+
+    /**
+     * 把一个不合法的盘面修成合法的：先试兵/卒换色，再试超编子换类型。
+     * 都修不好返回 null（上层重读）。
+     */
+    private fun legalize(fen: String): String? {
+        val a = repaintPawn(fen)
+        if (a != null && strictIllegalFen(a) == null) return a
+        val b = repairOverCount(fen)
+        if (b != null && strictIllegalFen(b) == null) return b
+        return null
+    }
+
+    /**
+     * 修「某一方某个子多了一个」：多出来的那个子一定是把别的子读错了。
+     * 把那种子逐个换成同色的其它类型试一遍，挑第一个让整盘合法的。
+     * 换不出合法的就返回 null，交给上层重读。
+     */
+    private fun repairOverCount(fen: String): String? {
+        val b = boardCells(fen) ?: return null
+        val order = "RNBACP"
+        val cap = intArrayOf(2, 2, 2, 2, 2, 5)
+        // 先数出超编的是哪一方的哪种子
+        val cnt = Array(2) { IntArray(6) }
+        for (r in 0 until 10) for (f in 0 until 9) {
+            val c = b[r][f] ?: continue
+            val s = if (c.isUpperCase()) 0 else 1
+            val i = order.indexOf(c.uppercaseChar())
+            if (i >= 0) cnt[s][i]++
+        }
+        for (s in 0..1) for (i in 0..5) {
+            if (cnt[s][i] <= cap[i]) continue
+            val over = order[i]
+            for (r in 0 until 10) for (f in 0 until 9) {
+                val c = b[r][f] ?: continue
+                if ((c.isUpperCase()) != (s == 0)) continue
+                if (c.uppercaseChar() != over) continue
+                for (alt in order) {
+                    if (alt == over) continue
+                    val nb = Array(10) { row -> b[row].copyOf() }
+                    nb[r][f] = if (s == 0) alt else alt.lowercaseChar()
+                    val cand = cellsToFen(nb) ?: continue
+                    if (strictIllegalFen(cand) == null) return cand
+                }
+            }
+        }
         return null
     }
 
@@ -1147,54 +1536,10 @@ object AutoDriver {
         }
     }
 
-    /**
-     * 按计时器判定轮到谁：1=我方回合，-1=对手回合，0=看不出来。
-     *
-     * 我方计时器在走 → 一定是我方回合；我方计时器停着 → 一定不是。
-     * 两条都看不出来（这一局还没见过计时器跳字 / 那一栏被挡住）就返回 0，交给老逻辑。
-     * 连续 2 次读屏给出同样结论才算数：计时器一秒跳一次，读屏间隔 0.3~1.3 秒，
-     * 单次采样可能正好落在两次跳字之间。
-     */
-    private fun clockTurn(mine: Int): Int {
-        val myMoving = if (mine == Pc.RED) AutoReader.redClockMoving else AutoReader.blackClockMoving
-        val mySeen = if (mine == Pc.RED) AutoReader.redClockSeen else AutoReader.blackClockSeen
-        val oppMoving = if (mine == Pc.RED) AutoReader.blackClockMoving else AutoReader.redClockMoving
-        val oppSeen = if (mine == Pc.RED) AutoReader.blackClockSeen else AutoReader.redClockSeen
-        val v = when {
-            mySeen && myMoving -> 1
-            mySeen && !myMoving -> -1
-            oppSeen && oppMoving -> -1
-            oppSeen && !oppMoving -> 1
-            else -> 0
-        }
-        if (v == 0) {
-            clockRun = 0
-            clockLast = 0
-            return 0
-        }
-        if (v == clockLast) clockRun++ else {
-            clockLast = v
-            clockRun = 1
-        }
-        return if (clockRun >= 2) v else 0
-    }
-
     private fun play(shot: AutoReader.Shot, mv: Int, src: String = "", pv: List<String> = emptyList()) {
         val from = mv shr 8
         val to = mv and 255
         val before = shot.fen
-        // 计时器闸门：不是我方回合一律不许落子。这是防「连走两步」的最后一道独立防线 ——
-        // 差分和光圈都可能因为动画/漏拍骗我们，计时器不会。
-        // 连着拦 4 次就放行：万一这个模式压根不显示计时器，不能把自己锁死。
-        if (clockVerdict < 0 && clockBlock < 4) {
-            clockBlock++
-            LogFile.w(TAG, "计时器判定不是我方回合（第 $clockBlock 次），放弃这手继续等")
-            status("等对手走（计时器）")
-            try { Ponder.abort() } catch (t: Throwable) {}
-            later(pollMs) { step() }
-            return
-        }
-        if (clockVerdict < 0) LogFile.w(TAG, "计时器连续 4 次都判不是我方回合，不再拦（信号可能不可靠）")
         // 自己先把这步走一遍，得到「走完应该长什么样」的盘面。
         // 不能等复查时读到的盘面当基准 —— 对手回得太快（单机 AI 常常 1 秒内就应招），
         // 会把对手走完的盘面当成基准，之后永远等不到变化，直接卡死（踩过一次）。
@@ -1262,8 +1607,8 @@ object AutoDriver {
 
     private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
         if (!running) return
-        val t = tpl ?: return
-        AutoReader.readOnce(t) { shot, _ ->
+        val ctxV = ctxRef ?: return
+        AutoReader.readOnce(ctxV) { shot, _ ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
@@ -1276,35 +1621,61 @@ object AutoDriver {
                     fen == null -> later(900L) { verify(before, expected, afterMyMove, knownReply) }
                     fen == expected -> {
                         applied++
+                        AutoPlayer.resetTapGap()
+                        // 走成了：从现在起必须先看到对手的应招才允许再走（防连走两步的硬闸门）
+                        needOppMove = true
+                        needOppSince = System.currentTimeMillis()
                         transitRetry = 0
                         lastFen = expected
                         if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
                         retry = 0
                         noEffectFlip = 0
+                        noEffectAt = 0L
+                        noEffectFen = ""
                         waitSince = 0L
                         status("走成了，等对手")
                         startPonder(afterMyMove, knownReply)
                         later(pollMs) { step() }
                     }
                     fen == before -> {
+                        // 用户实测的不变量（13:51）：**只要真轮到我们走，点击从来不会没生效。**
+                        // 所以「点了没生效」不是「点击被吞」，而是「其实还没轮到我方」的硬证据。
+                        // 13:44 那局就是这么死的：同一手重试 3 次（还把 tapGap 一路加到 860~980ms），
+                        // 然后被「8 帧没进展」看门狗抢先判成结算页，而真正的翻转逻辑（retry>=5）
+                        // 根本没跑到；更糟的是这里原本还有 `lastFen = ""`，把基准清掉了，
+                        // 下一帧只能走「无基准 + 光圈/计时器兜底」，而计时器正好在骗人。
+                        //
+                        // 现在：第一次没生效就翻轮次、不重试、**保留基准**（盘面没变，基准仍正确）。
+                        if (lastMine >= 0) {
+                            val wasMine = lastMine
+                            turnFor = 1 - wasMine
+                            retry = 0
+                            noEffectFlip++
+                            // r27：记下翻转时刻和基准，给「等对手走」分支留翻回来的口。
+                            noEffectAt = System.currentTimeMillis()
+                            noEffectFen = before
+                            waitSince = 0L
+                            needOppMove = false
+                            needOppSince = 0L
+                            LogFile.w(
+                                TAG,
+                                "这一手点了没生效 —— 按实测规律这就是「还没轮到我方」，" +
+                                    "翻转为等${sideName(turnFor)}方（原判${sideName(wasMine)}方，第 $noEffectFlip 次），" +
+                                    "基准保留=$before 不重试"
+                            )
+                            status("点了没生效，应该还没轮到我方，等对手")
+                            later(pollMs) { step() }
+                            return@post
+                        }
+                        // 极少数：不知道自己执哪一方（lastMine 未知）时没法翻轮次，才走老路重试。
                         retry++
-                        lastFen = ""
+                        AutoPlayer.widenTapGap()
                         // 兜底：结算页不一定会被判成「将死」（比如对手赢、认输、超时），
                         // 这时点击落在结算页上什么也不会发生，盘面永远不变。
                         // 实测 12:56 就这样空转了一分多钟，反复推同一手 i9g9。
                         if (retry >= 5) {
                             retry = 0
-                            // 点了三次都没反应，先怀疑「其实还没轮到我方」，翻一次轮次再等；
-                            // 翻过两次还是不动，才认定是结算页/对局结束。
-                            if (noEffectFlip < 2 && lastMine >= 0) {
-                                noEffectFlip++
-                                turnFor = 1 - lastMine
-                                LogFile.w(TAG, "点击无效，翻转轮次为${sideName(turnFor)}方（第 $noEffectFlip 次）")
-                                status("这一手点了没反应，可能还没轮到我方，先等一轮")
-                                later(pollMs) { step() }
-                                return@post
-                            }
-                            status("同一手连续 3 次没生效，多半对局已结束")
+                            status("同一手连续 5 次没生效，多半对局已结束")
                             finishGame()
                             return@post
                         }
@@ -1450,6 +1821,29 @@ object AutoDriver {
         }
         if (fixed == 0) return null
         return boardToFen(y, curFen.substringAfter(' ', ""))
+    }
+
+    /**
+     * 判「这一帧的差异全部来自识别」：还原后正好等于基准（说明对手根本没走）。
+     * 只在两种情况下成立：
+     *  - 差异正好 1 格（不管同色不同色、有子没子）—— 单格误读；
+     *  - 差异多格，但**每一格**都是「同色、非空」的换子 —— 同一方的子不会凭空多/少/叠。
+     * 返回基准盘面（带读到那一侧的走子方后缀），不成立返回 null。
+     */
+    private fun restoreToBase(prevFen: String, curFen: String): String? {
+        val x = fenBoard(prevFen)
+        val y = fenBoard(curFen)
+        if (x.size != 90 || y.size != 90) return null
+        var nd = 0
+        var allSameColor = true
+        for (i in 0 until 90) {
+            if (x[i] == y[i]) continue
+            nd++
+            if (x[i] == ' ' || y[i] == ' ' || x[i].isUpperCase() != y[i].isUpperCase()) allSameColor = false
+        }
+        if (nd == 0) return null
+        if (nd != 1 && !allSameColor) return null
+        return prevFen
     }
 
     /** 90 格写回 FEN；tail 是「走子方 - - 0 1」那一截，没有就不补（读屏给的 FEN 只有盘面） */
@@ -1656,7 +2050,7 @@ object AutoDriver {
      * JJ 拒收，连点 3 次就误判「本局结束」（2026-12-05 实测踩到）。
      * 归一化时记下的 `flipped` 才是唯一可靠的信号：翻转了就是执黑。
      */
-    fun sideOf(g: BoardVision.Grid?): Int = if (g != null && g.flipped) Pc.BLACK else Pc.RED
+    fun sideOf(g: BoardGrid?): Int = if (g != null && g.flipped) Pc.BLACK else Pc.RED
 
     /**
      * 兜底：没有网格信息时按帅/将位置猜（底部就是我方）。

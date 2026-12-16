@@ -18,18 +18,15 @@ object Reason {
         val reasons: List<String>
     )
 
+    /**
+     * 评分的一句话总结。口径统一走 [EvalText] —— 以前这里自带一套
+     * 「红方大优/占优/均势」的阈值，和浮窗那一行不一致（这里没有「稍优」档、边界是 100/400，
+     * 浮窗那边是 30/100/250/600），同一个局面两处说法不同。
+     */
     fun scoreText(redScore: Int): String {
         if (redScore > Engine.MATE - 1000) return "红方有杀"
         if (redScore < -Engine.MATE + 1000) return "黑方有杀"
-        val v = redScore / 100.0
-        val s = String.format("%+.1f", v)
-        return when {
-            redScore > 400 -> "红方大优 ($s)"
-            redScore > 100 -> "红方占优 ($s)"
-            redScore > -100 -> "均势 ($s)"
-            redScore > -400 -> "黑方占优 ($s)"
-            else -> "黑方大优 ($s)"
-        }
+        return EvalText.verdict(redScore) + "（" + EvalText.scoreText(redScore) + "）"
     }
 
     /** 我方棋子落在 to 之后，这颗子正在威胁哪些敌子 */

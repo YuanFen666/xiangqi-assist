@@ -97,7 +97,16 @@ class Engine(private val pos: Position, ttBits: Int = 18) {
         if ((++nodes and 511L) == 0L && System.currentTimeMillis() - startTime > timeLimit) timeUp = true
         if (timeUp) return 0
         pvLen[ply] = 0
-        if (ply > 0 && pos.isRepetition()) return 0
+        if (ply > 0 && pos.isRepetition()) {
+            // 中国象棋规则：**长将判负**，不是和棋。原来这里无条件 return 0，
+            // 后果是自研引擎领先时只要「一直将军」比别的分支分高就一路将下去
+            // （0 分比更差的分支好），把必胜走成犯规负。
+            //
+            // 判据：重复局面出现时如果轮到走的一方正被将军，说明「刚走完的那一方」是在将军，
+            // 也就是将军方在长将 —— 判负的是将军方，从走子方视角看是赢。
+            // 反过来，走子方被将军时它该做的是「逃」，逃回同一个局面就意味着它赢。
+            return if (pos.inCheck(pos.side)) MATE - ply else 0
+        }
         if (ply >= MAX_PLY - 4) return Eval.eval(pos)
 
         val inChk = pos.inCheck(pos.side)

@@ -1,0 +1,485 @@
+package xq.vision.jj
+
+import xq.START_FEN
+import xq.Position
+import xq.Pc
+
+/** learnBoard 的结果（字段命名固定，C/D1 依赖） */
+class JjLearnResult(
+    val learned: Boolean, val warmThreshold: Float, val templateCount: Int, val verifyDiff: Int,
+    val ok: Boolean, val isOpening: Boolean, val flipped: Boolean, val mySide: String,
+    val diffNormal: Int, val diffFlipped: Int,
+    val bottomRed: Int, val bottomBlack: Int, val topRed: Int, val topBlack: Int
+)
+
+/** classifyBoard 的结果（字段命名固定，C/D1 依赖） */
+class JjClassifyBoard(
+    val codes: IntArray, val fen: String, val redN: Int, val blkN: Int,
+    val valid: Boolean, val usable: Boolean, val occupied: Int,
+    val conf: FloatArray?, val ranked: Any?
+)
+
+/** process 的结果（字段命名固定，C/D1 依赖；不移植搜索，所以没有 suggest/score 等字段） */
+class JjProcess {
+    var grid: IntArray = IntArray(90)          // 屏幕朝向三分类（0/1/2）
+    var fen: String = ""                       // 屏幕原样 FEN（含走子方）
+    var engineFen: String = ""                 // 引擎坐标 FEN（红永远在下）
+    var moveDetected: Boolean = false
+    var mySide: String = "red"
+    var bottomRed: Int = 0
+    var bottomBlack: Int = 0
+    var stable: Boolean = false
+    var recognized: Boolean = false
+    var codesValid: Boolean = false
+    var codesSettled: Boolean = false
+    var move: String = ""
+    var moveChinese: String = ""
+    var conf90: FloatArray? = null
+    var pipOverlap: Int = 0
+    var hiddenCells: Int = 0
+    var sideToMove: String = ""
+}
+
+/**
+ * 视觉管线 glue —— 逐行移植自 vendor/jjcheat/tools/bundle.js 的
+ * setCorners / reset / learnBoard / classifyBoard / debugSample / process / gridPoints。
+ * 不移植搜索（BOOK / ENG / analyzeTop / analyzeFen / forceSetFen / fenToGrid 等）。
+ */
+class JjEngine {
+
+    var flipped: Boolean = false
+    var mySide: String = "red"
+    var lastBoardFen: String = ""
+    var lastRawFen: String = ""
+
+    private var recognizer: JjRecognizer? = null
+    private var tracker: JjTracker? = null
+    private var corners: FloatArray? = null        // session.corners
+
+    private var lastFen: String = ""
+    private var lastGridHash: Int = 0
+    private var gridStable: Int = 0
+    private var stableCodes: IntArray? = null
+    private var lowStreak: IntArray? = null
+    private var lowConfCount: Int = 0
+    private var lastCodesHash: Int = -1
+    private var codesStable: Int = 0
+    private var legalStreak: Int = 0
+    private var illegalStreak: Int = 0
+    private var orientVote: String? = null
+    private var orientCount: Int = 0
+    private var orientSeen: Boolean = false
+    private var lastFenUpdateTime: Long = 0L
+
+    /** 初始化 / 更新四点标定：corners = [x00,y00, x10,y10, x11,y11, x01,y01] */
+    fun setCorners(corners: FloatArray): Boolean {
+        this.corners = corners.copyOf()
+        val rec = recognizer
+        if (rec == null) {
+            recognizer = JjRecognizer(corners, true)
+        } else {
+            rec.corners = corners.copyOf()
+        }
+        return true
+    }
+
+    /** 重置到指定局面（默认开局） */
+    fun reset(fen: String? = null): String {
+        val tr = JjTracker(fen)
+        tracker = tr
+        lastFen = tr.fen
+        lastGridHash = 0
+        gridStable = 0
+        // 逐格「上一稳定值」也清掉，否则换局后残留上一局的棋子
+        stableCodes = null
+        lowStreak = null
+        lowConfCount = 0
+        // 稳定判定和朝向投票也要清，否则换一局后会被上一局的哈希/投票带偏
+        lastCodesHash = -1
+        codesStable = 0
+        legalStreak = 0
+        illegalStreak = 0
+        orientVote = null
+        orientCount = 0
+        lastBoardFen = ""
+        lastRawFen = ""
+        return tr.fen
+    }
+
+    /** 在开局局面状态下学习棋盘背景 */
+    fun learnBoard(px: IntArray, w: Int, h: Int): JjLearnResult {
+        val rec = recognizer ?: throw IllegalStateException("未标定")
+
+        val stats = rec.sampleAll(px, w, h, true)
+        rec.learnBackground(stats, IntArray(0))
+
+        val startMap = JjCodes.startCodes()
+
+        // 朝向判定：用「颜色分类」而不是「翻转标签再学一遍」
+        var colorCls: JjColorResult? = null
+        try {
+            colorCls = rec.classifyByColor(stats)
+        } catch (_: Exception) {
+            colorCls = null
+        }
+
+        var bRed = 0
+        var bBlk = 0
+        var tRed = 0
+        var tBlk = 0
+        if (colorCls != null) {
+            for (c in 0 until 9) {
+                val vb = colorCls.grid[9 * 9 + c]
+                if (vb == 1) bRed++ else if (vb == 2) bBlk++
+                val vt = colorCls.grid[0 * 9 + c]
+                if (vt == 1) tRed++ else if (vt == 2) tBlk++
+            }
+        }
+
+        var flippedNow = false
+        if (colorCls != null) {
+            if (bBlk > bRed + 2) {
+                flippedNow = true                    // 下排明显是黑
+            } else if (bRed > bBlk + 2) {
+                flippedNow = false                   // 下排明显是红
+            } else {
+                // 下排看不清，用上排反推
+                flippedNow = (tRed > tBlk + 2)
+            }
+        }
+        flipped = flippedNow
+
+        // 验证：用刚学到的模板识别同一帧，和标准开局比（翻转时先翻回标准坐标）
+        val clsV = rec.classify(stats)
+        val got = if (flippedNow) JjCodes.flipCodes(clsV.codes) else clsV.codes
+        val verifyDiff = JjCodes.compare(got, startMap)
+        val ok = verifyDiff <= 8
+
+        val learned = rec.bgModel != null
+        val warmTh = if (rec.bgModel != null) rec.bgModel!!.warmThreshold else -1f
+
+        return JjLearnResult(
+            learned = learned,
+            warmThreshold = warmTh,
+            templateCount = rec.templateCount,
+            verifyDiff = verifyDiff,
+            ok = ok,
+            isOpening = ok,
+            flipped = flippedNow,
+            mySide = if (flippedNow) "black" else "red",
+            diffNormal = verifyDiff,
+            diffFlipped = if (flippedNow) verifyDiff else -1,
+            bottomRed = bRed,
+            bottomBlack = bBlk,
+            topRed = tRed,
+            topBlack = tBlk
+        )
+    }
+
+    /** 调试：直接输出单帧的兵种识别结果（不走稳定性门槛、不写 session） */
+    fun classifyBoard(px: IntArray, w: Int, h: Int): JjClassifyBoard? {
+        val rec = recognizer ?: return null
+        val stats = rec.sampleAll(px, w, h, true)
+        val cls = try {
+            rec.classify(stats)
+        } catch (_: Exception) {
+            return null
+        }
+        val codes = cls.codes.copyOf()
+        var redN = 0
+        var blkN = 0
+        var occupied = 0
+        for (i in 0..89) {
+            val v = codes[i]
+            if (v == 0) continue
+            if (v in 1..7) redN++ else blkN++
+            occupied++
+        }
+        return JjClassifyBoard(
+            codes = codes,
+            fen = JjCodes.codesToBoardFen(codes),
+            redN = redN,
+            blkN = blkN,
+            valid = JjCodes.validateCodes(codes),
+            usable = JjCodes.codesUsable(codes),
+            occupied = occupied,
+            conf = rec.lastConf?.copyOf(),
+            ranked = rec.lastRanked
+        )
+    }
+
+    /** 调试：输出 90 个格子的原始特征 [i, inkR, warmR, redInkR, darkInkR, redR, skipped] */
+    fun debugSample(px: IntArray, w: Int, h: Int): Array<Array<Float>> {
+        val rec = recognizer ?: return emptyArray()
+        val stats = rec.sampleAll(px, w, h, true)
+        val out = Array(90) { i ->
+            val s = stats[i]
+            arrayOf(
+                i.toFloat(),
+                r3(s.inkR),
+                r3(s.warmR),
+                r3(s.redInkR),
+                r3(s.darkInkR),
+                r3(s.redR),
+                s.skipped.toFloat()
+            )
+        }
+        return out
+    }
+
+    /** JS: Math.round(v * 1000) / 1000 */
+    private fun r3(v: Float): Float = (Math.round(v.toDouble() * 1000.0) / 1000.0).toFloat()
+
+    /** 主流程：喂一帧 ARGB 像素，返回识别结果（不移植搜索） */
+    fun process(
+        px: IntArray, w: Int, h: Int,
+        live: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): JjProcess {
+        val rec = recognizer ?: throw IllegalStateException("未标定")
+        if (tracker == null) reset()
+        val tr = tracker!!
+
+        // 模板匹配需要 patch，所以这里必须采
+        val stats = rec.sampleAll(px, w, h, true)
+        val cls = rec.classify(stats)
+
+        // ★ 逐格置信度 + 保留上一稳定值
+        val LOWCONF = 0.55f
+        val liveMode = live
+        val prevCodes = stableCodes
+        val mergedCodes = IntArray(90)
+        var lowConfCountNow = 0
+        for (sm in 0..89) {
+            // ★ 被浮窗盖住的格子：整格作废，保留上一帧的值
+            val occ = rec.occluded
+            if (occ != null && occ[sm]) {
+                mergedCodes[sm] = if (prevCodes != null) prevCodes[sm] else 0
+                if (lowStreak == null) lowStreak = IntArray(90)
+                lowStreak!![sm] = 0
+                continue
+            }
+            val raw = if (cls.codes.size > sm) cls.codes[sm] else 0
+            val conf = if (cls.conf.size > sm) cls.conf[sm] else 1f
+            if (liveMode) {
+                mergedCodes[sm] = raw
+                continue
+            }
+            val st = stats[sm]
+            val warm = st.warmR
+            val okCell: Boolean = if (raw == 0) {
+                // 判空：暖色占比确实很低才可信
+                warm < 0.12f
+            } else {
+                conf >= LOWCONF
+            }
+            if (!okCell) lowConfCountNow++
+            if (okCell || prevCodes == null) {
+                mergedCodes[sm] = raw
+                if (lowStreak == null) lowStreak = IntArray(90)
+                lowStreak!![sm] = 0
+            } else {
+                if (lowStreak == null) lowStreak = IntArray(90)
+                val streak = lowStreak!![sm] + 1
+                lowStreak!![sm] = streak
+                if (streak >= 8) {
+                    // 连续 8 帧都不确定，就接受新值，免得永远卡在旧局面上
+                    mergedCodes[sm] = raw
+                    lowStreak!![sm] = 0
+                } else {
+                    mergedCodes[sm] = prevCodes[sm]
+                }
+            }
+        }
+        cls.codes = mergedCodes
+        lowConfCount = lowConfCountNow
+
+        // 画面翻转时（用户执黑）翻回标准坐标，引擎内部一律「红在下」；朝向每帧重判
+        detectOrientation(mergedCodes)
+
+        val grid = if (flipped) JjCodes.flipGrid(cls.grid) else cls.grid
+
+        // ★ 我执红还是执黑：由画面朝向决定（黑在下 = 我执黑，红在下 = 我执红）
+        val mySideDetected = if (flipped) "black" else "red"
+        val bottomRed = if (mySideDetected == "red") 1 else 0
+        val bottomBlack = if (mySideDetected == "black") 1 else 0
+
+        // ★ 画面稳定性检测
+        var gridHash = 0
+        for (gi in 0..89) {
+            gridHash = gridHash * 31 + grid[gi]
+        }
+        if (lastGridHash == gridHash) {
+            gridStable = gridStable + 1
+        } else {
+            gridStable = 0
+            lastGridHash = gridHash
+        }
+        val isStable = gridStable >= 1
+
+        val out = JjProcess()
+        out.grid = grid.copyOf()
+        out.fen = tr.fen
+        out.moveDetected = false
+        out.mySide = mySideDetected
+        out.bottomRed = bottomRed
+        out.bottomBlack = bottomBlack
+        out.stable = isStable
+        // 浮窗盖住了几格（浮窗自带洋红边框，引擎按边框算出来的，不是猜颜色）
+        out.pipOverlap = rec.occludedCount
+        out.hiddenCells = rec.occludedCount
+
+        // ★ 主路径：直接把识别出的兵种组回 FEN
+        var directFen: String? = null
+        var codesOk = false
+        var codesHash = 0
+        for (ci in 0..89) {
+            codesHash = codesHash * 31 + cls.codes[ci]
+        }
+        if (lastCodesHash == codesHash) {
+            codesStable = codesStable + 1
+        } else {
+            codesStable = 0
+            lastCodesHash = codesHash
+        }
+        // 要求连续 3 帧识别结果完全一致才认为局面定下来了（live 模式直接算稳定）
+        val codesSettled = if (liveMode) true else (codesStable >= 2)
+
+        // 第一帧只要认出来就直接落地
+        val firstLatch = lastBoardFen.isEmpty()
+        // ★ 合法性闸门
+        val legalNow = JjCodes.codesLegal(if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes)
+        if (!legalNow) {
+            legalStreak = 0
+            illegalStreak = illegalStreak + 1
+            // 连续 12 帧都不合法 → 清掉旧局面，让下一帧合法识别重新落地
+            if (illegalStreak > 12) {
+                lastBoardFen = ""
+                lastRawFen = ""
+                illegalStreak = 0
+            }
+        } else {
+            illegalStreak = 0
+            legalStreak = legalStreak + 1
+        }
+
+        if (legalNow && (firstLatch || codesSettled) && JjCodes.codesUsable(cls.codes)) {
+            // 两套 FEN：rawFen = 屏幕原样（给浮窗）；boardFen = 引擎内部坐标（红永远在下）
+            val rawFen = JjCodes.codesToBoardFen(cls.codes)
+            val engCodes = if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes
+            val boardFen = JjCodes.codesToBoardFen(engCodes)
+            // 局面更新限流：最多每 700ms 换一次。实时模式不限流。
+            val canUpdate = liveMode || lastFenUpdateTime == 0L || (nowMs - lastFenUpdateTime > 700)
+
+            lastRawFen = rawFen
+
+            if (boardFen != lastBoardFen && canUpdate) {
+                lastBoardFen = boardFen
+                lastFenUpdateTime = nowMs
+                out.moveDetected = true
+                stableCodes = mergedCodes.copyOf()
+            } else if (lastBoardFen.isEmpty()) {
+                // 第一次进来先落地，不占用限流
+                lastBoardFen = boardFen
+                lastFenUpdateTime = nowMs
+                out.moveDetected = true
+                stableCodes = mergedCodes.copyOf()
+            }
+            // 局面没变也要更新「上一稳定值」，这样高置信度的格子能持续收敛
+            if (stableCodes == null) stableCodes = mergedCodes.copyOf()
+            codesOk = true
+
+            // FEN 的走子方一律取「我方」
+            val sideChar = if (mySideDetected == "red") "w" else "b"
+            directFen = "$lastBoardFen $sideChar - - 0 1"
+            // 浮窗显示用「屏幕原样」的 FEN；算棋用 directFen（内部坐标，红永远在下）
+            out.fen = "${lastRawFen.ifEmpty { lastBoardFen }} $sideChar - - 0 1"
+            out.recognized = true
+            out.conf90 = rec.lastConf?.copyOf()
+            out.engineFen = directFen
+            out.sideToMove = mySideDetected
+            try {
+                tr.setFen(directFen)
+            } catch (_: Exception) {
+            }
+        } else {
+            // 还在等识别稳定，沿用上一次的结论
+            out.fen = if (lastRawFen.isNotEmpty()) lastRawFen else lastBoardFen
+            out.recognized = out.fen.isNotEmpty()
+            if (isStable) {
+                val mv2 = tr.tryAdvance(grid, 1)
+                if (mv2 != null && !mv2.fail) {
+                    out.moveDetected = true
+                    out.move = mv2.ucci
+                    out.moveChinese = mv2.chinese
+                }
+            }
+        }
+        out.codesValid = codesOk
+        out.codesSettled = codesSettled
+
+        // 搜索部分不移植；只保留 session.lastFen 的维护（不影响识别输出）
+        lastFen = directFen ?: tr.fen
+
+        return out
+    }
+
+    /** 朝向投票：用「走不出自己半场」的棋子投票（对应 bundle.js process 内的 detectOrientation） */
+    private fun detectOrientation(codes: IntArray) {
+        var s = 0
+        for (i in 0..89) {
+            val c = codes[i]
+            if (c == 0) continue
+            val row = i / 9
+            when (c) {
+                1 -> s += if (row >= 5) 6 else -6          // 红帅在下方 → 画面正常
+                8 -> s += if (row <= 4) 6 else -6          // 黑将在上方 → 画面正常
+                2 -> s += if (row >= 5) 2 else -2          // 红仕只能在下方九宫
+                9 -> s += if (row <= 4) 2 else -2
+                3 -> s += if (row >= 5) 1 else -1          // 红相过不了河
+                10 -> s += if (row <= 4) 1 else -1
+            }
+        }
+        var vote: String? = null
+        if (s >= 3) vote = "red"            // 红在下 → 我执红
+        else if (s <= -3) vote = "black"    // 红在上 → 我执黑
+        if (vote == null) {
+            // 将帅都没认出来时，退回老办法（底两行颜色），聊胜于无
+            var r2 = 0
+            var b2 = 0
+            for (rr in 8..9) {
+                for (cc in 0 until 9) {
+                    val code2 = codes[rr * 9 + cc]
+                    if (code2 in 1..7) r2++ else if (code2 >= 8) b2++
+                }
+            }
+            if (b2 >= r2 + 3) vote = "black"
+            else if (r2 >= b2 + 3) vote = "red"
+            if (vote == null) return
+        }
+        if (vote == orientVote) {
+            orientCount = orientCount + 1
+        } else {
+            orientVote = vote
+            orientCount = 1
+        }
+        if (!orientSeen || orientCount >= 2) {
+            orientSeen = true
+            flipped = (vote == "black")
+        }
+    }
+
+    /** 棋盘 → 每个交叉点在该帧中的像素坐标（180 个 float）；未标定时返回 FloatArray(0) */
+    fun gridPoints(): FloatArray {
+        val rec = recognizer ?: return FloatArray(0)
+        return rec.gridPoints().copyOf()
+    }
+
+    /** 透传给 recognizer.occluded / occludedCount */
+    fun setOccluded(mask: BooleanArray?) {
+        val rec = recognizer ?: return
+        val m = mask?.copyOf()
+        rec.occluded = m
+        rec.occludedCount = if (m == null) 0 else m.count { it }
+    }
+}
