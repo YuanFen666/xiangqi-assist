@@ -56,6 +56,12 @@ class JjEngine {
     private var tracker: JjTracker? = null
     private var corners: FloatArray? = null        // session.corners
 
+    /** 本机学到的模板持久化文件（JjVision 设置）；识别器建好/重建时自动加载 */
+    private var learnedFile: java.io.File? = null
+
+    /** 合法性格子超限时强制重采样的兜底开关（默认开；金标准校验按 Node 原版行为跑，设为 false） */
+    var legalityFixEnabled: Boolean = true
+
     private var lastFen: String = ""
     private var lastGridHash: Int = 0
     private var gridStable: Int = 0
@@ -76,12 +82,33 @@ class JjEngine {
         this.corners = corners.copyOf()
         val rec = recognizer
         if (rec == null) {
-            recognizer = JjRecognizer(corners, true)
+            val nr = JjRecognizer(corners, true)
+            learnedFile?.let { f -> try { nr.loadLearned(f) } catch (_: Throwable) {} }
+            recognizer = nr
         } else {
             rec.corners = corners.copyOf()
         }
         return true
     }
+
+    /**
+     * 模板持久化：告诉引擎本机模板文件在哪并立刻尝试加载（识别器还没建就等 setCorners 时再加载）。
+     * 返回这次加载到的模板条数（0 = 文件不存在或损坏）。
+     */
+    fun attachLearnedTemplates(file: java.io.File): Int {
+        learnedFile = file
+        val rec = recognizer ?: return 0
+        return try { rec.loadLearned(file) } catch (_: Throwable) { 0 }
+    }
+
+    /** 把本机学到的模板写盘；没学过 / 写失败返回 false。 */
+    fun saveLearnedTemplates(file: java.io.File? = null): Boolean {
+        val f = file ?: learnedFile ?: return false
+        return try { recognizer?.saveLearned(f) ?: false } catch (_: Throwable) { false }
+    }
+
+    /** 当前识别器实际在用的模板总数（内置 + 本机学到的）。 */
+    val templateCount: Int get() = recognizer?.templateCount ?: 0
 
     /** 重置到指定局面（默认开局） */
     fun reset(fen: String? = null): String {
@@ -150,7 +177,13 @@ class JjEngine {
         flipped = flippedNow
 
         // 验证：用刚学到的模板识别同一帧，和标准开局比（翻转时先翻回标准坐标）
-        val clsV = rec.classify(stats)
+        var clsV = rec.classify(stats)
+        if (legalityFixEnabled && !JjCodes.codesLegal(clsV.codes)) {
+            val bad = JjCodes.overLimitSquares(clsV.codes)
+            if (bad.isNotEmpty() && rec.forceRefineCells(stats, bad, px, w, h) > 0) {
+                clsV = rec.classify(stats)
+            }
+        }
         val got = if (flippedNow) JjCodes.flipCodes(clsV.codes) else clsV.codes
         val verifyDiff = JjCodes.compare(got, startMap)
         val ok = verifyDiff <= 8
@@ -249,7 +282,17 @@ class JjEngine {
 
         // 模板匹配需要 patch，所以这里必须采
         val stats = rec.sampleAll(px, w, h, true)
-        val cls = rec.classify(stats)
+        var cls = rec.classify(stats)
+        // 合法性兜底：识别结果违反兵种数量上限时，对超限格子强制偏移/缩放重采样再判一次
+        if (legalityFixEnabled) {
+            for (pass in 0 until 2) {
+                if (JjCodes.codesLegal(cls.codes)) break
+                val bad = JjCodes.overLimitSquares(cls.codes)
+                if (bad.isEmpty()) break
+                if (rec.forceRefineCells(stats, bad, px, w, h) <= 0) break
+                cls = rec.classify(stats)
+            }
+        }
 
         // ★ 逐格置信度 + 保留上一稳定值
         val LOWCONF = 0.55f

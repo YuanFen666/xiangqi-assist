@@ -19,6 +19,7 @@ object JjVision {
     private const val KEY = "jj_corners"
     private const val KEY_VER = "jj_ver"
     private const val VER = 10
+    private const val TPL_FILE = "jj_templates.bin"
 
     private val lock = Any()
     private val engineLock = Any()
@@ -26,6 +27,7 @@ object JjVision {
 
     @Volatile private var appCtx: Context? = null
     @Volatile private var corners: FloatArray? = null
+    @Volatile private var tplLoaded = false
 
     /** 主线程可调；幂等。 */
     fun attach(ctx: Context) {
@@ -34,7 +36,20 @@ object JjVision {
             if (appCtx === app && corners != null) return
             appCtx = app
             migrateOldCorners(app)
+            if (!tplLoaded) loadTemplatesLocked(app)
             if (corners == null) loadLocked(app)
+            android.util.Log.i(TAG, "模板就绪 共 " + engine.templateCount + " 条")
+        }
+    }
+
+    /** 启动时读回上次「学开局」存下的本机模板；没有就继续用内置模板。 */
+    private fun loadTemplatesLocked(app: Context) {
+        tplLoaded = true
+        try {
+            val n = synchronized(engineLock) { engine.attachLearnedTemplates(java.io.File(app.filesDir, TPL_FILE)) }
+            android.util.Log.i(TAG, "本机模板加载 " + n + " 条，当前共 " + engine.templateCount)
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "load templates failed: ${e.message}")
         }
     }
 
@@ -114,6 +129,7 @@ object JjVision {
             corners = copy
             val app = appCtx
             if (app != null) {
+                if (!tplLoaded) loadTemplatesLocked(app)
                 try {
                     app.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
                         .putString(KEY, copy.joinToString(","))
@@ -181,10 +197,20 @@ object JjVision {
 
     /** D2 标定用：开局点「标定」后拿一帧调这里学模板（返回 learned/ok 等由界面判成功与否）。 */
     fun learnFrom(px: IntArray, w: Int, h: Int): JjLearnResult {
-        ensure()
+        val app = ensure()
         if (!hasCorners() || w <= 0 || h <= 0 || px.size < w * h) return failLearn()
         return try {
-            synchronized(engineLock) { engine.learnBoard(px, w, h) }
+            val r = synchronized(engineLock) { engine.learnBoard(px, w, h) }
+            // 学开局成功后把本机模板写盘：重启后直接可用，不用再摆开局点「标定」
+            if (r.ok && app != null) {
+                try {
+                    val ok = synchronized(engineLock) { engine.saveLearnedTemplates(java.io.File(app.filesDir, TPL_FILE)) }
+                    android.util.Log.i(TAG, "本机模板保存 " + ok + " 条数=" + engine.templateCount)
+                } catch (e: Throwable) {
+                    android.util.Log.w(TAG, "save templates failed: ${e.message}")
+                }
+            }
+            r
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "learnFrom failed: ${e.message}")
             failLearn()
@@ -204,27 +230,16 @@ object JjVision {
             ?: return BoardGrid(IntArray(9), IntArray(10), flipped)
         val xs = IntArray(9)
         val ys = IntArray(10)
+        // 透视棋盘：列 x 随行变、行 y 随列变，取棋盘中线（v=0.5 / u=0.5）处代表值，误差 ±5px 以内
         for (col in 0 until 9) {
             val u = col / 8.0
-            xs[col] = Math.round(bx(c, u, 0.0)).toInt()
+            xs[col] = Math.round(xq.vision.jj.JjGridMap.map(c, u, 0.5)[0]).toInt()
         }
         for (row in 0 until 10) {
             val v = row / 9.0
-            ys[row] = Math.round(by(c, 0.0, v)).toInt()
+            ys[row] = Math.round(xq.vision.jj.JjGridMap.map(c, 0.5, v)[1]).toInt()
         }
         return BoardGrid(xs, ys, flipped)
-    }
-
-    private fun bx(c: FloatArray, u: Double, v: Double): Double {
-        val x00 = c[0].toDouble(); val x10 = c[2].toDouble()
-        val x11 = c[4].toDouble(); val x01 = c[6].toDouble()
-        return x00 + (x10 - x00) * u + (x01 - x00) * v + (x00 - x10 - x11 + x01) * u * v
-    }
-
-    private fun by(c: FloatArray, u: Double, v: Double): Double {
-        val y00 = c[1].toDouble(); val y10 = c[3].toDouble()
-        val y11 = c[5].toDouble(); val y01 = c[7].toDouble()
-        return y00 + (y10 - y00) * u + (y01 - y00) * v + (y00 - y10 - y11 + y01) * u * v
     }
 
     /** 180 个 float 屏幕坐标（90 格 × (x,y)），没标定返回空。 */

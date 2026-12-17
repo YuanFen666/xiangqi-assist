@@ -14,27 +14,73 @@ object LogFile {
     @Volatile
     private var dir: java.io.File? = null
 
+    private val queue = java.util.concurrent.LinkedBlockingQueue<String>(8192)
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun init(ctx: Context) {
         try {
             dir = ctx.applicationContext.getExternalFilesDir(null)
         } catch (t: Throwable) {
             dir = null
         }
+        startWriter()
+    }
+
+    /**
+     * 日志写盘一律走后台单线程。原先在调用线程里 appendText（主线程每 3 秒一次 Watchdog + 各种状态行），
+     * 手机存储吃紧时外部存储 FUSE 的写/删会卡几十秒，主线程跟着卡死。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun startWriter() {
+        if (!started.compareAndSet(false, true)) return
+        Thread({
+            var out: java.io.FileOutputStream? = null
+            var outFile: java.io.File? = null
+            val sb = StringBuilder()
+            while (true) {
+                try {
+                    val first = queue.take()
+                    sb.setLength(0)
+                    sb.append(first)
+                    var n = 0
+                    while (n < 256) {
+                        val more = queue.poll() ?: break
+                        sb.append(more)
+                        n++
+                    }
+                    val d = dir ?: continue
+                    if (!d.exists()) d.mkdirs()
+                    val f = java.io.File(d, "xq.log")
+                    if (f.length() > 1_500_000L) {
+                        try { out?.close() } catch (_: Throwable) {}
+                        out = null
+                        outFile = null
+                        val old = java.io.File(d, "xq.log.1")
+                        old.delete()
+                        f.renameTo(old)
+                    }
+                    if (out == null || outFile?.absolutePath != f.absolutePath) {
+                        try { out?.close() } catch (_: Throwable) {}
+                        out = java.io.FileOutputStream(f, true)
+                        outFile = f
+                    }
+                    out.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } catch (t: Throwable) {
+                    try { out?.close() } catch (_: Throwable) {}
+                    out = null
+                    outFile = null
+                    try { Thread.sleep(300L) } catch (_: Throwable) { return@Thread }
+                }
+            }
+        }, "xq-log-writer").apply { isDaemon = true }.start()
     }
 
     fun w(tag: String, msg: String) {
         android.util.Log.i(tag, msg)
         try {
-            val d = dir ?: return
-            if (!d.exists()) d.mkdirs()
-            val f = java.io.File(d, "xq.log")
-            if (f.length() > 1_500_000L) {
-                // 轮转：旧的留一份 xq.log.1，导出日志时会两份都带上
-                val old = java.io.File(d, "xq.log.1")
-                old.delete()
-                f.renameTo(old)
-            }
-            f.appendText("${System.currentTimeMillis()} $tag $msg\n")
+            if (dir == null) return
+            queue.offer("${System.currentTimeMillis()} $tag $msg\n")
         } catch (t: Throwable) {
         }
     }

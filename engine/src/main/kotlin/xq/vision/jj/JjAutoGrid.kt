@@ -21,15 +21,21 @@ class JjAutoGridResult(
     val ok: Boolean,
     val x0: Double, val dx: Double, val y0: Double, val dy: Double,
     val colHits: Int, val rowHits: Int,
-    val reason: String = ""
+    val reason: String = "",
+    /** 透视四角 [TLx,TLy, TRx,TRy, BRx,BRy, BLx,BLy]（格心，屏幕坐标）；null 时按线性网格退化成矩形 */
+    val quad: FloatArray? = null
 ) {
     /** JjVision 需要的 4 角：[TLx,TLy, TRx,TRy, BRx,BRy, BLx,BLy]（四角格心，屏幕坐标）。 */
-    fun corners(): FloatArray = floatArrayOf(
-        x0.toFloat(), y0.toFloat(),
-        (x0 + 8 * dx).toFloat(), y0.toFloat(),
-        (x0 + 8 * dx).toFloat(), (y0 + 9 * dy).toFloat(),
-        x0.toFloat(), (y0 + 9 * dy).toFloat()
-    )
+    fun corners(): FloatArray {
+        val q = quad
+        if (q != null && q.size == 8) return q.copyOf()
+        return floatArrayOf(
+            x0.toFloat(), y0.toFloat(),
+            (x0 + 8 * dx).toFloat(), y0.toFloat(),
+            (x0 + 8 * dx).toFloat(), (y0 + 9 * dy).toFloat(),
+            x0.toFloat(), (y0 + 9 * dy).toFloat()
+        )
+    }
 }
 
 object JjAutoGrid {
@@ -133,10 +139,168 @@ object JjAutoGrid {
             d += 0.25
         }
         val rf = best ?: return fail("行晶格失败")
-        return JjAutoGridResult(true, colX0, colDx, rf.a, rf.b, cf.m, rf.m, "ok")
+        val quad = refineByPieces(px, w, h, colX0, colDx, rf.a, rf.b)
+        return JjAutoGridResult(true, colX0, colDx, rf.a, rf.b, cf.m, rf.m, "ok", quad)
     }
 
     private fun fail(why: String) = JjAutoGridResult(false, 0.0, 0.0, 0.0, 0.0, 0, 0, why)
+
+    /**
+     * 棋子中心精修（透视 + 线/子错位一起修）：
+     *  行列线暗谷中心与棋子图形中心并不重合（棋盘上窄下宽，边框线还比棋子中心低 3~5px），
+     *  而识别采样必须落在棋子中心。做法：在粗网格每格附近找一块「木色」连通域（R-B>22 且 R>80），
+     *  取外接框中心当该格棋子中心；全部点用归一化 DLT 拟合单应（透视），迭代最多 3 轮。
+     *  找不到足够棋子或结果离谱返回 null，调用方退回粗线性矩形。
+     */
+    private fun refineByPieces(px: IntArray, w: Int, h: Int, x0: Double, dx: Double, y0: Double, dy: Double): FloatArray? {
+        val cell = (dx + dy) / 2.0
+        if (cell < 20.0) return null
+        val rough = floatArrayOf(
+            x0.toFloat(), y0.toFloat(),
+            (x0 + 8 * dx).toFloat(), y0.toFloat(),
+            (x0 + 8 * dx).toFloat(), (y0 + 9 * dy).toFloat(),
+            x0.toFloat(), (y0 + 9 * dy).toFloat()
+        )
+        var quad = rough
+        for (iter in 0..2) {
+            val us = ArrayList<Double>(); val vs = ArrayList<Double>()
+            val xs = ArrayList<Double>(); val ys = ArrayList<Double>()
+            for (sq in 0..89) {
+                val c = sq % 9; val r = sq / 9
+                val p = JjGridMap.map(quad, c / 8.0, r / 9.0)
+                val ctr = pieceCenter(px, w, h, p[0], p[1], cell) ?: continue
+                us.add(c / 8.0); vs.add(r / 9.0); xs.add(ctr[0]); ys.add(ctr[1])
+            }
+            if (xs.size < 8) return if (iter == 0) null else quad
+            val rows = vs.distinct().size
+            val cols = us.distinct().size
+            if (rows < 3 || cols < 3) return if (iter == 0) null else quad
+            val nq = fitHomography(us, vs, xs, ys) ?: return if (iter == 0) rough else quad
+            var bad = false
+            for (i in 0 until 4) {
+                if (abs(nq[i * 2] - rough[i * 2]) > 0.8 * cell || abs(nq[i * 2 + 1] - rough[i * 2 + 1]) > 0.8 * cell) bad = true
+            }
+            if (bad) return if (iter == 0) rough else quad
+            var moved = 0.0
+            for (i in 0 until 8) moved = max(moved, abs(nq[i] - quad[i]).toDouble())
+            quad = nq
+            if (moved < 0.2) break
+        }
+        return quad
+    }
+
+    /** 在预测中心附近找一块木色连通域（棋子），返回外接框中心；附近没子/形状不对返回 null。 */
+    private fun pieceCenter(px: IntArray, w: Int, h: Int, cx: Double, cy: Double, cell: Double): DoubleArray? {
+        val half = max(10, (cell * 0.85).roundToInt())
+        val xa = max(0, cx.roundToInt() - half); val xb = minOf(w - 1, cx.roundToInt() + half)
+        val ya = max(0, cy.roundToInt() - half); val yb = minOf(h - 1, cy.roundToInt() + half)
+        if (xb - xa < 8 || yb - ya < 8) return null
+        val bw = xb - xa + 1; val bh = yb - ya + 1
+        val seen = BooleanArray(bw * bh)
+        val stack = IntArray(bw * bh)
+        var bestArea = 0
+        var bminx = 0; var bmaxx = 0; var bminy = 0; var bmaxy = 0
+        // 窗口内所有木色连通域都扫一遍，取「不贴窗边」的最大块当棋子（贴边的多半是隔壁棋子的边角）
+        for (sy in ya..yb) {
+            for (sx in xa..xb) {
+                val idx = (sy - ya) * bw + (sx - xa)
+                if (seen[idx] || !isWarmPx(px[sy * w + sx])) continue
+                var sp = 0
+                seen[idx] = true; stack[sp++] = idx
+                var minx = sx; var maxx = sx; var miny = sy; var maxy = sy; var cnt = 0
+                var touch = false
+                while (sp > 0) {
+                    val cur = stack[--sp]
+                    val x = xa + cur % bw; val y = ya + cur / bw
+                    cnt++
+                    if (x < minx) minx = x
+                    if (x > maxx) maxx = x
+                    if (y < miny) miny = y
+                    if (y > maxy) maxy = y
+                    if (x == xa || x == xb || y == ya || y == yb) touch = true
+                    if (x > xa) { val ni = cur - 1; if (!seen[ni] && isWarmPx(px[y * w + x - 1])) { seen[ni] = true; stack[sp++] = ni } }
+                    if (x < xb) { val ni = cur + 1; if (!seen[ni] && isWarmPx(px[y * w + x + 1])) { seen[ni] = true; stack[sp++] = ni } }
+                    if (y > ya) { val ni = cur - bw; if (!seen[ni] && isWarmPx(px[(y - 1) * w + x])) { seen[ni] = true; stack[sp++] = ni } }
+                    if (y < yb) { val ni = cur + bw; if (!seen[ni] && isWarmPx(px[(y + 1) * w + x])) { seen[ni] = true; stack[sp++] = ni } }
+                }
+                if (touch) continue
+                if (cnt > bestArea) { bestArea = cnt; bminx = minx; bmaxx = maxx; bminy = miny; bmaxy = maxy }
+            }
+        }
+        if (bestArea == 0) return null
+        val bwid = bmaxx - bminx + 1; val bhgt = bmaxy - bminy + 1
+        if (bwid < 0.50 * cell || bwid > 1.06 * cell || bhgt < 0.50 * cell || bhgt > 1.06 * cell) return null
+        if (abs(bwid - bhgt) > 0.22 * max(bwid, bhgt)) return null
+        if (bestArea < 0.12 * cell * cell) return null
+        val ccx = (bminx + bmaxx) / 2.0; val ccy = (bminy + bmaxy) / 2.0
+        if (abs(ccx - cx) > 0.5 * cell || abs(ccy - cy) > 0.5 * cell) return null
+        return doubleArrayOf(ccx, ccy)
+    }
+
+    private fun isWarmPx(v: Int): Boolean {
+        val r = (v shr 16) and 0xFF
+        val b = v and 0xFF
+        return r - b > 40 && r > 120
+    }
+
+    /** 用 (u,v)->(x,y) 点对做归一化 DLT 拟合单应（h8=1）；点数不足/退化返回 null。输出四角 [TL,TR,BR,BL]。 */
+    private fun fitHomography(us: List<Double>, vs: List<Double>, xs: List<Double>, ys: List<Double>): FloatArray? {
+        val n = xs.size
+        if (n < 8) return null
+        var mx = 0.0; var my = 0.0
+        for (i in 0 until n) { mx += xs[i]; my += ys[i] }
+        mx /= n; my /= n
+        var sc = 0.0
+        for (i in 0 until n) sc += abs(xs[i] - mx) + abs(ys[i] - my)
+        sc /= (2.0 * n)
+        if (sc < 1.0) sc = 1.0
+        val A = Array(8) { DoubleArray(9) }
+        for (i in 0 until n) {
+            val u = us[i]; val v = vs[i]
+            val X = (xs[i] - mx) / sc; val Y = (ys[i] - my) / sc
+            val r1 = doubleArrayOf(u, v, 1.0, 0.0, 0.0, 0.0, -X * u, -X * v)
+            val r2 = doubleArrayOf(0.0, 0.0, 0.0, u, v, 1.0, -Y * u, -Y * v)
+            for (a in 0 until 8) {
+                for (c in 0 until 8) A[a][c] += r1[a] * r1[c] + r2[a] * r2[c]
+                A[a][8] += r1[a] * X + r2[a] * Y
+            }
+        }
+        val H = solveLinear8(A) ?: return null
+        fun ev(u: Double, v: Double): DoubleArray {
+            val wg = H[6] * u + H[7] * v + 1.0
+            if (abs(wg) < 1e-6) return doubleArrayOf(Double.NaN, Double.NaN)
+            return doubleArrayOf(
+                mx + sc * (H[0] * u + H[1] * v + H[2]) / wg,
+                my + sc * (H[3] * u + H[4] * v + H[5]) / wg
+            )
+        }
+        val tl = ev(0.0, 0.0); val tr = ev(1.0, 0.0); val br = ev(1.0, 1.0); val bl = ev(0.0, 1.0)
+        val out = floatArrayOf(
+            tl[0].toFloat(), tl[1].toFloat(), tr[0].toFloat(), tr[1].toFloat(),
+            br[0].toFloat(), br[1].toFloat(), bl[0].toFloat(), bl[1].toFloat()
+        )
+        for (v in out) if (v.isNaN()) return null
+        return out
+    }
+
+    private fun solveLinear8(A0: Array<DoubleArray>): DoubleArray? {
+        val n = 8
+        val A = Array(n) { A0[it].copyOf() }
+        for (col in 0 until n) {
+            var piv = col
+            for (r in col + 1 until n) if (abs(A[r][col]) > abs(A[piv][col])) piv = r
+            if (abs(A[piv][col]) < 1e-9) return null
+            val tmp = A[col]; A[col] = A[piv]; A[piv] = tmp
+            val dv = A[col][col]
+            for (c in col..n) A[col][c] /= dv
+            for (r in 0 until n) {
+                if (r == col) continue
+                val f = A[r][col]
+                if (f != 0.0) for (c in col..n) A[r][c] -= f * A[col][c]
+            }
+        }
+        return DoubleArray(n) { A[it][n] }
+    }
 
     private fun luminance(px: IntArray, w: Int, h: Int): FloatArray {
         val out = FloatArray(w * h)

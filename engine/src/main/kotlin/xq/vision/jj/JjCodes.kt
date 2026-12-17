@@ -93,6 +93,35 @@ object JjCodes {
         return true
     }
 
+    /** 找出「某兵种数量超上限」的所有格子（合法性兜底重判用） */
+    fun overLimitSquares(codes: IntArray): IntArray {
+        val lim = intArrayOf(0, 1, 2, 2, 2, 2, 2, 5)
+        val cnt = Array(2) { IntArray(8) }
+        for (i in 0 until 90) {
+            val v = codes[i]
+            if (v == 0) continue
+            if (v in 1..7) cnt[0][v]++ else if (v in 8..14) cnt[1][v - 7]++
+        }
+        var n = 0
+        for (i in 0 until 90) {
+            val v = codes[i]
+            if (v == 0) continue
+            val side = if (v <= 7) 0 else 1
+            val t = if (v <= 7) v else v - 7
+            if (cnt[side][t] > lim[t]) n++
+        }
+        val out = IntArray(n)
+        var k = 0
+        for (i in 0 until 90) {
+            val v = codes[i]
+            if (v == 0) continue
+            val side = if (v <= 7) 0 else 1
+            val t = if (v <= 7) v else v - 7
+            if (cnt[side][t] > lim[t]) out[k++] = i
+        }
+        return out
+    }
+
     /** JS 编码 → xq 编码（黑子 +1；空 0 不变） */
     fun jsToXq(codes: IntArray): IntArray {
         val out = IntArray(codes.size)

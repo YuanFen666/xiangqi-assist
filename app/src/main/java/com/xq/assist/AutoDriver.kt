@@ -1221,8 +1221,10 @@ object AutoDriver {
         var n = 0
         var minX = w
         var maxX = 0
+        var minY = h
+        var maxY = 0
         val step = 3
-        var y = h * 68 / 100
+        var y = h * 60 / 100
         while (y < h) {
             var x = 0
             while (x < w) {
@@ -1230,21 +1232,30 @@ object AutoDriver {
                 val r = (c shr 16) and 255
                 val g = (c shr 8) and 255
                 val b = c and 255
-                if (g > 130 && g - r > 25 && g - b > 60) {
+                // 只认「再来一局」那块亮黄绿胶囊（约 #B8E24A：G 很亮、远高于 B，且略高于 R）。
+                // 以前阈值太松（g>130 且 g-b>60），棋盘下方那片草地（实测约 147,175,107）也会命中，
+                // 「连续没进展」时被当成结算按钮，自动就自己停了。
+                if (g >= 180 && g - r >= 25 && g - b >= 100) {
                     sx += x
                     sy += y
                     n++
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
                 }
                 x += step
             }
             y += step
         }
-        // 至少 300 个采样点、横向跨度 150px 以上，才算「一块按钮」而不是零散高亮
+        // 至少 80 个采样点、横向跨度 150px 以上，才算「一块按钮」而不是零散高亮
         LogFile.w(TAG, "绿采样 n=" + n + " 跨度=" + (maxX - minX) + " 尺寸=" + w + "x" + h)
-        // 浮窗偶尔还是会压住按钮一角，只剩 90px 宽的一条：放宽到 n>=150、跨度>=60 仍然算命中
-        if (n < 150 || maxX - minX < 60) return null
+        if (n < 80 || maxX - minX < 150) return null
+        // 还要看「成块」：外接框里的命中密度（草地是零星绿点，密度极低）
+        val boxHits = ((maxX - minX) / step + 1).toLong() * ((maxY - minY) / step + 1).toLong()
+        val dens = if (boxHits > 0) n.toDouble() / boxHits.toDouble() else 0.0
+        LogFile.w(TAG, "绿采样密度=" + String.format("%.2f", dens))
+        if (dens < 0.15) return null
         return (sx.toFloat() / n) to (sy.toFloat() / n)
     }
 

@@ -1511,3 +1511,20 @@ if (w > hh) {
 - `JjUserCheckKt`（你发的三张真机截图回放）：open#3 / move#3 / reply#4 全部 `codesValid=true codesSettled=true stable=true`；应招帧 `engineFen='r1bakab1r/9/1cn3nc1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C1N2/9/RNBAKABR1 b - - 0 1'`（黑馬 (2,2)(2,6)、红俥从 (9,8) 到 (9,7)、红傌 (7,6)，已对 reply_board.png 逐格核对一致）
 
 **发布**：versionCode 10→11 / versionName `0.3.8`；`gradle :app:assembleDebug` 成功，APK `73,052,902 B`，sha256 `450b747014aed0750405fef27055c17810a357c8b1b9a445c12fbf6d1bb3d9af`；发布目录 `tools/tmp/rel038/`（APK + .sha256 + notes.md）。**尚未真机验证**（手机未连）——只剩装机实测：自动定位 → 学开局 → 走一步 → 等对手应招 → 看是否继续出招。
+
+## 4.8 2026-12-17 r36（0.3.9～0.3.14）：真机自动读盘全链路修通（已真机验证）
+
+**0.3.9～0.3.10**（已提交 1c523e2 / 35ab27b）：无障碍掉线时读屏不再挂 60 秒；自动前检查无障碍；抓帧带失败原因；日志导出带正文；中途点自动立即按当前盘面接手。
+
+**0.3.11**：日志改异步写盘（`LogFile.w` 原来同步 append 在主线程，每步几十条 → 主线程卡死 → 悬浮窗无响应）；`AutoReader` 抓帧/读屏超时与重试整理；自动启动不再在主线程同步读 `poscache.txt` 等重活。
+**0.3.12**：开局「学习底图」在 1240×2772 真机上报 `verifyDiff=26` 失败 —— 棋盘是轻微透视梯形（上排 x 间距 133.0、下排 135.4），原来 `JjAutoGrid.detect` 只给均匀矩形。新增 `JjGridMap.kt`（四点透视单应映射，替代双线性插值），`JjAutoGrid` 输出四角四边形，`JjRecognizer.gridPoints` 走单应；离线复现 verifyDiff 26 → 8 以内，金标准 7/7、630/630 仍过。
+**0.3.13**：`inkOtsuThreshold` 的 `bestT >= 0.10` 门槛在真机 cal13 帧上把 Otsu 分界（0.0995）判成不可用退回 0.30，导致大量棋子 inkR 0.21~0.25 被当空格。改为只要求双峰 gap >= 0.06（分界值钳到 0.13）。
+**0.3.14**：真机 cal13 开局帧 r9c8 红俥被识别成傌（0.672），红方 3 马超上限 → `codesLegal` 失败 → 自动报「没找到棋盘」。新增合法性兜底：`JjCodes.overLimitSquares` + `JjRecognizer.forceRefineCells`（仅当棋子数量超限时，对超限兵种格强制 3×3 偏移 + 6 档缩放重采样取最高分），`JjEngine.legalityFixEnabled`（默认开；`JjVerify` 里关掉以保持 Node 金标准对齐）。cal13 离线：learn verifyDiff 7→2、tpl 111→116、process recognized=true，FEN 为标准开局 `rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1`。
+
+**离线回归（0.3.14）**：`JjVerifyKt` → `VERIFY OK 7/7，84 项全过`；`JjAutoGridCheckKt` → `7/7，630/630，2459ms`；`:engine:compileKotlin`、`:app:assembleDebug` 均 BUILD SUCCESSFUL（APK 73,072,850 B）。
+
+**真机验证（0.3.14，1240×2772，OPPO PHP110，2026-12-17 12:19–12:38）**：
+- 安装成功，无障碍 `com.xq.assist/com.xq.assist.AutoTapService` 已绑定；
+- JJ 象棋「人机对战」开局 → 点「标定」→ 菜单「学习开局（当前帧）」：日志 `Calib learnFrom learned=true ok=true verifyDiff=2 warm=0.42857143 templates=117 flipped=true mySide=black`，浮窗显示「开局底图学习成功：模板 117」；
+- 点「自动」：首帧有一次 `判读不稳定`（自动重试），随后连续出招 28 步无一次「没找到棋盘」；日志示例：`引擎意见 评2 d20 主变黑 卒7进1 → 红 马二进三 → …`、`出招 g6g5 = 卒7进1`、`出招 h9g7 = 马8进7（预判命中 d22）`、`出招 i9h9 = 车9平8`、`出招 b7e7 = 炮2平5`……；自动期间日志里 `没找到棋盘|判读不稳定` 计数为 0（12:35:09 之后）。
+- 结论：真机「标定 → 学习开局 → 自动」全链路走通，自动能连续读盘、出招、应招。

@@ -431,7 +431,10 @@ private fun verifyImage(g: GoldenImage, dir: File): ImageReport {
     val corners = g.corners
 
     // ---- 与 gen-jj-golden.js 完全同序 ----
+    // 金标准是 Node 原版 dist/engine.js 的输出，用于校验移植一致性；
+    // 合法性兜底重采样（legalityFixEnabled）是后续真机适配新增的行为，不在金标准覆盖范围内，这里关掉保持原版对齐。
     val eng = JjEngine()
+    eng.legalityFixEnabled = false
     val cornersOk = eng.setCorners(corners)
     val lb = eng.learnBoard(px, w, h)
     val cl = eng.classifyBoard(px, w, h)
@@ -443,6 +446,7 @@ private fun verifyImage(g: GoldenImage, dir: File): ImageReport {
         eng.process(px, w, h, true, VERIFY_NOW_MS)
     )
     val eng2 = JjEngine()
+    eng2.legalityFixEnabled = false
     val corners2Ok = eng2.setCorners(corners)
     eng2.learnBoard(px, w, h)
     val photoProcs = arrayOf(

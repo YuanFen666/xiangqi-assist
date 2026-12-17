@@ -128,16 +128,85 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             cnt++
         }
         if (cnt == 0) return 0
+        val groups = LinkedHashMap<String, MutableList<JjTpl>>()
+        for ((k, l) in learned) groups[k] = l
+        learnedGroups = groups
+        applyLearned(groups)
+        return cnt
+    }
+
+    /** 本机学到的模板（key -> 列表）。学开局后覆盖；保存/加载都用它 */
+    private var learnedGroups: LinkedHashMap<String, MutableList<JjTpl>> = LinkedHashMap()
+
+    /** 把「内置模板 + 本机学到的模板」合成当前使用的 templates/templateKeys。 */
+    private fun applyLearned(groups: LinkedHashMap<String, MutableList<JjTpl>>) {
         val merged = LinkedHashMap<String, MutableList<JjTpl>>()
         for (k in builtinTemplates.keys) merged[k] = ArrayList(builtinTemplates[k]!!)
-        for ((k, l) in learned) merged.getOrPut(k) { ArrayList() }.addAll(l)
+        for ((k, l) in groups) merged.getOrPut(k) { ArrayList() }.addAll(l)
         val keys = merged.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
         val ordered = LinkedHashMap<String, List<JjTpl>>()
         for (k in keys) ordered[k] = merged[k]!!
         templates = ordered
         templateKeys = keys
-        learnedTplCount = cnt
-        return cnt
+        learnedTplCount = groups.values.sumOf { it.size }
+    }
+
+    /**
+     * 把本机学到的模板写盘（重启后不用再学开局）。
+     * 格式：魔数 0x4A6A5431 + 模板总数 + 每条（key UTF、长度、w/r/i 三组 float）。
+     */
+    fun saveLearned(file: java.io.File): Boolean {
+        val groups = learnedGroups
+        if (groups.isEmpty()) return false
+        return try {
+            java.io.DataOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(file))).use { out ->
+                out.writeInt(MAGIC)
+                out.writeInt(groups.values.sumOf { it.size })
+                for ((k, l) in groups) for (t in l) {
+                    out.writeUTF(k)
+                    out.writeInt(t.w.size)
+                    for (v in t.w) out.writeFloat(v)
+                    for (v in t.r) out.writeFloat(v)
+                    val ink = t.i ?: FloatArray(t.w.size)
+                    for (v in ink) out.writeFloat(v)
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 读回保存过的本机模板并与内置模板合并。文件不存在 / 损坏返回 0。 */
+    fun loadLearned(file: java.io.File): Int {
+        if (!file.isFile) return 0
+        return try {
+            val groups = LinkedHashMap<String, MutableList<JjTpl>>()
+            java.io.DataInputStream(java.io.BufferedInputStream(java.io.FileInputStream(file))).use { inp ->
+                if (inp.readInt() != MAGIC) return 0
+                val total = inp.readInt()
+                if (total <= 0 || total > 4096) return 0
+                for (n in 0 until total) {
+                    val key = inp.readUTF()
+                    val len = inp.readInt()
+                    if (len != JjTemplates.PW * JjTemplates.PW) return 0
+                    val w = FloatArray(len); for (i in 0 until len) w[i] = inp.readFloat()
+                    val r = FloatArray(len); for (i in 0 until len) r[i] = inp.readFloat()
+                    val ink = FloatArray(len); for (i in 0 until len) ink[i] = inp.readFloat()
+                    groups.getOrPut(key) { ArrayList() }.add(JjTpl(key, w, r, ink))
+                }
+            }
+            if (groups.isEmpty()) return 0
+            learnedGroups = groups
+            applyLearned(groups)
+            learnedGroups.values.sumOf { it.size }
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    companion object {
+        private const val MAGIC = 0x4A6A5431
     }
 
     /** bundle.js setScoreMode 语义：'mass' / 'mass:0.70' / 'dot' / 'f1' */
@@ -154,30 +223,17 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         return scoreMode == parts[0]
     }
 
-    /** 90 个交叉点的像素坐标，FloatArray(180)：pts[sq*2], pts[sq*2+1] */
+    /** 90 个交叉点的像素坐标，FloatArray(180)：pts[sq*2], pts[sq*2+1]（单应映射，支持梯形透视） */
     fun gridPoints(): FloatArray {
-        val p00x = corners[0].toDouble()
-        val p00y = corners[1].toDouble()
-        val p10x = corners[2].toDouble()
-        val p10y = corners[3].toDouble()
-        val p11x = corners[4].toDouble()
-        val p11y = corners[5].toDouble()
-        val p01x = corners[6].toDouble()
-        val p01y = corners[7].toDouble()
         val pts = FloatArray(180)
         for (r in 0 until 10) {
             val v = r / 9.0
             for (c in 0 until 9) {
                 val u = c / 8.0
-                val a = (1 - u) * (1 - v)
-                val b = u * (1 - v)
-                val cc = u * v
-                val d = (1 - u) * v
-                val x = a * p00x + b * p10x + cc * p11x + d * p01x
-                val y = a * p00y + b * p10y + cc * p11y + d * p01y
+                val p = JjGridMap.map(corners, u, v)
                 val i = (r * 9 + c) * 2
-                pts[i] = x.toFloat()
-                pts[i + 1] = y.toFloat()
+                pts[i] = p[0].toFloat()
+                pts[i + 1] = p[1].toFloat()
             }
         }
         return pts
@@ -611,6 +667,70 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         return fixed
     }
 
+    /**
+     * 合法性兜底重采样：当识别结果违反棋子数量上限时，对「超限兵种」的格子强制做
+     * 3×3 偏移 + 缩放扫描，取匹配分最高的样本写回 stats（不依赖低置信门槛）。
+     * 返回被替换的格数；正常合法帧不会走到这里，不增加常规开销。
+     */
+    fun forceRefineCells(stats: Array<JjSample>, squares: IntArray, px: IntArray, w: Int, h: Int): Int {
+        if (squares.isEmpty()) return 0
+        val pts = lastPts ?: return 0
+        val cell = lastCell.toDouble()
+        val radius = lastRadius.toDouble()
+        val gain = lastGain.toDouble()
+        val OFFS = intArrayOf(-1, 0, 1)
+        val SCALES = doubleArrayOf(0.90, 0.95, 1.05, 1.10, 1.20, 1.30)
+        var changed = 0
+        for (sq in squares) {
+            if (sq < 0 || sq >= 90) continue
+            val s = stats[sq]
+            val m0 = matchCell(s)
+            var bestStats = s
+            var bestScore = if (m0.key == "E") -2.0 else m0.score
+            val cx = pts[sq * 2].toDouble()
+            val cy = pts[sq * 2 + 1].toDouble()
+            val off = cell * 0.055
+            var bx = 0
+            var by = 0
+            var moved = false
+            for (dy in 0 until 3) {
+                for (dx in 0 until 3) {
+                    if (dx == 1 && dy == 1) continue
+                    val nx = cx + OFFS[dx] * off
+                    val ny = cy + OFFS[dy] * off
+                    val ns = sampleCellD(px, w, h, nx, ny, radius, true, gain)
+                    val nm = matchCell(ns)
+                    if (nm.key != "E" && nm.score > bestScore) {
+                        bestScore = nm.score
+                        bestStats = ns
+                        bx = OFFS[dx]
+                        by = OFFS[dy]
+                        moved = true
+                    }
+                }
+            }
+            if (moved && (bx != 0 || by != 0)) {
+                val sx = cx + bx * off
+                val sy = cy + by * off
+                for (si in SCALES.indices) {
+                    if (SCALES[si] == 1.0) continue
+                    val r = max(3.0, Math.round(radius * SCALES[si]).toDouble())
+                    val ns = sampleCellD(px, w, h, sx, sy, r, true, gain)
+                    val nm = matchCell(ns)
+                    if (nm.key != "E" && nm.score > bestScore) {
+                        bestScore = nm.score
+                        bestStats = ns
+                    }
+                }
+            }
+            if (bestStats !== s) {
+                stats[sq] = bestStats
+                changed++
+            }
+        }
+        return changed
+    }
+
     /** 用双峰自动分割学背景（warmThreshold / hiTh / loTh / inkThOcc） */
     fun learnBackground(stats: Array<JjSample>, emptySquares: IntArray): JjBgModel? {
         val lv = calibrateBoardLevel(stats)
@@ -784,7 +904,10 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
                 gap = mHigh - mLow
             }
         }
-        val ok = (gap >= 0.06 && bestT >= 0.10)
+        // 双峰明显（gap>=0.06）就用分界点，低到 0.10 以下也照用（下面会钳到 0.13）：
+        // 本机棋子墨迹占比只有 0.2 左右，分界点 bestT≈0.10，硬卡 bestT>=0.10 会误判失败退回 0.30，
+        // 把 inkR 0.21~0.25 的整排红子全判成空格。只有看不出双峰时才退回默认 0.30。
+        val ok = gap >= 0.06
         return InkOtsu(if (ok) min(0.32, max(0.13, bestT)) else 0.30, gap, med, ok)
     }
 
@@ -980,7 +1103,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             val darkInkR0 = s.darkInkRD()
 
             val hasInk = if (isRiverRow) (inkR >= inkTh || redInkR0 >= 0.06 || darkInkR0 >= 0.15) else (inkR >= inkTh)
-            val hasFace = if (lvOK) ((s.meanLD() > bgT!!.hiThD) || (s.meanLD() < bgT.loThD)) else (warmR >= 0.28)
+            val hasFace = (lvOK && ((s.meanLD() > bgT!!.hiThD) || (s.meanLD() < bgT.loThD))) || warmR >= 0.28
             if (!hasInk && !hasFace) {
                 grid[sq] = 0
                 codes[sq] = 0

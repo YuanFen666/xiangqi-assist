@@ -20,6 +20,7 @@ object AutoReader {
     private const val TIMEOUT_RETRY = 2
     private const val COLD_BUDGET_MS = 45_000L
     private const val LOWCONF = 0.55f
+    private const val MAX_DUMPS = 8
 
     data class Shot(
         val fen: String,            // engineFen：红永远在下（给引擎/Adviser）
@@ -45,6 +46,11 @@ object AutoReader {
     }
     private val recBusy = AtomicBoolean(false)
     private val mainH = Handler(Looper.getMainLooper())
+    private val dumpExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fail-dump").apply { isDaemon = true }
+    }
+    private val dumpBusy = AtomicBoolean(false)
+    @Volatile private var lastDumpAt = 0L
 
     private var busy = false
     private var busyAt = 0L
@@ -106,20 +112,48 @@ object AutoReader {
         dumpFailFrame(px, w, h, why)
     }
 
+    /**
+     * 失败帧留证：一律丢后台线程。主线程做 /storage 删除 + PNG 压缩，存储吃紧时 File.delete 卡死
+     * 会把整个主线程（浮窗/自动都在这）拖住（真机 Watchdog 卡住 174 秒就是这里）。
+     * 限制：8 秒最多一张、并发只留一张、最多 [MAX_DUMPS] 张、半分辨率 JPEG。
+     */
     private fun dumpFailFrame(px: IntArray, w: Int, h: Int, why: String) {
         val dir = dumpDir ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastDumpAt < 8000L) return
+        if (!dumpBusy.compareAndSet(false, true)) return
+        lastDumpAt = now
+        try {
+            dumpExec.execute { writeFailFrame(dir, px, w, h, why, now) }
+        } catch (_: Throwable) {
+            dumpBusy.set(false)
+        }
+    }
+
+    private fun writeFailFrame(dir: java.io.File, px: IntArray, w: Int, h: Int, why: String, now: Long) {
         try {
             dir.mkdirs()
-            val now = System.currentTimeMillis()
-            val files = dir.listFiles()?.filter { it.name.endsWith(".png") }?.sortedBy { it.name } ?: emptyList()
-            while (files.size >= 20) files.firstOrNull()?.delete()
-            val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-            val f = java.io.File(dir, "fail-$now.png")
-            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 80, it) }
-            bmp.recycle()
+            val files = (dir.listFiles() ?: emptyArray())
+                .filter { it.name.endsWith(".jpg") || it.name.endsWith(".png") }
+                .sortedBy { it.lastModified() }
+            var keep = files.size
+            for (f0 in files) {
+                if (keep < MAX_DUMPS) break
+                if (f0.delete()) keep-- else break   // 删不掉就停：原版 while(size>=20) 删不掉会死循环
+            }
+            val full = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            val sw = (w / 2).coerceAtLeast(1)
+            val sh = (h / 2).coerceAtLeast(1)
+            val small = Bitmap.createScaledBitmap(full, sw, sh, true)
+            full.recycle()
+            val f = java.io.File(dir, "fail-$now.jpg")
+            java.io.FileOutputStream(f).use { out -> small.compress(Bitmap.CompressFormat.JPEG, 70, out) }
+            small.recycle()
             android.util.Log.w(TAG, "dumpFailFrame $why -> ${f.absolutePath}")
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "dumpFailFrame failed: ${e.message}")
+        } finally {
+            dumpBusy.set(false)
         }
     }
 
