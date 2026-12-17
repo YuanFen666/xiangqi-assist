@@ -1049,7 +1049,6 @@ object Calib {
         if (overlay != null || learning) return
         when {
             !JjVision.hasCorners() -> autoCalibrate(c, true)
-            isPending(c) -> learnNow(c)
             else -> showMenu(c)
         }
     }
@@ -1099,14 +1098,23 @@ object Calib {
                     try { bmp.recycle() } catch (t: Throwable) { }
                     val r = JjVision.autoCalibrate(px, w, h)
                     good = r.ok
+                    val reason = r.reason
+                    val gridMiss = !good && (
+                        reason.contains("列晶格") || reason.contains("行晶格") ||
+                            reason.contains("缺口") || reason.contains("横线峰")
+                        )
+                    if (gridMiss) saveFailFrame(c, px, w, h, "auto")
                     msg = if (good) {
-                        "已自动定位棋盘（格距 ${"%.1f".format(r.dx)}×${"%.1f".format(r.dy)}px）。请把棋盘摆成开局后再点「标定」学习开局底图"
+                        "已自动定位棋盘（格距 ${"%.1f".format(r.dx)}×${"%.1f".format(r.dy)}px）。再把棋盘摆成开局，点「标定」→「学习开局（当前帧）」即可学开局底图（已有本机模板可不学，直接开「自动」）"
+                    } else if (gridMiss) {
+                        "自动定位失败：当前画面里没找到棋盘（$reason）：屏幕上多半不是棋局画面（大厅/结算/弹层），或棋盘被挡住、变暗了。请先进入能看到完整棋盘的棋局再点「标定」"
                     } else {
-                        "自动定位失败（${r.reason}）" + if (fallbackPick) "，改手动点四角" else "：请让棋子棋盘完整可见再试"
+                        "自动定位失败（$reason）" + if (fallbackPick) "，改手动点四角" else "：请让棋盘完整可见再试"
                     }
                     LogFile.w(
                         TAG,
-                        "autoCalibrate ok=${r.ok} reason=${r.reason} x0=${r.x0} dx=${r.dx} y0=${r.y0} dy=${r.dy} col=${r.colHits} row=${r.rowHits}"
+                        "autoCalibrate ok=${r.ok} reason=${r.reason} x0=${r.x0} dx=${r.dx} y0=${r.y0} dy=${r.dy} col=${r.colHits} row=${r.rowHits}" +
+                            if (gridMiss) " failFrame=已存" else ""
                     )
                 } catch (t: Throwable) {
                     msg = "自动定位异常：${t.message}"
@@ -1124,6 +1132,25 @@ object Calib {
                 }
             }.apply { name = "xq-calib-auto"; isDaemon = true }.start()
             Unit
+        }
+    }
+
+    /** 自动定位没找到棋盘时把那一帧存下来（应用目录 fail-frames/，只留最近 6 张），下次能直接看清当时屏幕上是什么。 */
+    private fun saveFailFrame(c: Context, px: IntArray, w: Int, h: Int, tag: String) {
+        try {
+            val base = c.getExternalFilesDir(null) ?: c.filesDir
+            val dir = java.io.File(base, "fail-frames").apply { mkdirs() }
+            val stamp = java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+            val f = java.io.File(dir, "calib-$tag-$stamp.png")
+            val bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(f).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            try { bmp.recycle() } catch (_: Throwable) { }
+            val olds = dir.listFiles { x -> x.isFile && x.name.startsWith("calib-") }
+                ?.sortedByDescending { it.lastModified() } ?: emptyList()
+            for (i in 6 until olds.size) olds[i].delete()
+            LogFile.w(TAG, "失败帧已存 ${f.absolutePath}")
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "失败帧保存失败：$t")
         }
     }
 
@@ -1221,6 +1248,7 @@ object Calib {
         }
         pick.hint = { n -> hint.text = if (n < 4) "点棋盘${names[n]}角  ${n + 1}/4" else "已取满 4 点" }
         pick.done = { a -> onPicked(c, a) }
+        pick.validate = { a -> quadProblem(a, d) }
         val root = FrameLayout(c).apply {
             addView(pick, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
@@ -1231,6 +1259,33 @@ object Calib {
             ))
         }
         if (addOverlay(c, root)) LogFile.w(TAG, "进入取点层：${status(c)}")
+    }
+
+    /** 手动四角自检：返回 null 表示通过；否则返回给用户看的原因（不让明显点错/顺序反了的四点落盘）。 */
+    private fun quadProblem(a: FloatArray, d: Float): String? {
+        val tlx = a[0]; val tly = a[1]; val trx = a[2]; val tryy = a[3]
+        val brx = a[4]; val bry = a[5]; val blx = a[6]; val bly = a[7]
+        if (trx <= tlx + 20f || bly <= tly + 20f || bry <= tryy + 20f || brx <= blx + 20f) {
+            return "四角顺序不对（这一下没算）：请按 ①左上 → ②右上 → ③右下 → ④左下 依次点棋盘四角；前面也点错了就点「取消」重来"
+        }
+        val wTop = trx - tlx
+        val wBot = brx - blx
+        val hL = bly - tly
+        val hR = bry - tryy
+        val wMin = 8f * 24f * d
+        val hMin = 9f * 24f * d
+        if (wTop < wMin || wBot < wMin || hL < hMin || hR < hMin) {
+            return "四点太挤了（这一下没算）：请对着棋盘四个角点；点在同一处不算，可点「取消」重新标定"
+        }
+        if (kotlin.math.abs(wTop - wBot) > 0.15f * kotlin.math.max(wTop, wBot) ||
+            kotlin.math.abs(hL - hR) > 0.15f * kotlin.math.max(hL, hR)) {
+            return "这四点没对准棋盘四角（这一下没算）：上下宽度或左右高度差太多，请重新点第 4 个点；前面点错就点「取消」重来"
+        }
+        val ratio = (wTop + wBot) / (hL + hR)
+        if (ratio < 0.50f || ratio > 1.15f) {
+            return "这四点连起来不像棋盘（这一下没算）：宽高比 ${"%.2f".format(ratio)} 不对，请重新点第 4 个点；前面点错就点「取消」重来"
+        }
+        return null
     }
 
     /** 第 4 点点完：存四角、记「待学开局」、提示用户摆成开局再点标定 */
@@ -1417,6 +1472,7 @@ object Calib {
         val pts = ArrayList<FloatArray>()
         var hint: ((Int) -> Unit)? = null
         var done: ((FloatArray) -> Unit)? = null
+        var validate: ((FloatArray) -> String?)? = null
         private val d = resources.displayMetrics.density
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#FFFFD54F")
@@ -1482,6 +1538,16 @@ object Calib {
                     for (i in 0 until 4) {
                         a[i * 2] = pts[i][0]
                         a[i * 2 + 1] = pts[i][1]
+                    }
+                    val problem = validate?.invoke(a)
+                    if (problem != null) {
+                        // 第 4 点点错：撤销这一点、保留前三点，让用户重点第 4 个
+                        pts.removeAt(3)
+                        invalidate()
+                        hint?.invoke(3)
+                        Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
+                        LogFile.w("Calib", "取点被拒：$problem 点=(${a[0].toInt()},${a[1].toInt()})(${a[2].toInt()},${a[3].toInt()})(${a[4].toInt()},${a[5].toInt()})(${a[6].toInt()},${a[7].toInt()})")
+                        return true
                     }
                     val cb = done
                     // 从触摸派发里返回后再拆窗口，避免在 dispatch 中途 removeView

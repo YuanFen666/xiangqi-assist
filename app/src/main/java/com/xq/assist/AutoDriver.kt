@@ -128,10 +128,14 @@ object AutoDriver {
      * 放行是安全的：真轮到对手时 JJ 会拒收这步点击，复查发现盘面没变就重试。
      */
     private val NEED_OPP_TIMEOUT_MS = 9000L
+    /** 出招后 verify 连续读不到盘面的上限（约 12×1.2 秒）：到点交回主循环重新读盘，不再静默干等 */
+    private val VERIFY_NULL_MAX = 12
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
     private var ponderFen = ""
     /** verify 里连续几次判定「我方那步还在动画里」，最多 3 次 */
     private var transitRetry = 0
+    /** 出招后 verify 连续几次没拿到盘面（shot==null）：写日志/状态，到上限交回主循环，不再静默干等 */
+    private var verifyNull = 0
     /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
     private var unexplained = 0
     /** 上一帧读到的盘面 + 连续读到同一盘面的次数：动画中间帧不算数 */
@@ -256,6 +260,7 @@ object AutoDriver {
         deadCount = 0
         shotFail = 0
         recheckRetry = 0
+        verifyNull = 0
         needOppMove = false
         needOppSince = 0L
         thinkingAt = 0L
@@ -323,21 +328,26 @@ object AutoDriver {
             LogFile.w(TAG, "读屏卡了 ${AutoReader.stuckMs()}ms，强制释放并恢复浮窗")
             AutoReader.forceRelease()
         }
-        lastBeat = now
+        // 注意：这里不能每跳都把 lastBeat 刷成 now —— 那样子上面的 idle 永远≈3000ms，
+        // 「30 秒没进展就重新拉起循环」的看门狗从来没机会触发（22:52:39 出招后干等 34 秒就是这么静默卡死的）。
+        // lastBeat 只由真正有进展的地方更新：status()、verify() 拿到盘面、以及下面两个看门狗分支。
         if (thinking) {
             thinkingAt = 0L
             status("思考超时，跳过本轮")
-            lastFen = ""
-            turnFor = -1
-            lastMine = -1
-            later(400L) { step() }
-        } else if (idle > 30000L) {
-            // 12 秒没有任何进展：不是对手在长考（单机 AI 一两秒就应招），而是循环断了
-            LogFile.w(TAG, "30 秒没进展，重新拉起循环")
             lastBeat = now
             lastFen = ""
             turnFor = -1
             lastMine = -1
+            verifyNull = 0
+            later(400L) { step() }
+        } else if (idle > 30000L) {
+            // 不是对手在长考（单机 AI 一两秒就应招），而是循环断了
+            LogFile.w(TAG, "30 秒没进展（空闲 ${idle}ms，状态=$beatNote，读屏中=${AutoReader.isBusy()}），重新拉起循环")
+            lastBeat = now
+            lastFen = ""
+            turnFor = -1
+            lastMine = -1
+            verifyNull = 0
             later(200L) { step() }
         }
         main.postDelayed({
@@ -1580,6 +1590,7 @@ object AutoDriver {
         val expected = afterMyMove.substringBefore(' ')
         lastMine = sideOf(shot.grid)
         noEffectPending = 0
+        verifyNull = 0
         // 预判用：对手最可能的应招 = 这次搜索主变的第二步（引擎自己给的最优应法）。
         // Ponder 还会用 MultiPV 再猜一个（低档位），这里只把已知的那步传过去。
         val knownReply = pv.getOrNull(1)?.takeIf { it.length >= 4 } ?: ""
@@ -1634,17 +1645,42 @@ object AutoDriver {
     private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
         if (!running) return
         val ctxV = ctxRef ?: return
-        AutoReader.readOnce(ctxV) { shot, _ ->
+        AutoReader.readOnce(ctxV) { shot, detail ->
             main.post {
                 if (!running) return@post
-                lastBeat = System.currentTimeMillis()
                 val rawFen = shot?.fen
                 // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
                 // 否则会白判成「对手已应招」或「没走成」，多花一轮。
                 val fen = if (rawFen != null && expected.isNotEmpty() && cellDiff(expected, rawFen) in 1..6)
                     repairTypeSwap(expected, rawFen) ?: rawFen else rawFen
+                if (fen != null) {
+                    verifyNull = 0
+                    // 只有真读到盘面才算「有进展」；没读到盘面不能让 lastBeat 一直续命，
+                    // 否则心跳里的「30 秒没进展重新拉起循环」永远触发不了（真机 22:52:39 卡 34 秒）。
+                    lastBeat = System.currentTimeMillis()
+                }
                 when {
-                    fen == null -> later(900L) { verify(before, expected, afterMyMove, knownReply) }
+                    fen == null -> {
+                        // 以前这里静默 later(900){ verify } 无限重试、detail 直接丢掉：
+                        // 真机 22:52:39 出招后连续 32 次没读到盘面，状态永远停在「出招 X」，
+                        // 用户看到的就是「对面走完我方干等、时间快没了都不动」。
+                        verifyNull++
+                        val n = verifyNull
+                        if (n <= 2 || n % 4 == 0) {
+                            LogFile.w(TAG, "出招后确认：读屏失败（连续第 $n 次）detail=$detail 期望=$expected 基准=$before")
+                        }
+                        if (n >= VERIFY_NULL_MAX) {
+                            verifyNull = 0
+                            LogFile.w(TAG, "出招后连续 $n 次读不到盘面（$detail），不再干等：交回主循环重新读盘（基准保留）")
+                            AutoReader.dumpLastFrame("verify-null:$detail")
+                            status("出招后一直读不到盘面（$detail），重新读盘")
+                            lastBeat = System.currentTimeMillis()
+                            later(300L) { step() }
+                        } else {
+                            status("出招后确认中…读屏失败：$detail（第 $n 次）")
+                            later(900L) { verify(before, expected, afterMyMove, knownReply) }
+                        }
+                    }
                     fen == expected -> {
                         applied++
                         noEffectPending = 0
