@@ -59,6 +59,7 @@ class JjClassifyResult {
     var conf: FloatArray = FloatArray(90)
     var codes: IntArray = IntArray(90)     // JS 编码（红 1..7 黑 8..14），空 0
     var tplFail = 0; var repaired = 0
+    var repairedSquares: IntArray = IntArray(0)   // 被数量/将帅修复改过编码的格子（合法兜底重采样用）
     var hidden: IntArray = IntArray(90); var hiddenCount = 0
 }
 

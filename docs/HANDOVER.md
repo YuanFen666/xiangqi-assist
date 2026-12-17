@@ -1528,3 +1528,19 @@ if (w > hh) {
 - JJ 象棋「人机对战」开局 → 点「标定」→ 菜单「学习开局（当前帧）」：日志 `Calib learnFrom learned=true ok=true verifyDiff=2 warm=0.42857143 templates=117 flipped=true mySide=black`，浮窗显示「开局底图学习成功：模板 117」；
 - 点「自动」：首帧有一次 `判读不稳定`（自动重试），随后连续出招 28 步无一次「没找到棋盘」；日志示例：`引擎意见 评2 d20 主变黑 卒7进1 → 红 马二进三 → …`、`出招 g6g5 = 卒7进1`、`出招 h9g7 = 马8进7（预判命中 d22）`、`出招 i9h9 = 车9平8`、`出招 b7e7 = 炮2平5`……；自动期间日志里 `没找到棋盘|判读不稳定` 计数为 0（12:35:09 之后）。
 - 结论：真机「标定 → 学习开局 → 自动」全链路走通，自动能连续读盘、出招、应招。
+
+## 4.9 2026-12-17 r37（0.3.15～0.3.17）：真机自动打完整局 + 六路 B 路线验证
+
+**0.3.15～0.3.16（真机日志逐条查出并修掉）**：
+- `JjEngine.kt`：逐格去抖「与上一稳定值一致就无条件接受」（高亮/光晕让 conf 在 0.55 上下抖，旧逻辑在「接受新值」和「退回旧值」之间逐帧翻转 → codesHash 每帧都变 → 连续判读不稳定）；低置信 streak 门槛 8→3 帧；高置信接受时立刻写回 `prevCodes[sm]`。
+- `AutoDriver.kt`：`判读不稳定` 单列耐心上限 25 次（其余失败仍 8 次）；「点了没生效」先隔 400ms 复读一次确认，仍不变才翻轮次（`noEffectPending`）；`moverByLegalMove` 改成两遍——第一遍只认「一步合法着法」，第二遍认「两步」且两种顺序都认（返回 `10 + (1 - mine)`）；同色换子还原（`repairTypeSwap`）必须经规则引擎检验才采用，防 16:03 那帧「黑车吃红俥、红仕吃回」被无条件还原成假盘面；喂引擎的 FEN 用 `substringBefore(' ')` 补齐；`turnFor = 1 - mv2`。
+- `Ponder.kt`：候选局面存 `List`，新增 `hit(fen)` 命中时立即 `abort` 对应实例，不等满 movetime；`AutoDriver` 预判命中闸门放宽到 `maxOf(12, wantDepth - 4)`，日志加「预判命中，立刻收手取当下最优」。
+
+**0.3.17（真机卡死根因 + 修法）**：
+- 根因：开局学出的本机模板（learnedTplCount>0）下，高亮红俥匹配分数 0.62 不到「跳过重采样」门槛 0.62 的旧值（被跳过重采样）→ 判成马 → 数量修复再把它修成兵。
+- 修法：`JjRecognizer.classifyByColor` 的 skipGate 在 `learnedTplCount > 0` 时提到 0.75；`JjClassifyResult.repairedSquares` 记录所有被数量/将帅修复改过编码的格子；`JjEngine.process` 合法性兜底循环 0..3 把 `repairedSquares` 也加入强制重采样集合（修复过的格子不许跳过重采样）。
+- 离线回归：`JjVerifyKt` 84 项全过；`JjAutoGridCheckKt` 7/7、630/630；卡死帧复现通过。
+
+**真机验证（0.3.17，1240×2772，OPPO PHP110）**：重装后先 `settings put secure enabled_accessibility_services com.xq.assist/com.xq.assist.AutoTapService; settings put secure accessibility_enabled 1`（重装会清掉无障碍），点「再来一局」→ 点浮窗「自动」：从开局走到终局，日志统计 `盘面变化` 99 次、`出招` 198 行（每手两行 = 99 手），引擎评到「杀1」后 `卒4平5` 成杀，屏幕变为红底胜局（胜），随后读屏 14 次「判读不稳定」自动关（终局画面无棋盘，属正常停止）。整局中段无一次「判读不稳定 / 没找到棋盘」，只出现 1 次「抓屏通道计数强制复位」。
+
+**六路 B 路线离线验证**：`docs/B-ROUTE-QJS.md`、`B-ROUTE-GT7.md`（+ `tools/tmp/emu/gt7.json`）、`B-ROUTE-ENGINE.md`、`B-ROUTE-HARDENING.md`、`B-ROUTE-XQ2-DIFF.md`、`B-ROUTE-2D3D.md` 六路产出 + `B-ROUTE-SYNTHESIS.md` 汇总，统一 `wb2api / cn:deepseek-v4.1-flash` 并发跑完。

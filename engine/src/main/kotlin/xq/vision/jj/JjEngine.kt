@@ -285,10 +285,16 @@ class JjEngine {
         var cls = rec.classify(stats)
         // 合法性兜底：识别结果违反兵种数量上限时，对超限格子强制偏移/缩放重采样再判一次
         if (legalityFixEnabled) {
-            for (pass in 0 until 2) {
-                if (JjCodes.codesLegal(cls.codes)) break
-                val bad = JjCodes.overLimitSquares(cls.codes)
-                if (bad.isEmpty()) break
+            for (pass in 0 until 3) {
+                val badSet = LinkedHashSet<Int>()
+                if (!JjCodes.codesLegal(cls.codes)) {
+                    for (s in JjCodes.overLimitSquares(cls.codes)) badSet.add(s)
+                }
+                // 数量修复改过编码的格子也可疑：它可能把误判（车→马）静默修成另一个合法棋子（兵），
+                // 所以同样强制重采样再判一次（真机卡死帧：r0c1 高亮红俥被修成兵）。
+                for (s in cls.repairedSquares) badSet.add(s)
+                if (badSet.isEmpty()) break
+                val bad = badSet.toIntArray()
                 if (rec.forceRefineCells(stats, bad, px, w, h) <= 0) break
                 cls = rec.classify(stats)
             }
@@ -317,7 +323,11 @@ class JjEngine {
             }
             val st = stats[sm]
             val warm = st.warmR
-            val okCell: Boolean = if (raw == 0) {
+            // ★ 与上一稳定值一致就无条件接受：高亮/光晕会让 conf 在 0.55 上下抖，
+            //   旧逻辑在「raw 被接受」和「退回 prev」之间逐帧翻转，codesHash 每帧都变，
+            //   codesSettled 永远到不了 → 真机连续判读不稳定（12:44 那局卡了 15 秒）。
+            val sameAsPrev = prevCodes != null && prevCodes[sm] == raw
+            val okCell: Boolean = sameAsPrev || if (raw == 0) {
                 // 判空：暖色占比确实很低才可信
                 warm < 0.12f
             } else {
@@ -328,16 +338,18 @@ class JjEngine {
                 mergedCodes[sm] = raw
                 if (lowStreak == null) lowStreak = IntArray(90)
                 lowStreak!![sm] = 0
+                // 高置信值立刻写回「上一稳定值」：低置信帧只会守住它，不会把它拽回更旧的值
+                if (prevCodes != null) prevCodes[sm] = raw
             } else {
                 if (lowStreak == null) lowStreak = IntArray(90)
                 val streak = lowStreak!![sm] + 1
                 lowStreak!![sm] = streak
-                if (streak >= 8) {
-                    // 连续 8 帧都不确定，就接受新值，免得永远卡在旧局面上
+                if (streak >= 3) {
+                    // 连续 3 帧都不确定，就接受新值，免得永远卡在旧局面上
                     mergedCodes[sm] = raw
                     lowStreak!![sm] = 0
                     // ★ 同时写回「上一稳定值」，否则下一帧又会退回旧值：合并码在 旧/新 之间来回跳，
-                    //   哈希永远不稳定 → codesSettled 到不了 2 → 真机回复帧永远不落地（只走一步）。
+                    //   哈希永远不稳定 → codesSettled 到不了 → 真机回复帧永远不落地（只走一步）。
                     prevCodes[sm] = raw
                 } else {
                     mergedCodes[sm] = prevCodes[sm]

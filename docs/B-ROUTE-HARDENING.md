@@ -1,221 +1,170 @@
-# B-ROUTE-HARDENING：fork（oxmaner）比 upstream（jjcheat）多的硬化逐段评估
+# B-ROUTE-HARDENING：fork（oxmaner）比 upstream（jjcheat）多出来的硬化逐段评估
 
-对象：`vendor/jjcheat/src/vision/recognizer.js`（2046 行，上游） vs `vendor/oxmaner/src/vision/recognizer.js`（2627 行，fork，净 +581 行）。
-上游已知 bug：`redTh: 0.012` 必须改 `0.20`（否则 16 个黑子被判红）；本文所有 "upstream" 数字都是**已改 redTh=0.20** 之后测的。
+日期：2026-12-17（重测版，覆盖 2026-12-16 旧版）
+对象：`vendor/jjcheat/src/vision/recognizer.js`（**当前 2171 行**） vs `vendor/oxmaner/src/vision/recognizer.js`（**2627 行**）。
+当前差异：`diff --no-index` 共 837 行（+504 / −48），净 +456 行。简报里的「2046 行 / 581 行」是上一轮移植前的旧基线——**当前 upstream 已经吃进了 H1/H2/H3 + redTh 0.20**（`docs/B-KOTLIN-PORT.md:10` 也写明「2171 行，含 H1/H2/H3 + redTh 0.20 补丁」）。`vendor/jjcheat/dist/engine.js` 现在 `redTh` 也是 0.20（dist:3806），旧文档说的 `dist/engine.js:3717 redTh: 0.012` 已不存在；`vendor/probe-upstream-e2e.js` 因为还按 `0.012` 查找补丁点，现在会打印「没找到 redTh: 0.012, 中止」并 `exit(1)`，属于过期台架。
 
 ---
 
 ## 0. 结论（先看这一段）
 
-- **现在不用移植任何一段。** 在唯一有逐格真值的 `phone1_dc` 上，upstream 改 redTh 后端到端 90/90；fork 同图 84/90。581 行硬化不是"上了更好"，在这张图上它反而贡献了 2 个新误报。
-- **若要为换皮肤/换光照做储备，按这个顺序移：H1（河带红/黑墨判据）→ H2（背景亮度模型 devL）+ H3（Otsu 墨迹阈值）**，H2 与 H3 必须同一批做（H3 的 `inkThOcc` 由 H2 的 `calibrateBoardLevel` 产出，消费者散在 5 处）。
-- **H4（2.1.56 自适应墨迹兜底）不要原样移植。** 实测它把 phone1_dc 的 **全部 59 个空格**都染出了假墨（0.005~0.243），是 r1c4/r8c4 两个误报的直接原因；在内存里把它关掉后，fork 的 `classifyByColor` 立刻从 88/90 变成 **90/90**。
-- H5（faceR）、H6（dark 阈值 72→100）、H7（findPipRect ROI）、H9（BOARD_PRIOR 回调）当前**没有证据**表明需要，建议不移植；H8（alignGridToOpening）只在"手动四点标定偏差大 + 是标准开局"时有用，需要改管线，暂不移植。
-- 如果只允许移一段：**移 H1**（约 15~20 行、可独立、风险最低）。
+- **现在不用移植任何一段。** 当前 upstream（已含 H1/H2/H3 + redTh 0.20）在 7 张 2D JJ 截图上，`classifyByColor`（学背景后，即实际使用的档 2）**7/7 全部 90/90**；fork 原样反而只有 **88~89/90**。把 fork 的 H4 在内存里关掉之后，fork 与当前 upstream 的 4 档成绩 **逐张完全一致**（见 §2）。也就是说：这 456 行里**没有任何一段在现有 7 图上给 fork 挣到分**，唯一还在起作用的 H4 是净负分。
+- **H4（2.1.56 自适应墨迹兜底）禁止原样移植。** 它在 7 张图上给 35~65 个空格/张凭空造出墨迹（最高 inkR 0.234~0.260），导致档 1 多 8~34 个误报、档 2 多 1~2 个误报（phone1 是 r1c4、r8c4）。fork 关掉 H4 后档 1/档 2 与 upstream 完全持平。
+- **H5（faceR）是死字段**（只写不读，全仓库没有消费者）；**H9（BOARD_PRIOR）没有任何实测证据**（未验证）；**H6（dark 阈值 72→100）** 改了 46~75/90 格的 `darkR`，但 7 张图的 `darkInkR` 与 4 档成绩 0 变化；**H7（findPipRect ROI）** 纯性能，2.24× 加速但一次只省约 8ms；**H8（alignGridToOpening）** 对「手动四角 ±20~30px 平移误差」这个它自称要修的主场景**直接短路不生效**（`already=true`），只有整体缩放类粗错位能救（3 张图 scale=0.88 分别 77→90、65→82、71→76），而且要动 bundle 管线 + Kotlin 移植，**暂不移植**。
+- **反向差异**：upstream 的 `classifyByTemplate` 有 `strongInk` 分支（`UP:1855-1862`），fork 没有；这是 upstream 比 fork 好的地方，**保留 upstream 现状，不要回退**。
+- **若将来必须为换皮肤/换光照做储备，按这个顺序**：① 先拿到真机失败帧再决定 H4（必须收紧触发条件后重测，不是原样移）→ ② 真机出现「无 bgModel / 纯颜色兜底」下黑子漏判时再移 H6（2 行常量）→ ③ 真机出现整体缩放类粗错位 + 开局锚盘时再重构 H8 → ④ H7 只在性能有诉求时顺手移。H5、H9 不移；`estimateGain` 的 ★2.1.96 注释不移（描述的是不存在的函数）。
 
 ---
 
-## 1. 实测证据（本仓库、可复跑）
+## 1. 差异全景（当前 2171 vs 2627）
 
-工具：`tools/tmp/harden/recog.diff`（完整 diff，886 行）、`tools/tmp/harden/diag-phone1.js`（逐档诊断；注意它在第 86 行 `trk.startPieceMap` 处会崩——tracker 导出的是 `startPieceMap` 不是方法，档 1~4 的输出已正常打完）。
-下面三组数字是把 fork 源码读进内存、字符串替换后 `Module._compile` 得到的，**没有改任何源码文件**。
+### 1.1 已经在当前 upstream 里的 fork 特性（不是差异，别重复移植）
 
-### 1.1 逐档对照（phone1_dc，x0=78 dx=123.5 y0=735 dy=118.3，ratio=0.30）
-
-| 画面 | upstream（redTh=0.20） | fork |
-| --- | --- | --- |
-| `classifyByColor`（学背景后） | **88/90**，假阳 **r4c4、r5c4** | **88/90**，假阳 **r1c4、r8c4** |
-| `classifyByTemplate`（学模板后） | 70/90（20 假阴，模板按类别分组的已知问题） | 69/90（+1 假阳 r1c4） |
-| `classify()` | 70/90 | 69/90 |
-| 端到端 `process`（已知结论，本次未重跑） | **90/90，FEN 十行全对** | **84/90，fen=""，skipReason=illegal** |
-
-### 1.2 两个误报格的真身
-
-| 格 | 真值 | 谁读错 | meanL | inkR | redInkR | darkInkR | warmR | darkR | redR | faceR |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| r4c4 | `.` | upstream 读 B | 201.9 | 0.000 | 0 | 0 | 0.413 | 0 | 0 | — |
-| r5c4 | `.` | upstream 读 B | 200.6 | 0.000 | 0 | 0 | 0.633 | 0 | 0 | — |
-| r1c4 | `.` | fork 读 B | 191.0 | **0.238** | 0 | 0.238 | 0.241 | 0 | 0 | 0.300 |
-| r8c4 | `.` | fork 读 B | 179.6 | **0.243** | 0 | 0.243 | 0.124 | 0 | 0 | 0.241 |
-
-- **upstream 的两个误报**：`classifyByColor` 只靠 `warmR >= bg.warmThreshold`；这帧 `warmThreshold = 0.4127`，河界中心的 r4c4(0.413) / r5c4(0.633) 刚好过线。两格 `inkR=0`，根本没有棋子。`process` 靠后级置信度/稳定值逻辑把这两个吃掉了，所以 e2e 仍是 90/90。
-- **fork 的两个误报**：`r1c4/r8c4` 是九宫对角线交叉点的棋盘装饰。fork 里它们的 `inkR` 从 0 变成 0.238/0.243，**全部来自 H4 的自适应墨迹兜底**：这两格"亮底 (meanL≥179) + 对比度≥45"触发兜底，把网格线/木纹重新切成了"墨"。
-
-### 1.3 H4 的净效果：把 59 个空格全染上假墨
-
-| | 空格有墨（inkR>0.005） | 空格最高 inkR | 空格 ≥0.13 的个数 | 真棋子 inkR 最小值 | `inkThOcc` |
-| --- | --- | --- | --- | --- | --- |
-| fork 原样 | **59/59** | **0.243** | 7 | 0.249 | 0.196 |
-| fork 关掉 H4 块（内存替换 `if (wantPatch && patchL && n > 0) {` → `if (false && ...)`） | 2/59 | 0.007 | 0 | 0.249 | 0.130 |
-| upstream（无 H4） | 2/59 | 0.007 | 0 | 0.249 | 无此字段 |
-
-关掉 H4 后 `classifyByColor`：**90/90**（假阳 0、假阴 0、颜色错 0）。也就是说：**H2+H3 在这张图上是净收益（88→90），H4 是净损失（把 90 拖回 88）。**
-
-### 1.4 H8 在 phone1_dc 上没有乱动
-
-用真四角调 `alignGridToOpening`：71ms，`already=true, accepted=false, occHit=25, idOccHit=25, emptyHit=6, idEmptyHit=6, shift=0`，角点未被改。中局帧里"开局 32 子"先验不成立，它什么都没做——既没帮忙也没添乱。
-
-### 1.5 证据强度说明（避免把注释当实测）
-
-- **A 级 = 本仓库实测**：phone1_dc 的相关数字（上面 1.1~1.4）。
-- **B 级 = fork 源码注释里记录的真机事故**（2026-11-16 等）：本仓库**没有那几张真机帧**，无法复现，只能作为"什么皮肤/光照下可能翻车"的线索。
-- **C 级 = 推测/未验证**：文中会明确标出。
-- 另外 6 张 `phone*.rgba` 无真值；phone4/5/7 连网格都没量，故**不做**"换皮肤正确率"的结论。
-
----
-
-## 2. 逐段差异总表
-
-| 编号 | 段 | upstream 行号 | fork 行号 | 估计净变化 | 性质 | 优先级 |
-| --- | --- | --- | --- | --- | --- | --- |
-| H1 | 河带（row4/5）红/黑墨特殊判据 | `classifyByTemplate` 1719–1733；`classifyByColor` 1945–1965（无河带分支） | `classifyByTemplate` 1941–1965；`classifyByColor` 2226、2236–2251 | ~15–20 行 | 判据补丁 | **P1（若移植，先移它）** |
-| H2 | 背景亮度模型（hiTh/loTh/mad/boardL）+ `devL` 偏离 + hasFace 亮度替代 + matchCell 预筛 | `learnBackground` 1436–1505；`classifyByColor` 1951–1965；`classifyByTemplate` 1724–1738；`matchCell` 1573–1586 | `calibrateBoardLevel` 1663–1696（不含 Otsu 尾）；`learnBackground` 1582–1647；`classifyByColor` 2185–2270；`classifyByTemplate` 1928–1929、1966–1973；`matchCell` 1769–1800；常量 29–33 | ~90 行 | 需重构 | **P2（与 H3 同批）** |
-| H3 | Otsu 墨迹阈值 `inkOtsuThreshold` + `inkThOcc` 接入 | 无对应；`classifyByTemplate` 1722 固定 0.085/0.22；`matchCell` 1586 只有 warmRatio；`classifyByColor` 1960 只有 warmR | `inkOtsuThreshold` 979–999；`calibrateBoardLevel` 1683–1696；`learnBackground` 1632–1645；`matchCell` 1788–1792；`classifyByTemplate` 1937–1944；`classifyByColor` 2224–2225 | ~35–45 行 | 单函数+接入 | **P2（与 H2 同批）** |
-| H4 | 自适应墨迹兜底（2.1.56）+ `patchL/patchRi/patchDi` 采样数组 | 无 | `sampleCell` 1149–1151、1238–1240、1290–1343、1337–1338、1356–1358 | ~65–75 行 | 函数内嵌块 | **P0：禁止原样移植** |
-| H5 | 白面检测 `faceR`（`L>=186 && rb>20`） | 无 | `sampleCell` 1177、1209、1237、1351 | ~5 行 | 死字段 | P4 不移植 |
-| H6 | dark 亮度阈值 `L<72` → `L<100` | 1147、1209 | 1204、1274 | 2 个字面量 | 纯常量 | P4 不移植（未验证） |
-| H7 | `findPipRect` 按 `pts` 圈 ROI + 循环起点 | 2000–2039（三参）；`sampleAll` 1299 调用 | 2314–2396（四参）；`sampleAll` 1445 调用 | ~25 行 | 纯性能 | P4 暂不 |
-| H8 | `alignGridToOpening` 开局匹配滤波对齐 | 无；管线无调用 | 2397–2623（+导出 2626）；`tools/bundle.js` 865–875 调用、898 跳过 refineGrid | ~250 行（函数 ~227） | 需重构+改管线 | P3 按需 |
-| H9 | `BOARD_PRIOR` 数值回调 | 475–479（0.065731/0.108391/0.2771/0.04835） | 485–496（0.0666/0.1078/0.2773/0.0484） | 4 个数 | 纯常量 | P4 不移植 |
-| N | 非功能：`sampleAll` 注释被换成 2.1.96 残留、`classifyByTemplate` 返回换行、导出列表 | 1244–1254、1738、2041–2046 | 1367–1396、2170、2624–2627 | — | 噪音 | 不移植 |
-
-> 注：任务简报里把 `inkCoreR / redInkCoreR / darkInkCoreR` 列为 fork 独有，实际**两版都有**（upstream `sampleCell` 1086/1180–1182/1233–1235，`classifyByTemplate` 1746–1748；fork 同样）。fork 的差别只是 H4 兜底会覆盖这三个值。真正的 fork 专属新增是 H1~H4、H5、H6、H7、H8、H9。
-
----
-
-## 3. 逐段详情
-
-### H1 河带（row4/5）红/黑墨特殊判据
-
-- **行号**：upstream `classifyByTemplate` 1719–1733（`isRiverRow`、`inkTh = isRiverRow ? 0.22 : 0.085`、`hasInk`）；upstream `classifyByColor` 1945–1965（完全没有河带概念）。fork `classifyByTemplate` 1941–1965（`inkBase`/`inkTh = isRiverRow ? max(0.16, inkBase+0.05) : inkBase`、`hasInk = isRiverRow ? (inkR>=inkTh || redInkR>=0.06 || darkInkR>=0.15) : inkR>=inkTh`）；fork `classifyByColor` 2226（`isRiverSq`）、2236–2251（`occupied = redInkR>=0.06 || darkInkR>=0.15 || devL>0.25`）。
-- **解决什么问题 / 触发条件**：河界两行写着「楚河」「汉界」+ 水纹，水纹在空格里产生假墨（fork 注释记录：最高 0.094，灰）；而站在河沿上的真棋子总墨被水纹冲淡到 0.108~0.18。两段区间重叠，所以**不能用「总墨迹抬高门槛」判河带**：
-  - 抬高（upstream 的 0.22）：真子 `inkR` 0.108~0.18 < 0.22 → 丢子。fork 注释记录的真机事故（2026-11-22 12:24，截图 bad3）是 row5 两枚红兵整格丢失，引擎据此给出「车七进五」这种真实盘面走不通的着法（B 级证据）。
-  - 不抬（只靠暖色）：空格 warmR 过线就误报——**phone1_dc 的 r4c4/r5c4 就是这种**（A 级证据：两格 inkR=0、warmR 0.413/0.633 > 0.4127，被 upstream 的 classifyByColor 读成黑子）。
-  - fork 的解法：河带单独用**红墨分量 / 黑墨分量**判（空格 redInkR 恒 0、水纹 darkInkR ≤0.108；红子 redInkR 0.115~0.182、黑子 darkInkR 0.177~0.209），并保留亮度偏离 `devL>0.25` 兜底。
-- **能否独立移植 / 耦合**：能。核心只用 `sampleCell` 现有字段（`inkR/redInkR/darkInkR`），`classifyByTemplate` 那段是独立表达式；`classifyByColor` 的 fork 版借用了 `bgModel.inkThOcc` 和 `devL`——不移植 H2/H3 时省掉 `devL` 项、`inkTh` 改用 `0.16` 或原 `0.22` 即可，不影响红/黑墨两个判据本身。`RIVER_RED_OCC=0.06 / RIVER_DARK_OCC=0.15` 是 fork 局部 `var`（2248–2249），不是模块常量，搬的时候直接带上。
-- **移植难度**：单函数级（跨两个函数各改一小段），约 **15–20 行**。
-- **优先级**：**P1**。如果只移一段，就是它：改动最小、判据来自明确的真机数字、在 phone1_dc 上不会制造新误报（它会顺带把 r4c4/r5c4 判空，只要 `classifyByColor` 的占位判据不再单靠 warmR——这一步需要 H2/H3 的 `inkR` 判据配合，或者最小改法：河带行 `occupied = (redInkR>=0.06 || darkInkR>=0.15 || warmR>=warmTh)`？不对——上表已证 r4c4 的 redInkR/darkInkR 都是 0，河带分支下它自然为空；非河带仍走 `warmR>=warmTh`。所以 H1 单独放到 upstream 的 `classifyByColor` 也能修掉那两个误报：河带行改用「红/黑墨分量」判占位，不看 warmR）。
-
-### H2 背景亮度模型（hiTh/loTh/mad/boardL + `devL`）
-
-- **行号**：fork 新增 `calibrateBoardLevel` 1663–1696（亮度部分 1663–1677、1694–1695）；fork `learnBackground` 1582–1647（`lv` 调用 1583、`vals.length<10` 早退 1591、`Object.assign({...}, lv)` 1632–1645）；fork `classifyByColor` 2185–2270（`lvOK` 2199、`devL` 2228–2233、`occupied` 2234–2261、非 lvOK 颜色兜底常量 2189–2193、颜色判定 2264–2267）；fork `classifyByTemplate` 1928–1929、1966–1973（`hasFace` 由 `warmR>=0.28` 换成 `meanL>hiTh || meanL<loTh`）；fork `matchCell` 1781–1799（空格预筛）；fork 常量 29–33。upstream 对应：`learnBackground` 1436–1505（没有 lv）、`classifyByColor` 1945–1966（只有 warmR）、`classifyByTemplate` 1724–1738（`hasFace = warmR>=0.28`）、`matchCell` 1573–1586（只有 `warmRatio<0.18`）。
-- **解决什么问题 / 触发条件**：
-  - 木色棋盘（199,167,112）R−B=87 也满足暖色定义，90 格 warmR 全在 0.7~0.9；交叉点深色网格线又让空格的 inkR 到 0.1~0.25 → 占位判据整盘误判。fork 注释记录 2026-11-16 真机 **81/90 格判有子**（实际 32 子）、verifyDiff 73（B 级证据）。
-  - 浅木色盘面 + 黑字皮肤：棋子盘面亮度 L148~178 落在"空格亮度区间"里 → 2.1.59 真机帧判有子=6（B 级）。
-  - fork 做法：以 90 格 meanL 的中位数为棋盘底色，用 MAD 自适应上下界；亮度偏离 `devL` 只做辅助（>0.25 兜底），占位主判据让给墨迹（H3）。`matchCell` 的空格预筛改成「无墨且亮度落在空格带」才算空——保住浅木色皮肤下的真棋子。
-  - upstream 在哪会吃亏：`classifyByColor` 1960 的 `occupied = s.warmR >= warmTh` 在木色盘面必然大片误报；phone1_dc 上已经看到 2 个（r4c4/r5c4，warmR 0.413/0.633 vs 阈值 0.4127；process 把它们吃掉了，所以 e2e 没暴露）。`classifyByTemplate` 的 `hasFace = warmR>=0.28` 在木色棋盘上恒真，空格也能过第一关，全靠后面 `score<0.10` 兜底。
-- **能否独立移植 / 耦合**：**不能只搬 `calibrateBoardLevel` 一个函数**——它产出 `hiTh/loTh/boardL/mad`，消费者有 4 处（`learnBackground`、`classifyByColor`、`classifyByTemplate`、`matchCell`），还得把 `inkThOcc` 一起接上（即 H3）。是 H2+H3 一整包。
-- **移植难度**：需重构，约 **90 行**（亮度模型 ~15 + learnBackground 合并 ~10 + classifyByColor 改写 ~40 + classifyByTemplate hasFace ~5 + matchCell ~15 + 常量 5）。
-- **优先级**：**P2**（与 H3 同批；在 H1 之后）。注意移植时 **`classifyByColor` 的默认 `redTh` 仍要设 0.20**——fork 源码 2188 还是 `redTh: 0.012`，只是 lvOK 路径改用红/黑墨分量判色、绕开了它；非 lvOK 兜底路径（2258–2267）仍会用到 `redTh`（仅当 `s.redR` 存在且 `hasInkStats` 为假时）。
-
-### H3 Otsu 墨迹阈值 `inkThOcc`
-
-- **行号**：fork 新增 `inkOtsuThreshold` 979–999；`calibrateBoardLevel` 尾部 1683–1696；`learnBackground` 合并 1632–1645；消费者 `matchCell` 1788–1792、`classifyByTemplate` 1937–1944、`classifyByColor` 2224–2225。upstream 无对应，固定 `0.085`（`classifyByTemplate` 1722，河带 0.22）或只靠暖色。
-- **解决什么问题 / 触发条件**：2.1.60 真机帧——采样盘 47px 带进邻格细线，空格墨迹基线到 0.12，若用「中位数×2.2」=0.267，高过一半棋子的墨迹（0.18~0.26）→ 整盘判空。Otsu 在两簇之间找谷底（该帧 0.17：空格 ≤0.16、棋子 ≥0.18）。fork 用 `max(0.13, min(0.32, bestT))`，并把 `gap>=0.06 && bestT>=0.10` 当两簇可分；单峰（空盘/满盘）判 `ok=false`、返回 `th=0.30`。
-- **upstream 在哪吃亏**：固定 0.085 在"空格基线 0.12"的皮肤上会把空格判有子（如果走 ink 判据的路径）；固定 0.22 河带又会杀真子（见 H1）。phone1_dc 实测：干净图 `inkThOcc=0.130`，与真棋子 inkR（最小 0.249）之间空档 0.12——安全。**注意**：fork 里 `inkOk/inkGap` 只写进 `bgModel` 和诊断，`classifyByColor/classifyByTemplate` **没有检查 `inkOk`**，单峰时照样拿 `0.30` 当阈值。这是 fork 自身的潜在弱点，移植时应补上"`inkOk=0` 时退回固定阈值或不出结论"。
-- **能否独立移植 / 耦合**：`inkOtsuThreshold` 函数本身可独立；但要生效必须把 `inkThOcc` 注入 `bgModel` 并接到 3 个消费者上，和 H2 共用 `calibrateBoardLevel` 的返回结构。**和 H2 一起做**。
-- **移植难度**：单函数 + 接入点，约 **35–45 行**。
-- **优先级**：**P2**（与 H2 同批）。
-
-### H4 自适应墨迹兜底（2.1.56）+ 采样数组
-
-- **行号**：fork `sampleCell` 1149–1151（`patchL/patchRi/patchDi` 三个 `Float32Array(PW*PW)`）、1238–1240（填充）、1290–1343（兜底块本体）、1337–1338（覆盖 `coreInk/coreRedInk/coreDarkInk`）、1356–1358（返回 `inkCoreR/redInkCoreR/darkInkCoreR` 不变）。upstream 无。
-- **解决什么问题 / 触发条件**：fork 注释称真机遇到"棋子盘面象牙白 L≈208、绝对阈值（`isRedInk`/`isDarkInk`）一个墨点都抓不到"→ `matchCell` 分数恒 0 → 整盘棋子被当空格丢掉，`verifyDiff` 正好等于开局子数 32（B 级）。触发条件：`absInk < 8/576` 且 patch 最高亮度 `hi>=190`、对比度 `contrast>=45`；然后用 `thr = lo + 0.40*contrast` 重切 patch，按 `patchRi>patchDi` 分红/黑；`mInk > n*0.55` 则清零。
-- **实测问题（A 级）**：在 phone1_dc 这种浅色底上，**空格的平行条件同样成立**——空格 patch 的高亮木纹 + 网格线就够 `hi>=190 && contrast>=45`。结果 59/59 个空格全部被重切成"墨"（0.005~0.243，7 格 ≥0.13），2 格（r1c4/r8c4）越过 `inkThOcc=0.196` 被读成黑子。而且兜底**只影响本来 absInk=0 的空格**（真棋子 absInk 本来就多，不触发）——它在结构上就是"专门往空格里加墨"的。关掉它 → 90/90。
-  - 结论：**它 "解决" 的问题是真实的，但解法把"这一格有一个白脸棋子"和"这一格是亮底空格"当成了同一种东西**。要留只能重写门控（例如只对整盘 `absInk` 中位≈0 且模板分有证据的格子；或者只对"有圆盘轮廓"的格子），不要按格触发。
-- **能否独立移植 / 耦合**：源码上可连同 3 个数组一起摘（~70 行），但它是 `sampleCell` 内部对 `ink/redInk/darkInk/core*` 的后置改写，会污染 H3 的 Otsu 结果；不建议独立移植。
-- **移植难度**：单函数内嵌块 + 3 个数组，约 **65–75 行**（搬注释另算）。
-- **优先级**：**P0——不要原样移植**（当前唯一被实测证明"帮倒忙"的一段）。
-
-### H5 白面检测 `faceR`（`L>=186 && rb>20`）
-
-- **行号**：fork `sampleCell` 1177（`let faceN=0`）、1209（`if (L >= 186 && rb > 20) faceN++;`）、1237（`face += faceN*inv`）、1351（`faceR: face/denom`）。upstream 无。
-- **解决什么问题 / 触发条件**：意图是识别"象牙白棋子脸"的亮度/色偏范围。**但全仓库没有任何消费者**：`recognizer.js` 里 `faceR` 只出现在返回值；`tools/bundle.js`、`classifyByColor`、`classifyByTemplate` 都没有读它。是一个纯诊断死字段。
-- **能否独立移植 / 耦合**：无耦合（无消费者，也没有任何逻辑依赖）。
-- **移植难度**：纯常量/加字段，约 **5 行**。
-- **优先级**：**P4，不移植**（除非以后有人真的拿它做判据；到那时再按那个判据的需要重算阈值）。
-
-### H6 dark 亮度阈值 `L<72` → `L<100`
-
-- **行号**：upstream 1147（`patchN` 循环）、1209（`patch` 循环）；fork 1204、1274。
-- **解决什么问题 / 触发条件**：把"暗像素"的口径从 L<72 放宽到 L<100，让 `darkR / darkInkR` 更容易累计。fork 里没有为这一个改动单独写的注释/事故记录；它和 H2 的非 lvOK 兜底（`darkR>=0.45` 判"有脸"、`darkR>=0.20` 判"有墨"）以及红黑判定（`redInkR > darkInkR*0.30`）有交互。phone1_dc 上可见影响：r0c0 `darkR` 0.335→0.404、r8c0 0→0.037、r0c0 `darkInkR` 0.373→0.404。没有观察到由此产生的错格，也没有找到它对应的真机失败记录（未验证）。风险：红子暗度边界附近的格子，`darkInkR` 增大可能把红判成黑（因为判色条件里分母变大了），没有实帧可证。
-- **能否独立移植 / 耦合**：纯常量（2 处），但效果与颜色判据耦合；不能证明安全。
-- **移植难度**：纯常量，2 个字面量。
-- **优先级**：**P4，不移植**（未验证）。
-
-### H7 `findPipRect` 按 `pts` 圈 ROI
-
-- **行号**：upstream `findPipRect(pixels,w,h)` 2000–2039、`sampleAll` 1299 调用；fork `findPipRect(pixels,w,h,pts)` 2314–2396、`sampleAll` 1445 调用。
-- **解决什么问题 / 触发条件**：纯性能。画中画浮窗的洋红边框只在棋盘区域附近可能出现，fork 用 90 个格点外接矩形外扩 `pad=max(24, ...)` 限定扫描范围，循环从 `sy0/sx0` 起。fork 注释给出 1284x2778 从约 89 万次采样降到约 33 万次/帧（B 级，未在本仓库计时）。识别结果不应变化；潜在风险：`pts` 明显偏离真实棋盘时 ROI 可能扫不到浮窗 → `pipRect=null`（漏检浮窗）。phone1_dc 上没有单独测它的耗时/结果。
-- **能否独立移植 / 耦合**：单函数 + 一处调用，需要 `sampleAll` 把 `pts` 传进去。
-- **移植难度**：单函数，约 **25 行**。
-- **优先级**：**P4，暂不移植**（等真有帧率/耗时问题再做）。
-
-### H8 `alignGridToOpening` 开局匹配滤波对齐
-
-- **行号**：fork 2397–2623（函数本体，~227 行）、2626（导出）；fork `tools/bundle.js` 865–875（取 `startPieceMap()` 分 `opAl/emAl`、调用、accepted 时 `setCorners`）、898（accepted 则跳过 `refineGrid`）。upstream 无此函数、无调用。
-- **解决什么问题 / 触发条件**：真机 2.1.57/58 日志记录——手动点四角天生 ±30px 误差（顶边带 35px 斜率），采样窗中心偏 20px+ 后 patch 只擦到棋子边缘，亮度只被拉低 20~30、仍落在空格区间 → 32 个子全判空（90 格 meanL 150~195、判有子=0，B 级）。`refineGrid` 的暖亮掩码在木色棋盘上整块命中，等于对噪声对齐，会把格点从棋子上拖走（B 级）。函数做法：用"标准开局 32 子"位置做匹配滤波，先经典平移/缩放粗扫，再坐标下降，最后四角独立微调；只有 `accepted`（`occHit>=18` 且比恒等网格提升 ≥150、欲提升 `emptyHit` 等门）才改角点。**只有标准开局（或接近开局）能凑出这个分布；中局/大厅不满足就什么都不改**（手机截图 phone1_dc 实测：`already=true, accepted=false`，71ms，角点不变，A 级）。
-- **能否独立移植 / 耦合**：函数要依赖 `inkOtsuThreshold`（H3，其实可以内置简化阈值）、`bilinear`（两版都有）和 tracker 的开局位置表（两版都有 `startPieceMap`，但要确认 upstream tracker 的导出名是 `startPieceMap`）。**真正麻烦的是管线**：只搬函数不接线等于零；接线上游要改 `tools/bundle.js`/`dist/engine.js` 的 process 入口（采图 → `setCorners` 之前对齐、accepted 时覆盖四角并跳过 `refineGrid`）。这是"改 upstream 管线"，不在 recognizer 一个文件里。
-- **移植难度**：需重构，函数 ~227 行 + 管线 ~20 行 ≈ **250 行**。
-- **优先级**：**P3，按需**。只有真机上"手点四角偏差大 + 开局对齐"成为实际问题时才值得；当前 phone1_dc 真四角下是 no-op，帮不上中局帧；而且它解释不了 fork 84/90（同帧 accepted=false）。
-
-### H9 `BOARD_PRIOR` 数值回调
-
-- **行号**：upstream 475–479（`x0:0.065731 cw:0.108391 y0:0.277100 ch:0.048350`）；fork 485–496（`x0:0.0666 cw:0.1078 y0:0.2773 ch:0.0484`）。
-- **解决什么问题 / 触发条件**：fork 注释说是回到 `lichengyang51/jjcheat` 从 5 张真机截图反解出的"原项目值"；它只是 `refineByPieces` 的搜索起点，后面还有三级搜索会收敛，数值差异 <0.1%。没有任何失败记录或验证表明这 4 个数有实质影响。
-- **能否独立移植 / 耦合**：纯常量。
-- **移植难度**：纯常量，4 个数 + 注释。
-- **优先级**：**P4，不移植**（未验证，且上游原值本身也是同一来源的反解值）。
-
-### N 非功能性差异（不单列优先级）
-
-- upstream 1244–1254 vs fork 1367–1396：`sampleAll` 前面的注释块被换成「★ 2.1.96 真正的自动标定…」大段说明，但 fork 已删除自动标定（bundle 855 写明「2.1.96 自动标定已移除，四角一律来自手动四点标定」）。**残留注释与代码不符**，不要搬。
-- upstream 1738 vs fork 2170：`return {...}` 换行，无功能变化。
-- upstream 2041–2046 vs fork 2624–2627：fork 导出多一个 `alignGridToOpening`。
-- 任务简报里列的 `inkCoreR / redInkCoreR / darkInkCoreR` 不是 fork 独有（见上文注）。
-
----
-
-## 4. 优先级排序与处置建议
-
-| 顺序 | 段 | 建议 | 理由（证据等级） |
+| 特性 | 当前 upstream 位置 | 当前 fork 位置 | 说明 |
 | --- | --- | --- | --- |
-| 0 | H4 自适应墨迹兜底 | **禁止原样移植**；若要保留必须重写门控（整盘零墨且有模板证据时才启用，不得按格触发） | A：phone1_dc 59/59 空格被染假墨，制造 r1c4/r8c4 两个误报；关掉后 fork classifyByColor 90/90 |
-| 1 | H1 河带红/黑墨判据 | **若移植，先移这段**（~15–20 行） | B：2026-11-22 真机河沿两红兵丢失→非法着法；A：phone1_dc 河界中心 2 个 warmR 误报的根因 |
-| 2 | H2 背景亮度模型 + H3 Otsu 墨迹阈值 | **同一批移植**（合计 ~125–135 行，需重构）；移植后必须在 phone1_dc 上复测 e2e 仍 90/90，并补 `inkOk=0` 的退化分支 | B：木色棋盘 81/90 误报、浅木色+黑字判有子=6、采样盘邻格细线致整盘判空（真机记录） |
-| 3 | H8 alignGridToOpening | 暂不移植；等"手点四角偏差大 + 开局对齐"成为实际需求再连同管线一起做 | B（真机 32 子全判空）+ A（phone1 真四角 no-op） |
-| 4 | H5 faceR / H6 dark 阈值 / H7 findPipRect ROI / H9 BOARD_PRIOR | 不移植 | H5 死字段；H6/H9 未验证；H7 纯性能（无需求） |
+| `inkCoreR / redInkCoreR / darkInkCoreR` | `UP:1264-1266`，消费者 `UP:1378`、`UP:1830-1832` | `FK:1356-1358` | 已移植 |
+| `devL` 背景亮度偏差模型 | `UP:2064-2068`，`calibrateBoardLevel` `UP:1540` | `FK:1663` 起 | 已移植 |
+| `isRiverSq` 河带特殊判据 `redInkR>=0.06 \|\| darkInkR>=0.15 \|\| devL>0.25` | `UP:2062-2076` | `FK:2215` 附近 | 已移植（fork 只是把 0.06/0.15 提成局部变量 `RIVER_RED_OCC/RIVER_DARK_OCC`，逻辑相同） |
+| `inkOtsuThreshold` / `inkThOcc` 墨迹占位阈值 | `UP:960`、`UP:2060-2061` | `FK:979`、`FK:2211-2212` | 已移植（仅注释不同） |
+| `matchCell` 亮度预筛、`classifyByTemplate` 河带 `hasInk` | `UP` 对应函数 | `FK` 对应函数 | 已移植（仅注释/变量名不同） |
+| `redTh: 0.20` | `UP:2036`；dist `3806` | fork 是 `0.012`（`FK:2188`） | 保持 upstream 的 0.20，别抄 fork 的 0.012 |
 
-**明确回答验收问题**：
+### 1.2 当前仍是 fork-only 的差异（逐段）
 
-> **现在不用移植。** phone1_dc 上 upstream（redTh=0.20）已经 e2e 90/90；581 行硬化不是当前正确率的必要条件，其中 H4 还会主动制造误报（fork 同图 84/90，classifyByColor 也只有 88/90，而关掉 H4 是 90/90）。
-> 若为了其它皮肤/光照提前加固，**先移植 H1，再整包移植 H2+H3（不含 H4）**；H8 按需；其余不动。
-> **没有"必须先移植"的段**——当前所有可用真值帧上没有观察到 upstream 的 e2e 失败；上面的 B 级风险来自 fork 自己的真机记录，本仓库没有那些帧可以复现。
-
----
-
-## 5. 未验证 / 需要后续实测的点
-
-1. **另外 6 张图没有逐格真值**（phone4/5/7 连网格都未量），所以"换皮肤正确率"完全没有验证；本文所有"木色棋盘 81/90"等数字都是 fork 源码注释里的历史真机记录（B 级），不是本仓库实测。
-2. **H2+H3 移植后的端到端数字**：本次只验证了 fork 源码在 phone1_dc 上的 `classifyByColor`（关 H4 后 90/90）；"upstream + H1/H2/H3"组合没有实际拼出来跑 e2e——要落地必须先做这个组合并在 7 张图上（至少 phone1 有真值）确认不退化。
-3. **fork 84/90 的确切原因**：已知缩水来自 fork 的 end-to-end 流程，但逐帧定位没做（H8 在 phone1 真四角下 no-op，H4 只解释分类层的 2 个假阳；84 与 90 之间还有 4 格差异来自 dist/bundle 其它改动或后续合法化/校验门）。本次没有展开。
-4. **H4 对"象牙白 L≈208"原场景是否真的有效**：没有那张真机帧，无法复现它声称的"32 子全丢"，只验证了它在浅色底上会误触发。
-5. **H6 的 dark 阈值、H9 的 BOARD_PRIOR、H7 的性能收益**：均未在本仓库量测。
-6. **H3 的 `inkOk=0` 分支**：fork 消费者没有检查 `inkOk`；空盘/满盘时的行为只是读代码推断（C 级）。
+| 编号 | 函数 / 行号（UP / FK） | 内容与触发条件 | 能否独立移植 / 耦合 | 移植难度 + 预计行数 | 优先级 |
+| --- | --- | --- | --- | --- | --- |
+| **H4** | `sampleCell` 内的自适应墨迹兜底<br>UP：无（`sampleCell` 1113 起）<br>FK：1288–1343（注释 1290–1299，代码 1300–1343）；配套数组 FK:1140、1149–1151、1228–1230 | 触发：`wantPatch && patchL && n>0`，且整格绝对判据抓到的墨点 `absInk<8`，且 `hi>=190` 且 `contrast>=45`；用 `thr=lo+0.40*contrast` 对该格重新二值化，覆盖 `ink/redInk/darkInk/core*`；若 `mInk>n*0.55` 则清空。它想解决的是「象牙白盘面 L≈208、字一个墨点都抓不到 → matchCell 恒 0 → 整盘棋子全丢、verifyDiff=32」（来自 fork 注释，**本仓库 7 张图复现不到**，未独立验证） | 与 fork 其它改动无耦合，但需要 `patchL/patchRi/patchDi` 三个数组（两个采样循环里都要填）。可单独摘出，但**摘出即带毒** | 单函数，约 **66 行**（代码 44 + 数组 ~10 + 注释 ~12） | **禁止原样移植**（P0-no）。若将来有真机 `hi>=190 且 absInk=0` 的失败帧，改造触发条件后重测 |
+| **H5** | `faceR` 白面检测<br>UP：无<br>FK：`face` 变量 1134、计数 1209 / 1277、返回 1351 | 在 `L>=186 && rb>20` 时统计 `faceN/face`，输出 `faceR`。**全仓库只有 FK:1351 与 dist 里 `faceR: face/denom` 本身，没有任何消费者** | 独立（但无用）；无耦合 | 纯常量/3 行 | **不移**（死字段） |
+| **H6** | `sampleCell` 暗像素阈值<br>UP：1178、1240（`L<72`）<br>FK：1204、1274（`L<100`） | 把 `darkN++` / `dark++` 的亮度门限从 72 放宽到 100。只影响 `darkR`（`redR/darkR` 在 FK:1347-1348 返回）。fork 注释称真机黑子 `(88,78,65)=79.5`、`(112,79,69)=87` 会被 L<72 漏掉——**未验证** | 完全独立，纯字面量 | 纯常量，**2 行**（+3 行注释） | **P3 低**；仅在真机出现「无 bgModel 纯颜色兜底」且暗色棋子漏判时再移 |
+| **H7** | `findPipRect` ROI 扫描<br>UP：2125–2146；调用 UP:1330<br>FK：2314–2396；调用 FK:1445 | 给 `findPipRect(pixels,w,h,pts)` 加第 4 参，用 `pts` 外接框 + `pad=max(24,(maxX-minX)/8*0.6)` 只扫棋盘附近找洋红浮窗。纯性能，不改变结果 | 独立；可选参数，不传 `pts` 行为同旧版 | 单函数，约 **25 行** + 调用点 1 行 | **P3 低**（性能优化，不是正确性） |
+| **H8** | `alignGridToOpening`<br>UP：无<br>FK：2397–2619（函数体），导出 FK:2626；接线在 fork `tools/bundle.js:822-923`（`learnAndRefine`，调用 865–875，跳过 refineGrid 898） | 用「开局 32 子」分布对整帧做匹配滤波，反解网格。触发：需 `openingIdx>=24`、`emptyIdx>=40`；恒等网格 `occHit>=22` 直接判 `already=true` 返回（FK:2522）；采纳闸门 `score>idScore+150 && occHit>=18 && occHit>=idOccHit+6 && emptyHit<=14`（FK:2601-2604） | 函数本体只依赖 `bilinear`、`inkOtsuThreshold`（upstream 都有）和 `startPieceMap`（upstream tracker 也有）；**但上游 bundle 没有 `learnAndRefine` 这个 API**（只有 `learnBoard` UP:320、`autoDetectBoard` UP:426），要新接线；另外 Android 实际跑的是 Kotlin 移植版 `engine/src/main/kotlin/xq/vision/jj/JjRecognizer.kt`（无 `alignGridToOpening`），JS 层改了 app 也不会自动获得 | **需重构**：函数 ~227 行 + bundle 接线 ~25 行 + 可能 Kotlin 移植 ~200 行；每次调用 30~131ms | **P2 暂不移植**；仅当真机出现整体缩放/粗错位且是标准开局时再评估 |
+| **H9** | `BOARD_PRIOR` 常量<br>UP：475–479<br>FK：491–495 | 初始搜索先验：UP `x0:0.065731, cw:0.108391, y0:0.277100, ch:0.048350`；FK `x0:0.0666, cw:0.1078, y0:0.2773, ch:0.0484`。只影响 `refineByPieces` 的起点 | 完全独立，纯常量 | 纯常量，**4 个数字** | **不移**（无证据；未验证差异影响） |
+| **C** | 颜色常量 + `classifyByColor` 默认 `redTh`<br>FK：26–32、2188（`redTh:0.012`）<br>UP：2036（`redTh:0.20`，其余为内联字面量） | fork 把 `COLOR_INK_MIN=0.05, COLOR_DARK_MIN=0.20, COLOR_DARK_FACE=0.45, COLOR_RED_INK_MIN=0.01, COLOR_RED_INK_RATIO=0.30` 提成顶部常量；默认 `redTh` 0.012 只在旧 stats 没有 `inkR` 时走 `s.redR>redTh` 兜底。**fork 的 0.012 是已知 bug，不能抄** | 独立 | 纯常量 | **保持 upstream 0.20；不移 fork 的 0.012** |
+| **注释类** | `estimateGain` 上方 ★2.1.96 注释 FK:1369–1394（函数体 1395–1419 与 upstream 1284–1311 相同）；`inkOtsuThreshold`（FK:979 / UP:960）、`learnBackground`、`calibrateBoardLevel`、`matchCell`、`classifyByTemplate` 的其余差异 | 纯注释/变量名；★2.1.96 注释描述的「真正的自动标定」**在 fork 里并不存在**（`estimateGain` 仍是旧的增益估计函数） | 不适用 | 0 行功能 | **不移**（误导性注释） |
+| **反向** | `classifyByTemplate` 的 `strongInk`<br>UP：1855–1862；FK：约 2003–2009（无） | upstream 独有：`const strongInk = (inkR >= Math.max(0.18, inkTh * 1.5)); if (r.score < 0.10 && !strongInk) {...} if (r.score < 0.10 && strongInk) tplFail++;` | 不适用 | — | **保留 upstream** |
 
 ---
 
-## 6. 复跑清单（只读，不改源码）
+## 2. 实测证据（2026-12-17，7 张 2D 截图，未改任何源码）
 
-```powershell
-cd E:\system\Desktop\xq2
-# 完整 diff
-git diff --no-index -- vendor/jjcheat/src/vision/recognizer.js vendor/oxmaner/src/vision/recognizer.js | Out-File -Encoding utf8 tools/tmp/harden/recog.diff
-# 逐档诊断（档 1~4；末尾 align 段因 tracker 导出名会抛错，可忽略）
-node tools/tmp/harden/diag-phone1.js
-# 关键对照（内存里把 fork 的 H4 兜底关掉 → classifyByColor 90/90）：
-#   见本文 1.3；替换点：fork recognizer.js 第 1300 行
-#   `if (wantPatch && patchL && n > 0) {` → `if (false && wantPatch && patchL && n > 0) {`
-```
+方法：把两版 `recognizer.js` 读进内存用 `Module._compile` 编译（fork 变体只做字符串替换），每张图建 `new BoardRecognizer({ corners, enableLowConfRefine:false, cellRadiusRatio:0.30 })`，分别跑：
+- 档 1：`sampleAll(..., true)` → `classifyByColor`（未学背景）
+- 档 2：`learnBackground(stats, emptyIdx)` → `classifyByColor`（实际使用的档）
+- 档 3：重新采样 → `learnBackground` → `learnTemplates` → `classifyByTemplate`
+- 档 4：`classify()`
 
-（全文完）
+网格用 `tools/tmp/emu/gt7.json`：phone1/2/3/6 `[78,123.5,735,118.3]`；phone4/5/7 `[78,123.6,736.5,120.0]`。真值取 gt7.json 的 truth。
+
+### 2.1 7 图 × 5 变体（格式：档1 / 档2 / 档3 / 档4，满分 90）
+
+| 图 | UP（当前 2171 行版） | FK（原样） | FK_noH4 | FK_noH6 | FK_noH4_noH6 |
+| --- | --- | --- | --- | --- | --- |
+| phone1_dc | **90 / 90 / 70 / 70** | 77(fp13) / 88(fp2: r1c4,r8c4) / 69(fp1) / 69 | **90 / 90 / 70 / 70** | 同 FK | **90 / 90 / 70 / 70** |
+| phone2_e2 | **90 / 90 / 73 / 73** | 82(fp8) / 89(fp1: r8c4) / 73 / 73 | **90 / 90 / 73 / 73** | 同 FK | **90 / 90 / 73 / 73** |
+| phone3_db | **90 / 90 / 73 / 73** | 80(fp10) / 89(fp1: r8c4) / 73 / 73 | **90 / 90 / 73 / 73** | 同 FK | **90 / 90 / 73 / 73** |
+| phone4_ce | **90 / 90 / 71 / 71** | 56(fp34) / 88(fp2: r1c4,r8c4) / 70(fp1) / 70 | **90 / 90 / 71 / 71** | 同 FK | **90 / 90 / 71 / 71** |
+| phone5_fb | **90 / 90 / 71 / 71** | 58(fp32) / 88(fp2: r1c4,r8c4) / 70(fp1) / 70 | **90 / 90 / 71 / 71** | 同 FK | **90 / 90 / 71 / 71** |
+| phone6_e9 | **90 / 90 / 71 / 71** | 81(fp9) / 88(fp2: r1c4,r8c4) / 70(fp1) / 70 | **90 / 90 / 71 / 71** | 同 FK | **90 / 90 / 71 / 71** |
+| phone7_94 | **88(fp2) / 90 / 70 / 70** | 56(fp34) / 89(fp1: r8c4) / 70 / 70 | **88(fp2) / 90 / 70 / 70** | 同 FK | **88(fp2) / 90 / 70 / 70** |
+
+要点：
+- 当前 upstream 在 7 张图上学背景后 **7/7 满分**（phone7 档 1 的 2 个 fp 被 `learnBackground` 修掉，档 2 满分）。
+- fork 原样在 7 张图档 2 全部低于 upstream（88~89），误报点就是 r1c4 / r8c4 这类「亮面 + 有对比度但没墨」的空格。
+- **H4 关掉（FK_noH4）后，fork 与 UP 在全部 7 张图的 4 个档位完全一致，一格不差**。
+- **H6 开/关（L<100 vs L<72）在 7 张图上 4 个档位成绩完全不变**（`FK_noH4` 与 `FK_noH4_noH6` 逐格一致）。
+
+### 2.2 H4 的伤害面（逐格统计，FK vs FK_noH4）
+
+| 图 | H4 改动过的空格数 | 改动过的有子格 | 空格上被抬到的最高 inkR |
+| --- | --- | --- | --- |
+| phone1_dc | 59 / 59 | 0 / 31 | 0.243 |
+| phone2_e2 | 62 / 63 | 0 / 27 | 0.260 |
+| phone3_db | 65 / 68 | 0 / 22 | 0.260 |
+| phone4_ce | 37 / 58 | 0 / 32 | 0.234 |
+| phone5_fb | 36 / 58 | 0 / 32 | 0.234 |
+| phone6_e9 | 58 / 58 | 0 / 32 | 0.242 |
+| phone7_94 | 35 / 58 | 0 / 32 | 0.234 |
+
+机制（phone1_dc 复跑 `tools/tmp/harden/diag-phone1.js` 同款逻辑）：
+- H4 关闭时 fork 学背景后 `inkThOcc=0.1957`，所有空格 inkR 都在阈值下，档 2 为 90/90。
+- H4 开启时，空格的假墨把 `inkThOcc` 抬到 0.1957，而 r1c4 的 inkR=0.238、r8c4 的 inkR=0.243 仍高过它 → 两个误报（fork 档 2 = 88/90）。
+- H4 只命中空格、不命中任何有子格（0/22~0/32），说明它的触发条件（`hi>=190 && contrast>=45`）在亮底棋盘上对空格几乎是恒真，兜底变成了「给空格造字」。
+
+### 2.3 H6 的实际影响（FK_noH4 vs FK_noH4_noH6）
+
+- `darkR` 有变化：phone1 46/90 格、phone2 56/90、phone3 52/90、phone4 73/90、phone5 74/90、phone6 51/90、phone7 75/90，最大差 0.087~0.183。
+- 但 `darkInkR` 变化 **0/90（7 张图全部）**，4 档识别成绩 0 变化。
+- 原因：当前主路径（`lvOK` 为真，即学过背景）里 `classifyByColor` 只用 `inkR / redInkR / darkInkR / devL`（`UP:2071-2078`），`darkR` 只在没有背景模型的旧路径 `occupied = (warmR>=warmTh || darkR>=darkFace) && (...)`（`UP:2080-2081`）和旧 stats 的 `redR>redTh` 兜底（`UP:2087`）里被读。fork 注释说的「真机黑子 L=79.5/87 被 L<72 漏掉」属于 `darkR` 通道失效，**本仓库 7 张图没有这种画面，未独立验证**。
+
+### 2.4 H5 faceR：死字段
+
+- `faceR` 在 fork 全仓库只出现在 `vendor/oxmaner/src/vision/recognizer.js:1351`（写入返回值）和 `vendor/oxmaner/dist/engine.js:2230`（打包后的同一行）；没有任何读取方。上游无此字段。
+- 结论：移植它不会改变任何行为。
+
+### 2.5 H7 findPipRect：纯性能
+
+phone1_dc（1145×2560，30 次循环）：
+- 无 pts（upstream 版）：429.4ms，14.31ms/次
+- 带 pts（fork 版）：191.3ms，6.38ms/次
+- 两次返回值完全一致（都是 `null`，这张图没有浮窗）
+
+即 2.24× 加速，每次省约 8ms；对单帧识别总耗时不是主要矛盾。`findPipRect` 在 `sampleAll` 里每帧调一次（`UP:1330` / `FK:1445`）。
+
+### 2.6 H8 alignGridToOpening：对 ±20~30px 平移短路，只救整体缩放类粗错位
+
+用 fork 的 `alignGridToOpening(pixels,w,h,corners,op,em)`（`op`/`em` 来自 `tracker.startPieceMap()`，32 子 / 58 空）在 3 张图上跑：
+
+| 图 | 四角输入 | 结果 | 耗时 | 识别（关 H4） |
+| --- | --- | --- | --- | --- |
+| phone1_dc | 真值四角 | `accepted=false already=true occ=25/25 empty=6/6 evals=1` | 109ms | 90 |
+| phone1_dc | 整体平移 +20,+20 | `already=true occ=25/25`（不动四角） | 130ms | 90 |
+| phone1_dc | 整体平移 −30,+15 | `already=true occ=25/25` | 42ms | 90 |
+| phone1_dc | 底边右移 +25（梯形） | `already=true occ=25/25` | 41ms | 90 |
+| phone1_dc | 整体缩放 0.88 | `accepted=true occ=25/13 empty=6/9 score=710.5 id=143.0 evals=145`，cornerΔ=45/29/15/17 | 43ms | **77 → 90** |
+| phone1_dc | 平移 +45,+45 | `null` | 111ms | 89（救不回） |
+| phone1_dc | 平移 +60,+60 | `null` | 46ms | 62（救不回） |
+| phone1_dc | 缩放 1.12 | `null` | 38ms | 81（救不回） |
+| phone4_ce | 整体缩放 0.88 | `accepted=true occ=29/13 evals=159`，cornerΔ=51/4/21/15 | 84ms | **65 → 82** |
+| phone4_ce | 平移 +20,+20 / −30,+15 / 梯形 +25 | `already=true occ=29/29` | 72 / 37 / 30ms | 79 / 76 / 87（不动） |
+| phone7_94 | 整体缩放 0.88 | `accepted=true occ=21/10 evals=149`，cornerΔ=19/25/39/142 | 131ms | **71 → 76** |
+| phone7_94 | 平移 +20,+20 / −30,+15 / 梯形 +25 | `already=true occ=24/24` | 88 / 75 / 48ms | 77 / 74 / 84（不动） |
+
+关键发现：
+1. **它修不了自己注释里写的主场景（手动四点 ±30px 误差）**：`shift+20,+20`、`shift-30,+15`、底边 +25 的梯形，恒等网格下 `occHit` 都还有 24~29/32，命中 FK:2522 的 `if (idr.occHit >= 22) return already` 直接退出，一个像素都不调。注释里的「±30px 手指误差」场景在这个闸门下根本不会进入搜索。
+2. **平移超过约 45px 反而返回 `null`**：四角被推出图像边界，`probeL` 在 `x0<0 || x1>roiW-1` 时返回 −1，`evalCorners` 直接作废（如 phone1 shift+45,+45 → `null`，此时识别已掉到 89/90）。
+3. **只有整体缩放 0.88 这类「恒等网格命中 <22」的粗错位会被救**，且救回来后的四角不一定贴着真网格（phone7 cornerΔ 最大 142px，成绩只从 71 到 76）。3 张图里 2 张提升明显（+13、+17），1 张提升有限（+5）。
+4. **成本**：即使 `already=true` 也要建积分图并跑 1 次 `evalCorners`，每帧/每次 learnBoard 40~130ms；真正采纳时 `evals=145~159`（每图约 40~131ms）。
+5. **接线耦合**：fork 是在 `learnAndRefine`（`vendor/oxmaner/tools/bundle.js:822`）里先调用 align（865–875），采纳后跳过 `refineGrid`（898）；当前 upstream bundle 没有 `learnAndRefine`，只有 `learnBoard`（`UP:320`）和 `autoDetectBoard`（`UP:426`）。Android 实际调用的是 Kotlin 移植 `engine/src/main/kotlin/xq/vision/jj/JjEngine.kt:137` 的 `learnBoard`，Kotlin 版 `JjRecognizer.kt` 里没有 `alignGridToOpening`。所以移植 H8 = JS 识别器 227 行 + JS bundle 接线 + Kotlin 移植三处，不能「只摘一个函数」。
+
+### 2.7 H9 BOARD_PRIOR / 其它
+
+- `BOARD_PRIOR` 两版 4 个数字略有差异（UP:475-479 vs FK:491-495），只影响 `refineByPieces` 的初始搜索点。本轮没有构造出「因这 4 个数字导致结果不同」的帧，**未验证**，不建议动。
+- `estimateGain`（FK:1395-1419 / UP:1284-1311）函数体完全相同；fork 只是在其上方贴了一段 ★2.1.96「真正的自动标定」注释（FK:1369-1394），描述的方法在 fork 代码里不存在（`sampleCell` 后直接就是 `estimateGain` 旧实现）。纯噪音注释，不移植。
+- upstream `classifyByTemplate` 的 `strongInk`（`UP:1855-1862`）是 upstream 比 fork 多出来的保护：模板分 <0.10 但有强墨迹时不清空为空格、计 `tplFail`。fork 没有这段。保持 upstream，不要为了「对齐 fork」把它删掉。
+
+---
+
+## 3. 优先级排序（若要为未来皮肤/光照做储备）
+
+1. **P0（现在不做）**：不移植任何 fork-only 段。当前 upstream 在 7 张 2D 图上档 2 全部 90/90；fork 456 行净增量为负。
+2. **P1（先有真机失败帧才做）**：H4。触发条件 `hi>=190 && contrast>=45 && absInk<8` 在亮底棋盘上对空格近乎恒真（35~65/张），必须先收紧（例如同时要求该格 `warmR` 或 `face` 已显示有子 / 要求重新二值化后的墨迹集中在内圈 `core` / 把 `mInk` 上限从 0.55 降到更小并排除均匀亮面），再在 7 图上回归到 0 新增误报，才考虑移植。当前形态**禁止**。
+3. **P2（有证据再做）**：H6。2 行常量，但只在 `lvOK=false` 的旧路径有意义；先找到一张 `darkR` 通道失效、`darkInkR` 也抓不到黑子的真机帧，再移。
+4. **P2（需重构）**：H8。只在真机出现整体缩放/粗错位、且开局锚盘可用时再考虑；需同时改 JS recognizer + bundle 管线 + Kotlin 移植，且要重写 `occHit>=22` 的短路闸门（否则 ±20~30px 主场景不生效）。
+5. **P3（可选性能）**：H7，约 25 行，2.24× 加速（14.31→6.38ms/次），无正确性风险。
+6. **不移**：H5（死字段）、H9（无证据）、fork 的 `redTh:0.012`（已知 bug）、`estimateGain` ★2.1.96 注释（不存在的方法）、各函数纯注释差异。
+
+---
+
+## 4. 复跑方式（本次用过的临时脚本，均在 `%TEMP%`，未写入仓库）
+
+- 7 图 × 5 变体对照：`%TEMP%\harden2_bench.js`（把两版 recognizer 读入内存，fork 变体用 `code.split(a).join(b)` 关闭 H4 `if (wantPatch && patchL && n > 0) {` → `if (false && ...)`，H6 `if (L < 100) darkN++;` → `L < 72` 等，再用 `new Module(...)._compile`）。
+- H8 行为：`%TEMP%\harden2_align.js`、`%TEMP%\harden2_align2.js`（真四角 / 平移 / 缩放 / 梯形输入，输出 accepted/already/occHit/evals 与关 H4 后的 90 格命中数）。
+- H6 darkR：`%TEMP%\harden2_h6.js`。
+- 旧台架 `tools/tmp/harden/diag-phone1.js` 仍可用，但第 86 行 `trk.startPieceMap()` 会抛 `TypeError: trk.startPieceMap is not a function`（tracker 导出的是函数不是方法）；档 1~4 输出在崩之前已打印。
+- 现成 `vendor/probe-upstream-e2e.js` 因按旧 `redTh: 0.012` 查找补丁点，当前 dist 已无该字符串，会 `exit(1)`；要跑 e2e 需先把脚本里的补丁检测去掉或改成可选。
+
+---
+
+## 5. 一句话给决策者
+
+**现在不用移植。** 当前 upstream（2171 行，含 H1/H2/H3 + redTh 0.20）在 7 张图上档 2 已 7/7 满分；fork 多出来的 456 行里，H4 是唯一在 7 图上实际生效的改动，而它给 35~65 个空格/张造假墨、把 90/90 拉低到 88~89/90，关掉后 fork 与 upstream 逐格一致。其余段要么是死字段（H5）、无影响（H6 在 7 图 0 变化、H9 未验证）、纯性能（H7），要么对自称的主场景短路（H8）。若以后换皮肤/换光照，先拿真机失败帧，再按「收紧后的 H4 → H6 → H8」顺序评估。

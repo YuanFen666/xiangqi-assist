@@ -1,271 +1,253 @@
-# 路 5 · xq2diff — 「xq2 现有代码接 B 路线」的逐文件改造清单
+# B-ROUTE-XQ2-DIFF —— 「xq2 现有代码接 B 路线」逐文件清单（2026-12-17 实测版）
 
-日期：2026-12-16　范围：只读代码做分析，**只写本文件**，不改任何源码。
-配套文档：`docs/B-ROUTE-PREP.md`（识别层）、`docs/B-ROUTE-ENGINE.md`（引擎层，结论：保留 Pikafish，JS 引擎不进 APK）。
-
----
-
-## 0. 一句话版
-
-**xq2 的路径跟任务书给的平面路径不一样，先纠正**：源码在 `app/src/main/java/com/xq/assist/`（package `com.xq.assist`），不在 `app/src/main/kotlin/xq/auto/`；Engine 模块在 `engine/src/main/kotlin/xq/`，但 vision 文件都在 `engine/src/main/kotlin/xq/vision/`。下文全部用实测路径。
-
-结论四条：
-
-1. **像素**：截下来的 Bitmap 是 ARGB_8888（`Bitmap.Config.ARGB_8888`，Skia 内部 RGBA 序），`getPixels` 拿到的 `IntArray` 是每像素 `0xAARRGGBB`、行序自上而下、截图不透明（alpha=FF，预乘与否无影响）。要喂 upstream `process(pixels, w, h)` 的扁平 RGBA `Uint8Array`（`i=(y*w+x)*4`，只读 `[i]/[i+1]/[i+2]`），需自己转：**主机实测 15.66 ms/帧（IntArray 严循环）/ 8.53 ms（写 direct ByteBuffer）**，1145×2560 输出 11.7 MB/帧；手机 ART 按 2–3× 估约 30–45 ms/帧（未真机实测，是清单里第二个待验点）。
-2. **点击坐标**：xq2 **全仓没有任何缩放**，`AutoPlayer` 把 `grid.xOf/yOf`（截图位图像素坐标）直接喂 `dispatchGesture`（屏幕坐标），两者只在「抓图分辨率 = 逻辑屏分辨率」时相等。override 期间 `getRealMetrics` 返回 1145×2560（=截图尺寸=逻辑屏=手势坐标系，代码里 `dm.widthPixels*0.226=259/1145`、`dm.heightPixels*0.8922=2284/2560` 可证），所以 **`gridPoints()` 返回的像素坐标可以直接用于点击，不需要乘 1240/1145**。**但有一个必做的坐标旋转**：`process` 给的 `from/to` 是引擎坐标（红恒在下），玩家执黑（`flipped=true`）时要先转回屏幕格 `screenSq = (9 - r)*9 + (8 - c)` 再取 `gridPoints()`。硬编码按钮常量 `BTN_REMATCH_X=621f / BTN_REMATCH_Y=2435f / BTN_START_X=617f / BTN_START_Y=1869f`（1240×2772 实测）在 override 下会偏 7.7%，只剩「颜色定位失败兜底」一条路能用，要按 dm 比例换算。
-3. **ClockJudge / 计时牌 / 头像环（3.1）整体去除**：牵连 `AutoReader` 的 7 个字段 + `updateClocks` + `glowSide/greenPixels`、`AutoDriver` 的 4 个字段 + `clockTurn()` + 5 处调用、`FloatPanel` 的 `FloatHost.clockBand` + `pause()` 里那一段、`TestBench` 的 7 个落盘字段；engine 侧 `ClockJudge.kt / ClockReader.kt / ClockTemplates.kt` 三个文件整个删。轮次依据改由 `process` 的 `mySide`（永远我方）提供。
-4. **纯删文件**：vision 侧 8 个 + app 侧 2 个 + 3 个 assets（详见 §5），但 **删除动作排在 B 路线跑通之后**，清单里按「先并跑、再删」排。
+范围：只读 `E:\system\Desktop\xq2` 源码做核对，本文件是唯一写入；未改任何 `.kt/.kts/.xml/.js`。
+基线：`HEAD = 8ea946c`（2026-12-17 12:40:43，`versionName = 0.3.14`，`versionCode = 17`）。
+配套：`docs/B-ROUTE-PREP.md`、`docs/B-ROUTE-ENGINE.md`、`docs/B-KOTLIN-PORT.md`。
 
 ---
 
-## 1. Q1 · 像素格式、行序、预乘、转换开销
+## 0. 先纠正前提：**B 路线已经接完了，任务书里点名的 5 个旧文件早就不在树里**
 
-### 1.1 抓下来的 Bitmap 是什么
+任务书描述的是 12-16 之前的状态。仓库现状（`git log` + 文件树实测）：
 
-| 事实 | 证据 |
+| 任务书写法 | 仓库实际 |
 | --- | --- |
-| 抓图入口 | `AutoTapService.shoot`（`autoplayer` 文件路径 `AutoPlayer.kt:373` 起）调 `AccessibilityService.takeScreenshot(displayId, executor, callback)` |
-| 回调里拷贝一次 | `Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)`，随后 `res.hardwareBuffer.close()`；callback 外有三道闸：`shotPending` 计数、`SHOT_MIN_INTERVAL_MS=333`、`SHOT_DEAD_MS` 卡死复位 |
-| 拿图 | `AutoReader.grabBitmap`（`AutoReader.kt:934`）：`svc.shoot` + `FloatHost.pause()`（抓图时藏浮窗）+ 9 秒超时 |
-| 读像素 | `AutoReader.readOnce`（`AutoReader.kt:1084`）主路径约 `:1310-1345`：`val w = bmp.width; val hh = bmp.height`；横屏 `if (w > hh) { …拒… }`；`val px = IntArray(w * hh)`；`bmp.getPixels(px, 0, w, 0, 0, w, hh)`；`bmp.recycle()`；`lastPx = px`（给 dump 用） |
-| 颜色空间 | 截图 Bitmap 是 `Config.ARGB_8888`（`getPixels` 已转成 0xAARRGGBB 的 int，不透明，alpha=0xFF，预乘与否对 RGB 无影响）；`dumpFailFrame` 里另建 `createBitmap(..., Bitmap.Config.ARGB_8888)` 仅做取证 |
-| 行序 | `getPixels(px, 0, w, 0, 0, w, hh)` 是自上而下（行 0 = 屏幕顶）、每行从左到右；一维下标 `y*w + x` |
-| 已写死的假设 | `AutoReader.kt:235/281`（dump）、`:306` 等全按 `px[y*w+x]` int 取色 |
+| `app/src/main/kotlin/xq/auto/AutoReader.kt` | **不存在**。实际 `app/src/main/java/com/xq/assist/AutoReader.kt`（16,989 B） |
+| `app/src/main/kotlin/xq/auto/AutoDriver.kt` | 同上目录：`app/src/main/java/com/xq/assist/AutoDriver.kt`（112,703 B） |
+| `app/src/main/kotlin/xq/ui/FloatPanel.kt` | `app/src/main/java/com/xq/assist/FloatPanel.kt`（78,494 B） |
+| `app/src/main/kotlin/xq/auto/ClockJudge.kt` | **不存在**（整个 3.1 管线已删） |
+| `engine/src/main/kotlin/xq/vision/BoardVision.kt` | **不存在**（已删） |
+| `engine/src/main/kotlin/xq/vision/BoardGrid.kt` | 存在（928 B，旧 `BoardVision.Grid` 抽出来的最小坐标类） |
 
-### 1.2 B 路线要的像素形态
+已发生的两次提交：
 
-`vendor/jjcheat/dist/engine.js` 里读像素是 `const R = pixels[i], G = pixels[i + 1], B = pixels[i + 2]`（`engine.js:1946, 2258, 2305, 2897, 2966, 3775, 3798`；灰度转换在 `:2633, :3034`）。即：
+- `eb6d71a` 2026-12-16 15:01:44 —— *feat: 识别核心换成 JjVision（jjcheat 管线 Kotlin 移植）+ 四角标定，移除旧 BoardVision/PieceNet/时钟管线；版本 0.3.5*。该提交删除了 `engine/.../vision/BoardVision.kt`（1002 行）、`FrameGate.kt`、`FrameGateTest.kt`、`TemplateStore.kt`，新增 `app/.../JjVision.kt` 与 `engine/.../vision/jj/*`。
+- `8ea946c` 2026-12-17 12:40:43 —— *fix: 真机自动读盘全链路修通（0.3.11-0.3.14）—— 日志异步写盘/透视单应网格/墨迹分界门槛/合法性兜底重采样；真机 标定→学开局→自动 连续出招 28 步无「没找到棋盘」；版本 0.3.14*。
 
-- `pixels` 是 **扁平 RGBA 字节数组**（`Uint8Array` 或任何下标可读的数组），步长 4，下标 `i = (y*w + x)*4`；
-- 行序同屏幕（顶行在前），与 `getPixels` 一致，**不用翻行**；
-- 只要 `[i], [i+1], [i+2]` 三个字节，alpha 不读（可写 255）。
+**B 路线的落地形态是「Kotlin 移植」而不是「Android 上嵌 JS 运行时」**：`app/build.gradle.kts` 的依赖里没有任何 QuickJS / Rhino / WebView / J2V8；`engine` 是纯 Kotlin JVM 模块（`engine/build.gradle.kts` 只有 `testImplementation(kotlin("test"))`）。也就是说旧版清单（2026-12-16 那版）里「新增 `assets/jj_engine.js` + JS 运行时 + 每帧 11.7MB 过桥」的方案**没有采用，也不需要再做**。
 
-### 1.3 转换实现与实测开销
-
-`IntArray(w*hh)`（ARGB int）→ `ByteArray(w*hh*4)`（RGBA）两次实测（主机 JVM 21，`C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot\bin\java.exe`，1145×2560=2,931,200 像素，各跑 5 次取最优）：
-
-| 写法 | 耗时 | 说明 |
-| --- | --- | --- |
-| 严循环 `for i in 0 until n { px[i] = … }` 拆 int 到 4 字节 | **15.66 ms** | 2.93M 像素/帧，最笨也最稳 |
-| 写 `ByteBuffer.allocateDirect(n*4)` / 大数组顺序写 | **8.53 ms** | 绑定内存带宽上限 |
-| 输出体积 | **11,724,800 字节 / 帧** | 每帧 11.7 MB，GC 压力要算进去 |
-| 手机 ART 估 | **约 30–45 ms / 帧** | 主机 2–3× 经验系数，**未真机实测** |
-
-**建议**：复用同一个 `ByteArray(w*hh*4)`（或一块 direct ByteBuffer），别每帧 `ByteArray(11.7MB)`，否则 GC 抖动比转换本身贵；帧率本来就是 333ms 一帧，30–45 ms 可接受；若想省掉转换：`bmp.copyPixelsToBuffer(ByteBuffer)` 一次 memcpy 后是 native 序（Skia ARGB_8888 ≡ RGBA8888，可查 AOSP `Bitmap.Config.ARGB_8888` 的 `kRGBA_8888_SkColorType`），但**这是待真机验证的字节序**（拿一帧已知颜色的角像素自检：读出来 `(i,i+1,i+2)` 是不是 R,G,B），验不过就退回循环。
-
-注意：换 B 路线后 `AutoReader` 现有的 `cellFinger(:527)/finger(:490)/diffCount(:512)/stripFinger(:632)/coverRatio(:659)/occInBand(:677)/glowSide(:879)/greenPixels(:896)` 这一大票 int[]-像素分析全部作废，可随旧视觉管线一起删（见 §6）。
+下面逐条按当前代码回答原 5 问，并给当前仍然成立的逐文件表。
 
 ---
 
-## 2. Q2 · 点击坐标：现在怎么算，B 路线怎么接
+## 1. Q1 · AutoReader 抓到的 Bitmap 像素格式 / 行序 / 预乘 / 转换开销
 
-### 2.1 现状链路（实测）
+结论：**ARGB_8888，`getPixels` 得到 `IntArray`（0xAARRGGBB，行序自上而下），截图 alpha=0xFF，预乘与否对 RGB 无影响；当前管线直接把这个 `IntArray` 喂 `JjEngine.process(px: IntArray, …)`，没有 RGBA 扁平化转换，转换开销 = 0。**
 
-1. `AutoPlayer.points(grid: BoardVision.Grid, from: Int, to: Int): Pair<PointF, PointF>`（`AutoPlayer.kt:541`）：
-   - `PointF(jitter(grid.xOf(from % 9)), jitter(grid.yOf(from / 9)))`，同法算 `to`；
-   - `jitter` 是 ±8 px 随机(`nextFloat()*16f - 8f`)。
-   - 注释原文：「屏幕坐标下的两个落点」。
-2. `AutoPlayer.playMove(grid, from, to, onDone)`（`AutoPlayer.kt:552`）：`points` → `FloatHost.pause()` → `tap(p1.x,p1.y, holdMs=80)` → `main.postDelayed(tapGapNow 随机 300–420ms)` 后 `tap(p2.x,p2.y)` → `FloatHost.resume()` → `onDone(true)`。
-3. `AutoPlayer.tap(x, y, holdMs, then)`（`AutoPlayer.kt:453`）：`GestureDescription.StrokeDescription(Path().moveTo(x,y), 0, holdMs)` → `dispatchGesture(…, null, null)`。**直接吃屏幕坐标，没有任何换算**。
-4. `AutoPlayer.kt:24` 的类头注释写死了前提：「dispatchGesture 用的是屏幕坐标（物理像素），和 MediaProjection 抓到的图像坐标只有在『抓图分辨率 = 屏幕分辨率』时才一一对应 ⇒ 抓图必须用全分辨率」。
+证据链（逐行核对）：
 
-### 2.2 「截图 1145×2560 vs 物理屏 1240×2772」到底要不要换算
+1. 抓屏：`AutoPlayer.kt:393-398`，`AutoTapService.shoot` 的回调：
+   ```kotlin
+   val bmp = try {
+       Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)
+           ?.copy(Bitmap.Config.ARGB_8888, false)
+   } catch (e: Exception) { null }
+   ```
+   → 位图配置固定 `ARGB_8888`；`copy(config, isMutable)` 第二参是 `false`（不可变），不是预乘开关；截图全屏不透明，alpha 恒 0xFF。
+2. 读像素：`AutoReader.kt:311-312`
+   ```kotlin
+   val px = IntArray(w * hh)
+   bmp.getPixels(px, 0, w, 0, 0, w, hh)
+   ```
+   `getPixels` 输出每像素一个 `Int`：`0xAARRGGBB`（R 在 bit16..23），offset/stride = w，起点 (0,0)，**行 0 = 屏幕顶**；一维下标 `y*w + x`。
+3. 喂引擎：`AutoReader.kt:327`
+   ```kotlin
+   val res = JjVision.read(appCtx, px, w, hh, false)
+   ```
+   → `JjVision.read`（`JjVision.kt:166`）→ `engine.process(px, w, h, live, System.currentTimeMillis())`（`JjEngine.kt:274`），参数类型就是 `px: IntArray`。`JjRecognizer` 内部按 `px[y*w+x]` 取 int 再拆通道；**没有 `(y*w+x)*4` 的扁平字节路径**。
+4. 另外还有两处在用 `IntArray`：`AutoReader.isAllBlack`（`AutoReader.kt:160-186`，逐行 `getPixels(row, …)` 抽样）、`FloatPanel` 标定抓帧（`FloatPanel.kt:1098-1100`、`:1301-1303` `bmp.getPixels(px, …)`）——同一约定。
 
-查证结果：**不需要，代码里压根就没有换算。**
+关于「扁平 RGBA 转换开销」的旧数据只属于 **JS upstream 路线**，现在不适用：2026-12-16 在主机 JVM 21 上对 1145×2560（2,931,200 像素）实测 `IntArray → ByteArray(w*h*4)`：严格循环 **15.66 ms/帧**、写 direct ByteBuffer **8.53 ms/帧**，输出 **11,724,800 B/帧**。该数据可作为「若哪天真要走 JS 桥」的预算，但**当前 Kotlin 路线没有这一步**。首帧真正的内存开销是 `IntArray(w*h)` 本身（1145×2560×4 ≈ 11.7 MB，`AutoReader.kt:310` 每帧新分配，`bmp.recycle()` 紧随其后 `:314`）。
 
-- `FloatPanel.screenMetrics()`（`FloatPanel.kt:239`）用 `wm.defaultDisplay.getRealMetrics(out)`（竖屏摆正）。`show()` 里几处用 `dm.widthPixels/density`、`dm.heightPixels` 算横条贴底位置，另有 `dm.widthPixels*0.226 = 259/1145`、`dm.heightPixels*0.8922 = 2284/2560` 两个常数（`FloatPanel.kt:284-293` 附近），恰好说明 **override（`wm size 1145x2560`）期间 `getRealMetrics` 返回的就是 1145×2560**，不是物理 1240×2772。
-- `takeScreenshot` 抓到的 Bitmap 尺寸 = 逻辑显示尺寸（该系统服务内部就是按 display 逻辑尺寸缩放的），等于 `dm.widthPixels × dm.heightPixels`（override 后 1145×2560，reset 后回到 1240×2772）。
-- `dispatchGesture` 的坐标空间也是当前逻辑显示坐标（override 后同样 1145×2560）。
-- 所以：`gridPoints()` 返回的 `Float32Array(180)`（`engine.js:2809-2823`，`index=(r*9+c)*2`，r 0..9 自上而下、c 0..8 自左而右，由 `corners=[左上,右上,右下,左下]` 双线性插值得到）**就是该帧图像像素坐标系 = 屏幕坐标系**，直接喂 `tap(x, y)` 即可。
-- 实测佐证：原生 1240×2772 下 `AutoPlayer` 点击（不缩放的）落子已成功（文档 `progress-float.md` 有「下一手 卒4进1 走成验证了」）。
-- **唯一需要换算的兜底**：如果哪天抓图被降采样（`resize`），或 `takeScreenshot` 在某机型返回跟逻辑尺寸不一致的图，则 `gestureX = x_img * dm.widthPixels / bmp.width`、`gestureY = y_img * dm.heightPixels / bmp.height`。给个现成判据：在 `readOnce` 里 `if (w != dm.widthPixels) 记日志` 即可暴露。
-- **真正会偏的是两个硬编码按钮常量**：`AutoDriver.kt:41-44` 的 `BTN_REMATCH_X=621f / BTN_REMATCH_Y=2435f / BTN_START_X=617f / BTN_START_Y=1869f`（注释「1240×2772 实测：预览 (413,1560) × 1.505」）。它们只在 `findStartButton/findGreenButton` 颜色定位失败时用作兜底（`AutoDriver.kt:1222, 1244`）。override 期间（1145×2560）应 ×0.9234 或改成 `按 dm.widthPixels/1240f` 动态算。
-
-### 2.3 B 路线的坐标映射（必做，别搞反）
-
-- `process` 输出的 `from/to`（`engine.js:4925-4926`, `4941-4942`）来自 `analyzeFen`/`analyze` 的结果，**引擎坐标**：红恒在下。`engine.js:4826` `engCodes = session.flipped ? flipCodes(cls.codes) : cls.codes` 后喂引擎；`flipCodes` 做 180° 旋转（`r' = 9 - r, c' = 8 - c`，`engine.js:4124-4128` 附近）。
-- `gridPoints()` 的标定角是**屏幕序**（左上角是 `p00` 即屏幕左上）。所以：
-  - `flipped == false`（玩家执红）：`screenSq = sq`；
-  - `flipped == true`（玩家执黑，屏幕下排是黑）：`screenSq = (9 - sq/9)*9 + (8 - sq%9)`。
-- `session.flipped` 是每帧重判的（`engine.js:4726` 起，用帅/将/仕/相位置投票，需连续 2 帧一致），**不要缓存在 Kotlin 侧猜**——直接读 `process` 输出（或让它返回 `flipped` 字段/用 `out.mySide === 'black'` 推断）。
-- 取点：`pts[(screenSq)*2]`, `pts[(screenSq)*2+1]`（`Float32Array(180)` 布局），再加 ±8 px 抖动、`holdMs=80` 点两下。
-- 另一条可选路：直接用 `out.suggest`（ucci 字符串）+ `JJEngine.isLegalMove` 之类从方块名字反算行列——但 upstream 的 ucci 行号是「屏幕行」（黑顶=0）这一点已由 `B-ROUTE-ENGINE.md §5` 实测确认，与 `screenSq` 同序，可作二次校验。
-
-**风险（Q2 唯一未验项）**：`gridPoints()` 在 1145×2560 真截图上的落点是否落在棋子正中（`setCorners` 标定 + `learnBoard` 之后应该准，但没在真机上点过）。验证方法：看过 `process` 的 90 点分布，与棋盘点位叠加目检（可离线画图到 png）。
+顺带记一处**失效注释**：`JjVision.kt:13` 写「像素一律是 Bitmap.getPixels 得到的 IntArray ARGB（866x变高 屏幕坐标）」——实际是 1145×2560（`w×h` 来自 bitmap，代码本身不依赖 866），改注释即可，不影响行为。
 
 ---
 
-## 3. Q3 · FloatPanel 加「标定」按钮的改法
+## 2. Q2 · 点击坐标怎么算；`gridPoints()` 属于哪个坐标系；1145×2560 与 1240×2772 怎么换算
 
-### 3.1 要碰的函数清单
+结论：**`gridPoints()` 和 `BoardGrid` 都在「截图/逻辑屏幕像素坐标系」（当前就是 1145×2560 那一套），与 `MotionEvent.rawX/rawY`、`dispatchGesture` 同一空间；代码里没有任何缩放。override 期间截图 1145×2560 = 逻辑屏 1145×2560 = 手势坐标 1145×2560，所以直接点，不用乘 `1240/1145`。唯一必须做对的是「引擎坐标 → 屏幕坐标」的 180° 翻转，当前由 `BoardGrid.flipped` 承担，已经是对的。**
 
-| 函数/位置 | 现在干什么 | 改成什么 |
+### 2.1 当前链路（实测，非推测）
+
+| 环节 | 代码 | 事实 |
 | --- | --- | --- |
-| `FloatPanel.show()`（`FloatPanel.kt:265`） | 建 `LinearLayout` 卡片：标题行 + 正文 `MaxScrollView` + 底部一行按钮，`smallBtn()` 工厂函数每个按钮 `weight=1, marginEnd=dp(3)` | 在按钮行里加第 N 个 `smallBtn("标定") { startCalibration() }`；按钮行已有 `btnAuto(:421)`、`btnRead(:438)`、`btnHint(:452)`、`btnThink(:461)`；注意 `linear` 行现在放得下几个由 density 决定，必要时把按钮行改成 `HorizontalScrollView`（低风险） |
-| `FloatPanel.smallBtn(label, on)`（`FloatPanel.kt:404`） | 造 `TextView` 样式的按钮 | 不用改，直接复用 |
-| **新增** `startCalibration()`（FloatPanel 或新文件 `Calibration.kt`） | 打开全屏透明触摸层（`TYPE_ACCESSIBILITY_OVERLAY` / `TYPE_APPLICATION_OVERLAY`，WrapContent 或 MATCH），依次收 4 个落点 | 每点一次把点画个圈标序号，第 4 点后把 `[tl, tr, br, bl]` 的 `FloatArray(8)`（屏幕像素）交给 `JjVision.setCorners(...)`，并写入 `prefs`（同 `FloatPanel` 用的 `"float_panel"` 或新建 `"xq_calib"`） |
-| `FloatPanel.hide()`（`:913`）/`setHidden()`（`:753`） | 显隐浮窗 | 标定期间需把浮窗藏掉（用户要看到整个棋盘），用现成 `hide()/setHidden(true)`，标定完 `resume()` |
-| `FloatHost.pause()/resume()`（`:108`/`:137`） | 抓图时藏浮窗；`pause()` 用 `boardRect` 与 `clockBand` 判是否遮挡 | B 路线保留 `boardRect` 逻辑（浮窗不遮棋盘），**删 clockBand 那一段**（见 §4） |
-| `AutoReader.finish()` 里 `FloatHost.boardRect = Rect(xs[0]-40, ys[0]-40, xs[8]+40, ys[9]+40)`（`AutoReader.kt:1123`） | 用旧 `BoardVision.Grid` 的 xs/ys 算棋盘外接矩形 | B 路线改用 `gridPoints()` 的 min/max（或 `corners` 四点 min/max）±40 算外接矩形；删 `:1142` 的 `clockBand` 赋值 |
+| 角点来源 | `FloatPanel.kt:1474-1477` `PickView.onTouchEvent` | 取 `e.rawX / e.rawY`（屏幕物理像素，注释明写） |
+| 角点持久化 | `JjVision.kt:120-142` | 8 个 float（TL,TR,BR,BL）原样存 `SharedPreferences("jj_vision") / "jj_corners"`，不存屏幕尺寸 |
+| 屏幕像素网格 | `JjVision.kt:228-242` `gridFromCorners(flipped)` | 用 `JjGridMap.map(c, col/8.0, 0.5)` 采 `xs[0..8]`、`map(c, 0.5, row/9.0)` 采 `ys[0..9]`，`Math.round` 成 Int |
+| 90 交叉点 | `JjRecognizer.kt:227-242` `gridPoints()` → `JjEngine.kt:526` → `JjVision.points()` | `FloatArray(180)`，下标 `(r*9+c)*2`，r=0..9 自上而下，c=0..8 自左而右，由单应 `JjGridMap.map` 算出，**屏幕像素** |
+| 读帧后的网格 | `AutoReader.kt:332` | `val g = JjVision.gridFromCorners(JjVision.flipped())` 写入 `Shot.grid` |
+| 走法 → 点击点 | `AutoPlayer.kt:547-552` `points(grid, from, to)` | `PointF(jitter(grid.xOf(from % 9)), jitter(grid.yOf(from / 9)))`，jitter ±8 px（`nextFloat()*16f - 8f`）；`to` 同法 |
+| 翻转映射 | `BoardGrid.kt` | `xOf(file) = if (flipped) xs[8-file] else xs[file]`；`yOf(rank) = if (flipped) ys[9-rank] else ys[rank]` |
+| 落子 | `AutoPlayer.kt:558-576` `playMove` | `points` → `FloatHost.pause()` → `tap(p1, holdMs=80)` → 300–420ms → `tap(p2)` → `resume()` |
+| 注入 | `AutoPlayer.kt:459-471` `tap` | `GestureDescription.StrokeDescription(Path().moveTo(x,y), 0, holdMs)` → `dispatchGesture(...)`，**参数就是屏幕像素** |
+| 自动模式调用 | `AutoDriver.kt:1547-1573` `play` | `from = mv shr 8`、`to = mv and 255`，直接 `AutoPlayer.playMove(shot.grid, from, to)`；`mv` 来自 `Position(shot.fen)`（engineFen） |
+| 坐标系底座 | `Board.kt:50-53`、`JjEngine.kt:422-423` | `Position` 约定 row 0 = 黑方底线（上方）；`JjEngine` 里 `engCodes = if (flipped) flipCodes(cls.codes) else cls.codes`，所以 `engineFen` 永远是红在下；`BoardGrid.flipped` 把引擎的 row 0 映射到屏幕的 `ys[9]`（执黑时） |
 
-### 3.2 标定流程的落地细节
+`flake` 细节：`AutoDriver.sideOf(g)`（`AutoDriver.kt:2061`）用 `g.flipped` 判我方颜色：`if (g != null && g.flipped) Pc.BLACK else Pc.RED`。
 
-1. 用户点「标定」→ 进入全屏取点层，提示「依次点棋盘 4 个角：左上 → 右上 → 右下 → 左下」；
-2. 取 4 点（`MotionEvent.getRawX/getRawY` 即屏幕像素，与截图/手势同坐标系，**不用换算**）；
-3. 调 JS 桥：`JJEngine.setCorners([[x1,y1],[x2,y2],[x3,y3],[x4,y4]])`（顺序 `[左上, 右上, 右下, 左下]`，`B-ROUTE-PREP` §6.4 已确认）；
-4. 调一次 `learnBoard(px, w, h)`（需一帧当前截图；`learnBoard` 的入参签名从 upstream 读，是 `(pixels, w, h)` 或带 `baseCorners`），拿到模板；
-5. 持久化：`SharedPreferences` 存 4 点 `FloatArray(8)`；**upstream 没有 `exportTemplates/importTemplates`**（那是 Oxmaner 才有），要持久化就得自己序列化 recognizer 状态（`session.recognizer` 里 `templates/背景/阈值`），或者接受「每次开局重新 `learnBoard` 一次」（B-ROUTE-PREP §6.4 已给结论）。第一版建议：只存 4 角，开局首帧重学一次 `learnBoard`（最省事）；
-6. 标定完立即用当前帧跑一次 `process` 做自检：结果 `recognized==0/fen==""` 就提示重标（可加一个「试读」按钮）。
+### 2.2 1145×2560 vs 物理 1240×2772 怎么换算：**不换算，但要知道为什么**
+
+- `takeScreenshot`（`AutoTapService.shoot`，`AutoPlayer.kt:437`）返回的 Bitmap 尺寸 = **当前逻辑 display 尺寸**；`wm size 1145x2560` override 期间逻辑 display 就是 1145×2560（`AutoReader.kt:308-309` 的 `w/hh` 直接取 `bmp.width/height`，后续角点、网格、点击全部用这套像素，没有任何 `widthPixels` 归一化）。
+- `dispatchGesture` 与 `MotionEvent.rawX/rawY` 也在**逻辑 display 坐标系**（override 后同样 1145×2560）。
+- 代码自证：`FloatPanel.screenMetrics()`（`FloatPanel.kt:235-255`）用 `wm.defaultDisplay.getRealMetrics(out)` 并竖屏摆正；`FloatPanel.kt:278-281` 的常量注释写着 `dm.widthPixels * 0.226f → 259 / 1145`、`dm.heightPixels * 0.8922f → 2284 / 2560`——只有在 override 期间 `getRealMetrics` 返回 1145×2560 时这两组数才对得上。说明逻辑屏 = 截图 = 手势在同一尺度。
+- **所以 `gridPoints()` 的 180 个 float 可直接作为 `tap(x, y)` 入参**（当前 `AutoPlayer` 用的是 `gridFromCorners` 的 xs/ys，等价；`JjVision.points()`/`gridPoints()` 目前只给 `occludeFrom` 算遮挡用：`JjVision.kt:252-305`）。
+- **翻转不要手工再做一遍**：`AutoDriver.play` 的 `from/to` 是引擎坐标（红恒在下），`BoardGrid.flipped` 已经在 `xOf/yOf` 里做了 180°（`(r,c) → (9-r, 8-c)`）。如果绕过 `BoardGrid` 直接索引 `gridPoints()`，必须按 `screenSq = if (flipped) (9 - sq/9)*9 + (8 - sq%9) else sq` 转一次；走现有 `AutoPlayer.points(grid,…)` 就不需要额外处理。
+- **真正会错位的两件事**：
+  1. **改过 `wm size` 后旧角点作废**：`jj_corners` 存的是绝对像素，换分辨率/重置 override 后不会自动失效（只有 `jj_ver < 10` 的迁移会清，`JjVision.kt:62-71`）。换屏必须先「清除标定」再重标。
+  2. **硬编码按钮常量**：`AutoDriver.kt:42-45` `BTN_REMATCH_X=621f / BTN_REMATCH_Y=2435f / BTN_START_X=617f / BTN_START_Y=1869f` 注释写「1240×2772 实测：预览 (413,1560) × 1.505」。它们只在颜色定位失败时兜底（`AutoDriver.kt:1143/1165`）。在 1145×2560 下比例是 `1145/1240 = 0.92339`、`2560/2772 = 0.92352`，直接用会偏 7.7%（约 47 px / 更可能点空）。修法：`val kx = dm.widthPixels / 1240f; val ky = dm.heightPixels / 2772f`，或 `val pt` 兜底时乘 `dm.widthPixels/1240f`。
+- 若极端机型出现「截图尺寸 ≠ 逻辑屏尺寸」，兜底做法是 `gx = x_img * dm.widthPixels / bmp.width`、`gy = y_img * dm.heightPixels / bmp.height`；当前 `AutoReader` 没有这条日志判据，可加一行 `if (w != dm.widthPixels) LogFile.w(...)` 观测。**当前 1145×2560 实测不需要。**
 
 ---
 
-## 4. Q4 · 去掉 3.1（ClockJudge / 计时牌 / 头像环）的连带调用点（全量）
+## 3. Q3 · FloatPanel 「标定」按钮：点 4 个角 → `setCorners` → SharedPreferences
 
-按文件列，行号以当前工作区为准。
+结论：**已经实现并可用；不需要新增。** 当前实现比任务的「纯手动 4 角」多了一步自动定位优先，手动 4 角作为失败兜底。
 
-### 4.1 `engine/.../xq/vision/`（整文件删）
+现状代码（`FloatPanel.kt`）：
 
-- `ClockJudge.kt`（整个类，3.1 计时牌状态机）
-- `ClockReader.kt`（`geomOf(g)`、`readPill`、`readRing` 等 OCR/环读数）
-- `ClockTemplates.kt`（OCR 模板）
-
-grep 证实：仅这三文件互相引用；app 侧只 `AutoReader`、`FloatPanel`（注释）、`TestBench`（注释+落盘）引用。
-
-### 4.2 `app/.../com/xq/assist/AutoReader.kt`
-
-| 行 | 符号/内容 | 处置 |
+| 功能 | 位置 | 行为 |
 | --- | --- | --- |
-| 606, 610 | `redClockMoving`, `blackClockMoving` | 删 |
-| 619, 623 | `redClockSeen`, `blackClockSeen` | 删 |
-| 717 | `clockJudge` 字段 | 删 |
-| 721, 726 | `topClockText`, `botClockText` | 删（`Shot` 里如带需一起删） |
-| 729–734 附近 | `ringUpper`, `ringLower`, `ringSide` 等 | 删 |
-| 744 | `turnByClock` | 删（改由 `process.mySide`） |
-| 749 | `clockDetail` | 删（状态串里一并改） |
-| 752–877 | `updateClocks(px, w, h, g)` 整函数 | 删 |
-| 879 / 896 | `glowSide()` / `greenPixels()`（亮色/绿点判走子） | B 路线用不上，删（`Shot.glowSide` 与 `AutoDriver` 10 处引用一起处理） |
-| 1351 | `readOnce` 里「识别槽满」分支调 `updateClocks(...)` | 删该调用 |
-| 1386 | `readOnce` 里 `updateClocks(px, w, h, …)` | 删 |
-| 1563 | `readOnce` 尾段 `updateClocks(...)` | 删 |
-| 1131 | `finish()` 里 `ClockReader.geomOf(g)` 算 `clockBand` | 删（整段 try） |
-| 1142 | `FloatHost.clockBand = Rect(0, y0, 100000, y1)` | 删 |
-| 467–486 | `resetCache()` 里 `clockJudge.reset()`(:479) + 清 6 个时钟字段 | 删对应行 |
+| 浮窗按钮 | `:505-513` | `smallBtn(Calib.label()) { … Calib.onClick(ctx) }`；`Calib.label()` 返回 `"标定✓"` / `"标定"`，监听刷新文字 |
+| 入口分发 | `Calib.onClick(ctx)` `:1047-1055` | 未标定 → `autoCalibrate(c, true)`（自动找 9×10 网格）；已取角未学开局（pending）→ `learnNow(c)`；已标定 → `showMenu(c)` |
+| 全自动定位 | `Calib.autoCalibrate` `:1061-1135` | `FloatHost.forceHide()` → `AutoReader.grabBitmapEx` → `getPixels` → `JjVision.autoCalibrate(px,w,h)` → 成功 `setCorners` 落盘 + `pending=true`；失败且 `fallbackPick=true` 自动进 `startPick` |
+| 手动取 4 点 | `Calib.startPick` `:1171-1235` | 建全屏 overlay（`TYPE_APPLICATION_OVERLAY`，`MATCH_PARENT`），提示「①左上 → ②右上 → ③右下 → ④左下」；`PickView.onTouchEvent` `:1474-1492` 在 `ACTION_DOWN` 记 `e.rawX/e.rawY`，满 4 点 `post { done }` |
+| 存四角 | `Calib.onPicked` `:1237-1260` | `JjVision.setCorners(a[0..7])`；成功后 `float_panel / jjLearnPending = true` |
+| 持久化 | `JjVision.setCorners` `:120-142` | 校验 8 个有限 float → `engine.setCorners(copy)` → 写 `SharedPreferences("jj_vision")` 的 `"jj_corners"`：`copy.joinToString(",")`，`.commit()` |
+| 学开局底图 | `Calib.learnNow` `:1265-1334` | 抓帧 → `getPixels` → `JjVision.learnFrom(px,w,h)` → `engine.learnBoard`（`JjEngine.kt:137`）→ `learned && ok` 才清 `jjLearnPending`；模板存 `filesDir/jj_templates.bin`（`JjVision.kt:206-212`） |
+| 菜单 | `Calib.showMenu` `:1337-1395` | 学习开局 / 自动定位 / 手动标定（取 4 点）/ 清除标定 |
+| 清除 | `Calib.clear` `:1397-1412` | `JjVision.clearCorners()`（`:154`，删 `jj_corners`）+ `jjLearnPending=false` |
+| 主界面按钮 | `MainActivity.kt:556-561` | 同一个 `Calib.onClick(ctx)` / `Calib.clear(ctx)` |
 
-### 4.3 `app/.../com/xq/assist/AutoDriver.kt`
+**如果要严格按任务描述「点进去直接依次点 4 角（不要自动定位）」**：只改 `Calib.onClick`（`FloatPanel.kt:1047-1055`）的首支，把 `!JjVision.hasCorners() -> autoCalibrate(c, true)` 改成 `!JjVision.hasCorners() -> startPick(c)`。其余函数（`startPick / onPicked / learnNow / showMenu / clear / PickView`）都不用动。风险：低；注意未标定时用户以为点了就等识别，需要保留 `HintBus` 提示。
 
-| 行 | 符号/内容 | 处置 |
-| --- | --- | --- |
-| 169, 170, 173, 176 | `clockRun`, `clockLast`, `clockVerdict`, `clockBlock` 字段 | 删 |
-| 259–262 | `start()` 里重置上述字段 | 删 |
-| 728–729 | `step()` 里 `clockVerdict = clockTurn()` 及拦截 | 删（或恒为 0 保留字段最省事——**推荐先把它置 0 再删**，降低一次性改动面） |
-| 741–747 | `step()` 里用 `clockVerdict` 改判 `turnFor` | 删 |
-| 760–761 | 「执黑等红方先走」用 `clockVerdict` | 删 |
-| 795–798 | `needOppMove` 放行用 `clockVerdict` | 删 |
-| 809 | 超时日志嵌 `clockDetail` | 删字段引用 |
-| 822, 868 | 状态串/日志拼 `AutoReader.clockDetail`、`FloatHost.overlapInfo()` | 只删 `clockDetail` 部分 |
-| 1629–1655 | `clockTurn()` 整函数 | 删 |
-| 1664–1672 | `play()` 里 `if (clockVerdict < 0 && clockBlock < 4) {…放弃}` | 删 |
-| 1618, 1660 | 注释里提到 `clockVerdict` | 改注释 |
-
-### 4.4 `app/.../com/xq/assist/FloatPanel.kt`
-
-| 行 | 内容 | 处置 |
-| --- | --- | --- |
-| 76–78 | 注释提到计时牌 | 改注释 |
-| `FloatHost.clockBand`（约 :85） | `@Volatile var clockBand: Rect?` | 删 |
-| `pause()`（:108）里 `clockBand` 的 intersects 判据与日志 | 浮窗「压住下计时牌就藏」 | 删；保留 `boardRect` 判据 |
-| :123 附近 | `clockBand` 相关日志/注释 | 删 |
-| :276 附近 | 注释提到 `clockBand` | 改注释 |
-
-### 4.5 `app/.../com/xq/assist/TestBench.kt`
-
-- :24 / :94 / :116 注释（计时牌相关）；
-- :183–190：`f.put("topClock"/"botClock"/"ringUpper"/"ringLower"/"ringSide"/"turnByClock"/"clockDetail", AutoReader.xxx)` → 删这 7 个落盘字段；
-- :196 日志 `${AutoReader.clockDetail}` → 改。
-
-### 4.6 检查干净（已 grep 全仓，无其它引用）
-
-`ClockJudge`/`ClockReader`/`clockBand`/`updateClocks`/`turnByClock` 在 `engine/` 与 `app/` 之外的引用为零；`TestShowActivity.kt`、`BoardCanvas.kt`、`Adviser.kt`、`Scorer.kt`、`MainActivity.kt`、`AutoPlayer.kt` 均无引用（`MainActivity` 无）。
+注意 `Calib.label()/status()` 读写的是 `FloatPanel` 的 `float_panel` 偏好；四角本身在 `jj_vision` 偏好。两个 key 别合并错。
 
 ---
 
-## 5. Q5 · 哪些文件可以整个删掉
+## 4. Q4 · 去掉 3.1（ClockJudge / 计时牌 OCR / 头像环）连带影响
 
-**前提：B 路线跑通之后才能删。**（先并跑，避免瞎删）
+结论：**已经删干净。当前 `app/` + `engine/` 全仓 grep 以下符号只命中 1 处注释，代码调用点 = 0：**
 
-### 5.1 app 侧
+```
+ClockJudge | ClockReader | ClockTemplates | clockBand | updateClocks |
+redClockMoving | blackClockMoving | turnByClock | glowSide | greenPixels
+→ 唯一命中：AutoReader.kt:14（注释「旧 3.1 时钟（ClockJudge/ClockReader/牌/环）…全部移除」）
+```
 
-| 文件 | 删的原因 | 连带的 gradle/assets |
-| --- | --- | --- |
-| `app/src/main/java/com/xq/assist/CaptureService.kt` | 只服务旧的 MediaProjection 读屏（`ImageReader` RGBA_8888 + `BoardVision.read` + `lastGrid`）；引用点：`MainActivity.kt:301-302, 346-362, 476-483`、`Manifest` 声明 | 删 `MainActivity` 里 `mpLauncher`/权限请求；删 Manifest 的 service + `FOREGROUND_SERVICE_MEDIA_PROJECTION` |
-| `app/src/main/java/com/xq/assist/TemplateStore.kt` | 只为旧 `BoardVision.loadTemplates` 服务（读 `assets/tpl/pieces.bin`）；引用：`Adviser.kt:61`、`AutoDriver`、`CaptureService.kt:109`、`FloatPanel.kt:442, 490`、`MainActivity.kt:465`、`TestBench.kt:104` | 删 `assets/tpl/pieces.bin`(1,179,912 B) |
-| `assets/jj_piece_model.onnx` (8,950,257 B) | 旧 `PieceNetOnnx` 的模型 | 删 |
-| 旧 assets 校验 | — | 保留 `assets/pik/pikafish.nnue`、`poscache.txt`（Pikafish 用） |
-
-### 5.2 engine 侧（`engine/src/main/kotlin/xq/vision/`）
-
-| 文件 | 删的原因 | 谁在引用（删后需要一起清） |
-| --- | --- | --- |
-| `BoardVision.kt`（122,869 B） | 整体替换为 JS 引擎桥；`AutoReader` 现用的全部接口都在这（read/calibrate/occupancy/openingFenIfShape/loadTemplates/loadSkinTemplates/clearSkinTemplates/skinColor/boardColor/altGrid/lastPhases/lastLocator/lastFail/memTrace/memTraceOn/cancelAt/Cancelled/lastGlow/lastOrigin/skinTpl） | `AutoReader.kt`、`AutoPlayer.kt`（`BoardVision.Grid` 参数类型）、`AutoDriver.kt`（`Shot.grid: BoardVision.Grid`、`tpl` 字段）、`TestBench.kt`、`Cli.kt`（若用） |
-| `ClockJudge.kt` / `ClockReader.kt` / `ClockTemplates.kt` | 3.1 全删 | `AutoReader`、`FloatPanel`（注释）、`TestBench` |
-| `DiscGrid.kt` / `Tracker.kt` / `PieceNet.kt` / `PieceNetOnnx.kt` | 旧识别 + 追踪 + 神经网络 | 仅 `BoardVision` / `AutoReader`；删 `BoardVision` 后成孤儿 |
-| `FrameGate.kt` | 仅自测 `FrameGateTest.kt` 引用，app 未用 | `FrameGateTest.kt` 同步删 |
-
-`Cli.kt`/`Opening.kt`/`Board.kt`/其余 `xq/*.kt` 不动（`Cli.kt` 若只引旧 vision 则改掉或随删；`Opening.kt` 是开局库文本，仍被 `Cli.kt` 用，留）。
-
-### 5.3 保留不动（别误删）
-
-`AutoPlayer.kt`（改签名即可，不删）、`Adviser.kt`（改读屏调用）、`BoardCanvas.kt`（自绘小棋盘 UI，与 BoardVision 无关）、`Scorer.kt`（只注释提 BoardVision）、`PikafishHost.kt`、`Engine`、`EvalBus.kt`、`MainActivity.kt`（大改但保留）、`OverlayService.kt`、`KeepAliveService.kt`、`PosCache.kt`、`ReplyBook.kt`、`Ponder.kt`、`LogFile.kt`、`UpdateChecker.kt`、`Notation.kt`、`EvalText.kt`、`Explain.kt`、`Search.kt` 等。
+- 文件：`engine/.../vision/ClockJudge.kt`、`ClockReader.kt`、`ClockTemplates.kt` 均已不存在（`git ls-files` 无记录）。
+- `Shot` 结构已无时钟字段（`AutoReader.kt:25-39`：`fen, low, w, h, grid, screenFen, mySide, recognized, stable, moveDetected, move, detail`）。
+- `AutoReader.kt` 已无 `updateClocks`、`ringUpper/ringLower/ringSide`、`turnByClock`、`clockDetail`；`FloatHost.clockBand` 已删。
+- `AutoDriver.kt` 已无 `clockTurn()` / `clockVerdict` / `clockBlock` 等字段与调用；轮次来源改为：`JjEngine.process` 的 `out.mySide`（`JjEngine.kt:356` `mySideDetected = if (flipped) "black" else "red"`；`:446` FEN 走子方固定填我方），`FloatPanel.kt:491-495` 用 `shot.mySide` 判红走。
+- `TestBench.kt` 已删 7 个时钟落盘字段（文件头 `:24` 标注「3.1 的计时牌 / 头像环时序判定已整体删除」），保留 `mySide` 落盘（`:180`）。
+- **只剩下的历史文字（可留可删，不影响编译）**：`AutoReader.kt:14`、`AutoDriver.kt:114-126/728/741/786/1654`、`FloatPanel.kt:271/535-536/553/710-712/845-846/875/950`、`AutoPlayer.kt:77-78/213-215/228-232/318/331`、`TestBench.kt:24`、`TestShowActivity.kt:30`。这些注释描述的是旧的浮窗夹取历史，改代码时别被误导成「还有计时牌逻辑」。
+- **旧台架脚本已失效**：`tools/bench.py`（头部仍断言 `top/bot/ring/turn` 七张图的计时牌读数）、`tools/clockprobe*.js|py`、`tools/doc-append-clocks.js`、`tools/patch-clocks.js` 全是 3.1 时代的；重跑 `bench.py` 会去读不存在的字段，属于死工具。要留就留，要删可随清理一起删。
+- **Manifest 不受影响**：`FOREGROUND_SERVICE_MEDIA_PROJECTION` 是 `CaptureService`（MediaProjection 连读）用的，与 3.1 无关。
 
 ---
 
-## 6. 逐文件改造表（交付主体）
+## 5. Q5 · 哪些文件可以整个删掉（以当前树为准）
 
-> 路径以仓库根 `E:\system\Desktop\xq2\` 为基准。状态：**保留** / **改造** / **删除** / **新增**。
+### 5.1 已经删掉的（不在树里，无需再动）
+
+`engine/.../vision/BoardVision.kt`、`ClockJudge.kt`、`ClockReader.kt`、`ClockTemplates.kt`、`DiscGrid.kt`、`Tracker.kt`、`PieceNet.kt`、`PieceNetOnnx.kt`、`FrameGate.kt`、`engine/src/test/.../FrameGateTest.kt`、`app/.../TemplateStore.kt`。
+
+### 5.2 现在可删（零引用、不影响 APK）
+
+| 文件 | 大小 | 依据 |
+| --- | --- | --- |
+| `engine/src/main/kotlin/xq/vision/jj/JjAutoGridCheck.kt` | 4,637 B | 独立 JVM `main` 自检（`java.io.File`/`exitProcess`），全仓 0 引用 |
+| `engine/src/main/kotlin/xq/vision/jj/JjOpenCheck.kt` | 8,801 B | 独立 JVM `main` 自检（单张 rgba 离线检查），0 引用（0.3.14 新增，仅命令行用） |
+| `engine/src/main/kotlin/xq/vision/jj/JjRecogCheck.kt` | 9,055 B | `object JjRecogCheck` 自检，0 外部引用 |
+| `engine/src/main/kotlin/xq/vision/jj/JjUserCheck.kt` | 6,688 B | 独立 JVM `main` 自检，0 引用 |
+| `engine/src/main/kotlin/xq/Cli.kt` | 9,736 B | 独立 `main` 命令行棋盘工具，app/engine 0 代码引用（想保留 CLI 就不删） |
+| `app/src/main/assets/tpl/pieces.bin` | 1,179,912 B | 旧 BoardVision 棋子模板资源；`TemplateStore.kt` 已删，全仓 grep `pieces.bin` 0 引用（只剩 Pikafish 的 `poscache.txt` / `pik/pikafish.nnue` 在用） |
+| `app/src/main/java/com/xq/assist/*.bak-*`（20 个）与 `engine/.../jj/JjRecognizer.kt.bak-before-facegate` | 约 1.3 MB | 未跟踪的旧备份，不参与编译；`git status` 里全是 `??` |
+| 旧 3.1 台架脚本：`tools/bench.py`、`tools/clockprobe*.{js,py}`、`tools/doc-append-clocks.js`、`tools/patch-clocks.js` | — | 断言字段已不存在；删或归档到 `tools/old/` |
+
+### 5.3 必须保留（名字像旧东西但仍在用）
+
+- `engine/.../vision/jj/JjTypes.kt`：文件名无人 import，但里面是 `JjSample`/`JjBgModel` 等数据类，`JjRecognizer` 靠它编译 —— **不能删**。
+- `engine/.../vision/jj/JjVerify.kt`：被 `engine/build.gradle.kts` 的 Gradle 任务 `verifyJj`（`mainClass = "xq.vision.jj.JjVerifyKt"`）调用。要留金标准校验就留它；删文件必须同时删 `verifyJj` 任务。
+- `engine/.../vision/jj/{JjEngine,JjRecognizer,JjCodes,JjGridMap,JjAutoGrid,JjTracker,JjTemplates}.kt`、`vision/BoardGrid.kt`：B 路线主链。
+- `app/.../CaptureService.kt`：**仍活着**。`MainActivity.kt:301-307` 自动落子读它 `lastGrid`，`:346-362` 请求 MediaProjection 授权，`:487-493` 「连读/停读」按钮；Manifest `:41-44` 有 `<service>` 声明，`:6` 有 `FOREGROUND_SERVICE_MEDIA_PROJECTION`。它已改用 `JjVision.read`（`CaptureService.kt:113`）。要删它必须同时改 MainActivity 三处 + Manifest 的 service 与权限；风险：中（主界面「连读」功能消失）。
+- `app/.../OverlayService.kt`：包含 `HintBus`（浮窗提示通道，被 `FloatPanel`/`Calib` 大量使用）+ 一个兼容 service 壳，Manifest 有声明 —— 不能按「旧文件」删。
+- `app/.../KeepAliveService.kt`：`AutoDriver.kt:263/286` 启停，防 ColorOS 冻结。
+- `TestShowActivity.kt` / `TestBench.kt`：设备端测试台，Manifest 声明；保留。
+
+---
+
+## 6. 逐文件表（当前状态 · 交付主体）
+
+> 基准路径 `E:\system\Desktop\xq2\`。状态只有 **保留 / 保留+小改 / 改造 / 删除**；「B 路线主链」均已就位，本表是「现在还剩什么可做」。
 
 | 文件 | 保留/改造/删除 | 具体改什么 | 风险 |
 | --- | --- | --- | --- |
-| `app/src/main/java/com/xq/assist/AutoReader.kt` | **改造**（核心改） | ① 保留抓屏链：`grabBitmap`（:934）、`recSlot`、`net`、`recExec`、`dumpFailFrame`、`dumpLastFrame`、`memNote`、`isAllBlack`、`showShot` 相关；② 把 `readOnce`（:1084）旧视觉部分换掉：`getPixels` 得到的 `IntArray` 转 RGBA 字节（复用缓冲，见 §1.3）→ 调新桥 `JjVision.process(rgba, w, h)`；③ `Shot` 重定义（:127）：`fen, low, w, h, gridPts: FloatArray, flipped: Boolean, mySide: String, stable: Int, moveDetected: Boolean, suggest/from/to/scoreText/mate/depth/pv`；`grid` 类型换成新 `Pts` 类（或 `BoardVision.Grid` 的替代品，含 `pts: FloatArray, flipped: Boolean`，方法 `xOf(c)/yOf(r)`、`pointOf(sq)`）；④ 删旧像素分析函数：`finger`、`diffCount`、`cellFinger`、`describeDiff`、`stripFinger`、`coverRatio`、`occInBand`、`clipBandY`、`glowSide`、`greenPixels`、`updateClocks`、`gridPlausible`、`overCount`、`resetTracker`、`trackShot`、`anchorTracker`、`stickyGrid`（:949）等；⑤ 删 3.1 时钟全部字段（§4.2）；⑥ `finish()`（:1115）：删 `ClockReader.geomOf` + `clockBand`，`boardRect` 改用 `gridPoints` 外接框 ±40；⑦ `readOnce` 的 `onResult(Shot?, detail)` 签名不变，detail 文本改成新引擎的识别状态（`recognized/fen/conf90`） | **高**：`readOnce` 是 700+ 行的大函数，里面有大量历史兜底（`armTimeout`、`stuckMs`、`retryGap`、`shootAgain`、`float hide`）；建议保留外壳，只换 `:1310–1570` 识别体，别整文件重写。转换耗时 30–45ms/帧未真机验 |
-| `app/src/main/java/com/xq/assist/AutoDriver.kt` | **改造**（大）+ 删校验族 | ① 保留：主循环 `step()` 的回合状态机、`start/stop/toggle/status/heartbeat/again/finishGame/rematch/tryTap/checkSettlementOrStop/findStartButton/findGreenButton/play/verify/startPonder`；② `shot.grid` 全部改成新 `Pts`（引用：`:469, 501, 534, 548, 1679, 1686, 1695` 等，**63 处 `shot.fen` 不动**）；③ `play()`（:1657）里 `AutoPlayer.playMove(shot.grid, from, to)` → 传 `shot.gridPts + 翻转后的 screenSq`（§2.3）；④ `sideOf(g)`（:2183）/`mySide(pos)`（:2190）改读 `shot.mySide`/`g.flipped`；⑤ 删或旁路旧的「盘面二次校验/修复」函数族（B 路线 `process` 已给稳定 fen）：`plausibleFen`、`boardCells`、`cellsToFen`、`strictIllegalFen`、`legalize`、`repairOverCount`、`repaintPawn`、`plausible`、`inTransit`、`quickAcceptable`、`pieceCount`、`diffCells`、`cellDiff`、`repairTypeSwap`、`restoreToBase`、`boardToFen`、`fenDiff`、`hasBothKings`、`sideName`、`moverOf`、`sideFen`、`sameBoard`、`moverByLegalMove`、`singleMoveUcci`、`fenBoard`；⑥ 删时钟 4 字段 + `clockTurn()`（:1629）+ 5 处调用（§4.3）；⑦ `BTN_*` 常量（:41-44）改成 `按 dm` 比例；⑧ `tpl` 字段（旧模板）删；`shot.glowSide` 10 处删（不再有）；⑨ `needOppMove`/`oppCheck` 等计时代码**先保留**，确认 `mySide` 恒为「我方」后的回合判断够用再删 | **高**：`step()` 700+ 行是好几年真机踩坑堆出来的（轮次/对手反应/结算识别/复活节），别一刀切；校验族里有几处可能还兜着 `process` 的误判（如走法合法性）。建议：**先只换数据源（shot 字段/点击），保留旧校验编译通过**，跑真机看日志再删 |
-| `app/src/main/java/com/xq/assist/AutoPlayer.kt` | **改造** | ① `points(grid: BoardVision.Grid, from, to)`（:541）→ `points(pts: FloatArray, screenSqFrom: Int, screenSqTo: Int)`：`PointF(pts[2*sq], pts[2*sq+1])` + jitter；② `playMove` 签名同样换 `FloatArray + sq`；③ `tap()`（:453）**不改**（已经是屏幕坐标直接派发）；④ `:24` 类头注释更新（移走「MediaProjection」的描述） | 中：改签名会连到 AutoDriver 与 MainActivity 的调用（`MainActivity` 走 `CaptureService.lastGrid` 那条路会随 CaptureService 删除一起没了，改由 AutoDriver 统一） |
-| `app/src/main/java/com/xq/assist/FloatPanel.kt` | **改造** | ① 删 `FloatHost.clockBand` + `pause()` 里的判据（§4.4）；② `show()`（:265）按钮行加「标定」按钮 `smallBtn("标定"){ … }`；③ 新增 `startCalibration()` 与 4 点取点层（见 §3）；④ `FloatHost.boardRect` 改由新 `gridPoints` 外接框写入（`AutoReader.finish` 改）；⑤ `FloatHost.pause()`/`resume()` 的 `boardRect` 遮挡逻辑保留 | 中：全屏取点层要 `TYPE_ACCESSIBILITY_OVERLAY` 权限（无障碍服务已具备），注意取点时别被浮窗自己挡住（先 `setHidden(true)`） |
-| `app/src/main/java/com/xq/assist/TestBench.kt` | **改造** | ① 删 7 个时钟落盘字段（§4.5）；② `Shot` 字段改名后跟着改 `f.put(...)`（`fen/low/w/h/grid{x0,x8,y0,y9,dx,dy,flipped}` → `gridPts` 摘要/`flipped`/`mySide`）；③ `TemplateStore.load` 调用删；④ 保留为「离线回归台架」：把 `shot` 序列化用于对照 `B-ROUTE-PREP` 的 phone1_dc 真值 | 低–中：TestBench 是唯一能在真机上对真值的地方，别删，改完继续用 |
-| `app/src/main/java/com/xq/assist/MainActivity.kt` | **改造** | ① 删 `CaptureService` 相关：`:301-302, 346-362, 476-483`、`mpLauncher`、`MediaProjection` 权限请求、Manifest 对应声明；② 「读屏」按钮（:465 起）改调 `AutoReader.readOnce` 新签名（不再传 `List<BoardVision.Template>`）；③ `:290-305` 的「Pikafish → 自研 Engine」分支**保留**（B-ROUTE-ENGINE 结论）；④ `BoardCanvas` 喂的数据源改 `Shot`（`:444` 附近）；⑤ `:232 / 260-267` 的 `PikafishHost.analyzeMulti → Engine` 不动 | 中：MainActivity 有 900+ 行、两个布局（竖/横），改动集中在 300–500 行区间 |
-| `app/src/main/java/com/xq/assist/Adviser.kt` | **改造**（小） | `:61` `AutoReader.readOnce(TemplateStore.load(c))` → `AutoReader.readOnce(null)` 或新签名（去掉模板入参） | 低 |
-| `app/src/main/java/com/xq/assist/BoardCanvas.kt` | **保留** | 自绘小棋盘不依赖 BoardVision；若它画「当前识别结果」则数据来源改为 `Shot.gridPts`/`fen` | 低 |
-| `app/src/main/java/com/xq/assist/Scorer.kt` | **保留** | 仅注释提到 BoardVision，无代码依赖 | 低 |
-| `app/src/main/java/com/xq/assist/PikafishHost.kt` | **保留** | B-ROUTE-ENGINE 结论：保留 Pikafish；`analyze/analyzeMulti` 继续供 `AutoDriver`/`MainActivity`/`Scorer` 用 | 低 |
-| `app/src/main/java/com/xq/assist/CaptureService.kt` | **删除**（跑通后） | 见 §5.1 | 中：删除前确认 `MainActivity` 已切走 |
-| `app/src/main/java/com/xq/assist/TemplateStore.kt` | **删除**（跑通后） | 见 §5.1 | 低 |
-| **新增** `app/src/main/java/com/xq/assist/JjVision.kt` | **新增** | B 路线桥：把 `vendor/jjcheat/dist/engine.js`（打 `redTh: 0.20` 补丁后）放 `assets/jj_engine.js`，在 Android 上起 JS 运行时（xq2 现状**无任何 JS 运行时**——`assets` 只有 pik/tpl/onnx/poscache，无 QuickJS/WebView 引用，这是 B 路线唯一新依赖，选型见 B-ROUTE-PREP）；暴露 `setCorners(corners: FloatArray)`、`learnBoard(rgba, w, h)`、`process(rgba, w, h): Shot`、`gridPoints(): FloatArray`、`analyzeTop/analyzeFen`（可选）；JNI 侧要能拿 `Float32Array` 结果 | **高**：新增第三方 JS 运行时 + 每帧 11.7MB 过桥；若 QuickJS 不能直接吃 ByteArray 需设全局 `Pixel` 再调 JS（避免 base64）。**建议第一版把 JS 序列化成纯函数 + 每帧 setGlobal('PX', buf)** |
-| `assets/jj_engine.js`（新增） | **新增** | 从 `vendor/jjcheat/dist/engine.js` 拷贝，`redTh: 0.012` → `0.20`（上游 :3717 的 bug）；只留 upstream，不引 Oxmaner 581 行（B-ROUTE-PREP §6.2 结论） | 中：还要带上 `search.js/eval.js` 的打包版本（dist 已打） |
-| `engine/src/main/kotlin/xq/vision/BoardVision.kt` | **删除**（跑通后） | 被 `JjVision` 取代；连带 `Engine` 里 `BoardVision` 引用 | 高：删前 `AutoReader`/`AutoPlayer`/`AutoDriver`/`TestBench` 必须全切完 |
-| `engine/src/main/kotlin/xq/vision/{ClockJudge,ClockReader,ClockTemplates}.kt` | **删除** | 3.1 全去 | 低（已确认无其它引用） |
-| `engine/src/main/kotlin/xq/vision/{DiscGrid,Tracker,PieceNet,PieceNetOnnx,FrameGate}.kt` | **删除**（跑通后） | 旧视觉管线内部件 | 中：先删引用方再删它们 |
-| `engine/src/test/.../FrameGateTest.kt` | **删除** | 随 FrameGate | 低 |
-| `app/src/main/AndroidManifest.xml` | **改造** | 删 `CaptureService` 的 `<service>` 声明与 `FOREGROUND_SERVICE_MEDIA_PROJECTION` 权限（若只在它用）；`AccessibilityService` 配置（`AutoTapService`）保留；**若**标定要独立 overlay service，则加一条（或复用现有无障碍 overlay） | 低 |
-| `engine/src/main/kotlin/xq/Cli.kt` | **改造**（小） | 若引用 `BoardVision` 则改成新桥或去掉该子命令；保留其余 CLI | 低 |
-| `engine/src/main/kotlin/xq/{Opening,EvalText,Notation,...}.kt` | **保留** | 无关 | — |
+| `app/src/main/java/com/xq/assist/AutoReader.kt` | **保留** | 已用 `getPixels → JjVision.read(IntArray)`（`:311-327`），`Shot.grid = gridFromCorners(flipped)`（`:332`）；无需改造。可选：删 `:13-14` 的旧 3.1 注释 | 低；`readOnce` 是 300+ 行历史兜底，别重写 |
+| `app/src/main/java/com/xq/assist/AutoPlayer.kt` | **保留** | 抓屏 `ARGB_8888`（`:397`）、`tap` 屏幕坐标（`:459`）、`points/playMove`（`:547-576`）均已是 B 路线形态；无需改造。可选：更新 `:24` 类头注释（写的是 MediaProjection） | 低；`tap` 与 `points` 是落子唯一出口，别动签名 |
+| `app/src/main/java/com/xq/assist/AutoDriver.kt` | **保留 + 小改（可选）** | 落子链路已对：`play`（`:1547-1573`）用 `shot.grid` + `from/to`；翻转由 `BoardGrid.flipped` 处理（`:2061`）。唯一建议改：`BTN_REMATCH_X/Y`、`BTN_START_X/Y`（`:42-45`）在 1145×2560 override 下偏 7.7%，兜底点击前按 `dm.widthPixels/1240f`、`dm.heightPixels/2772f` 缩放 | 低（只影响颜色定位失败时的兜底）；主循环状态机不要动 |
+| `app/src/main/java/com/xq/assist/FloatPanel.kt` | **保留** | 标定 UI 已完整：按钮 `:505-513`、`Calib.onClick :1047`、`autoCalibrate :1061`、`startPick :1171`、`PickView :1416`、`onPicked :1237`、`learnNow :1265`、`showMenu :1337`、`clear :1397`；四角落盘走 `JjVision.setCorners`。仅当产品要求「手动四角优先」时改 `onClick` 首支 `autoCalibrate(c,true) → startPick(c)` | 低；底部横条位置/夹取逻辑是 12-08 真机调过的（注释里大量 y 坐标），别顺手改 |
+| `app/src/main/java/com/xq/assist/JjVision.kt` | **保留** | B 路线桥：`read :166`、`learnFrom :199`、`autoCalibrate :183`、`gridFromCorners :228`、`points :246`、`occludeFrom :252`、`setCorners :120`（写 `jj_vision/jj_corners`）。可改进：给角点加「屏幕尺寸指纹」，`w/h` 变化时自动清角点（当前仅 `jj_ver<10` 才清） | 中：改角点失效逻辑会让用户重标，需提示 |
+| `app/src/main/java/com/xq/assist/CaptureService.kt` | **保留（或整删，二选一）** | 主界面「连读」走 MediaProjection（仍用 `JjVision.read`）。若确定砍掉主界面连读：删本文件 + `MainActivity.kt:301-307, 346-362, 487-493` 的引用 + `AndroidManifest.xml:6, 41-44` 的权限与 service；否则保持不动 | 中：删除会去掉「连读」入口，且 MainActivity 需同步改 |
+| `app/src/main/java/com/xq/assist/MainActivity.kt` | **保留** | 已接 `JjVision.attach`（`:370`）、`Calib.onClick/clear`（`:556-561`）、`AutoReader.readOnce`（`:477`）。无需为 B 路线改造 | 低 |
+| `app/src/main/java/com/xq/assist/Adviser.kt` `BoardCanvas.kt` `Scorer.kt` `EvalBus.kt` `PikafishHost.kt` `Ponder.kt` `PosCache.kt` `ReplyBook.kt` `LogFile.kt` `LogExport.kt` `UpdateChecker.kt` `KeepAliveService.kt` `OverlayService.kt`（含 `HintBus`） | **保留** | 不依赖旧视觉；`Adviser` 只用 `xq.Position/Engine` 等 | 低 |
+| `app/src/main/java/com/xq/assist/TestBench.kt` `TestShowActivity.kt` | **保留** | 设备端回归台架，已无 3.1 字段；`TestBench` 落盘 `mySide/flipped` | 低 |
+| `app/src/main/AndroidManifest.xml` | **保留** | 7 个组件声明全部有引用；`largeHeap=true` 要留（注释：旧视觉峰值 120~150MB，现 `IntArray(w*h)` ≈ 11.7MB/帧仍走堆）。若删 `CaptureService` 再去掉 `:6` 权限与 `:41-44` service | 低 |
+| `engine/src/main/kotlin/xq/vision/jj/JjEngine.kt` | **保留** | `setCorners :81`、`learnBoard :137`、`process :274`（`px: IntArray`）、`gridPoints :526`；`process` 产出 `mySide/engineFen/moveDetected/move` | 低 |
+| `engine/src/main/kotlin/xq/vision/jj/JjRecognizer.kt` | **保留** | 识别核心，`gridPoints :227`、单应映射走 `JjGridMap` | 低 |
+| `engine/src/main/kotlin/xq/vision/jj/{JjCodes,JjGridMap,JjAutoGrid,JjTracker,JjTemplates,JjTypes}.kt` | **保留** | 主链依赖（`JjTypes` 名字无人 import 但被识别器用） | 低 |
+| `engine/src/main/kotlin/xq/vision/BoardGrid.kt` | **保留** | `xOf/yOf` 的 flipped 映射是落子坐标正确的关键 | 低；改动会影响所有落子 |
+| `engine/src/main/kotlin/xq/vision/jj/JjVerify.kt` | **保留**（或随 `verifyJj` 任务一起删） | 金标准离线校验入口，`engine/build.gradle.kts` 的 `verifyJj` 指向它 | 低 |
+| `engine/src/main/kotlin/xq/vision/jj/{JjAutoGridCheck,JjOpenCheck,JjRecogCheck,JjUserCheck}.kt` | **删除** | 独立自检 main/object，0 引用，不参与 app | 低 |
+| `engine/src/main/kotlin/xq/Cli.kt` | **删除（可选）** | 独立 CLI main，0 引用；要留命令行工具就保留 | 低 |
+| `engine/src/main/assets`（无）→ `app/src/main/assets/tpl/pieces.bin` | **删除** | 旧模板资源 1,179,912 B，0 引用 | 低 |
+| `app/src/main/java/com/xq/assist/*.bak-*`（20 个）、`engine/.../jj/JjRecognizer.kt.bak-before-facegate` | **删除** | 未跟踪备份，约 1.3 MB | 无（未跟踪，删前仍建议留一份到仓库外） |
+| `tools/bench.py`、`tools/clockprobe*.{js,py}`、`tools/doc-append-clocks.js`、`tools/patch-clocks.js` | **删除/归档** | 3.1 时代台架，字段已不存在 | 低 |
+| `engine/src/main/kotlin/xq/{Board,Cli,Eval,EvalText,Explain,Notation,Opening,Reason,Repetition,Search,Threat,UciEngine}.kt` | **保留** | 棋规/搜索/记谱，被 app 的 `Position/Notation/Engine/UciEngine/PikafishHost` 使用 | — |
+| `pc/src/main/kotlin/xq/pc/PerpetualMain.kt` | **保留** | pc 模块入口（`perpetual` 工具）；与 app 无关，不影响 APK | — |
 
 ---
 
-## 7. 接入顺序（建议，不代表本次要改）
+## 7. 本次核对用过的命令与原文证据
 
-1. **JjVision 桥 + assets**：`assets/jj_engine.js`（打补丁）+ 运行时 + `setCorners/learnBoard/process/gridPoints` 四个壳，先在 `TestBench` 上对 phone1_dc 真值跑通 90/90；
-2. **AutoReader 换芯**：RGBA 转换 + `process` → 新 `Shot`，`readOnce(模板参数删)`；`FloatHost.boardRect` 用新点算；
-3. **AutoDriver 换数据源**：`shot.grid`→`Pts`，`from/to` 翻转映射（§2.3），`AutoPlayer.points/playMove` 换签名；先保留旧校验函数编译；
-4. **FloatPanel 标定按钮**（§3）；
-5. **删 3.1**（§4 全表）+ `Clock*` 三文件；
-6. **真机验证** `gridPoints()` 落点是否正中（Q2 唯一未验项）；
-7. **最后**删 §5 的整套旧文件与 assets。
+```powershell
+# 提交与版本
+git log -3 --format='%h %ad %s' --date=iso
+# 8ea946c 2026-12-17 12:40:43 +0800 fix: 真机自动读盘全链路修通（0.3.11-0.3.14）…
+# 35ab27b 2026-12-16 17:47:07 +0800 fix: 自动模式支持随时介入…
+# 1c523e2 2026-12-16 17:15:03 +0800 fix: 无障碍掉线时读屏挂起 60 秒…
 
-## 8. 未验证 / 待真机确认（说清楚，别当已验证）
+git show --stat eb6d71a | Select-String 'BoardVision|Clock|TemplateStore|JjVision'
+# engine/src/main/kotlin/xq/vision/BoardVision.kt | 1002 ----
+# engine/src/main/kotlin/xq/vision/FrameGate.kt   | 50 ----
+# app/src/main/java/com/xq/assist/TemplateStore.kt | 18 -
+# app/src/main/java/com/xq/assist/JjVision.kt    | 275 ++++
+
+# 时钟符号全仓核对（app + engine）
+Select-String -Path app\src\main\java\com\xq\assist\*.kt, engine\src\main\kotlin\xq\**\*.kt `
+  -Pattern 'ClockJudge|ClockReader|ClockTemplates|clockBand|updateClocks|redClockMoving|turnByClock|glowSide'
+# 唯一命中: AutoReader.kt:14（注释）
+
+# 关键 API 签名
+JjVision.kt:166  fun read(ctx: Context?, px: IntArray, w: Int, h: Int, live: Boolean = false): JjProcess
+JjEngine.kt:274  fun process(px: IntArray, w: Int, h: Int, live: Boolean = false, nowMs: Long = ...): JjProcess
+JjEngine.kt:526  fun gridPoints(): FloatArray
+JjRecognizer.kt:227 fun gridPoints(): FloatArray  // 180 float, (r*9+c)*2
+JjVision.kt:120  fun setCorners(c: FloatArray): Boolean  // 写 jj_vision/jj_corners
+AutoPlayer.kt:397 ?.copy(Bitmap.Config.ARGB_8888, false)
+AutoPlayer.kt:547 fun points(grid: BoardGrid, from: Int, to: Int): Pair<PointF, PointF>
+AutoPlayer.kt:558 fun playMove(grid: BoardGrid, from: Int, to: Int, onDone: (Boolean) -> Unit)
+AutoReader.kt:312 bmp.getPixels(px, 0, w, 0, 0, w, hh)
+AutoReader.kt:327 val res = JjVision.read(appCtx, px, w, hh, false)
+```
+
+---
+
+## 8. 仍未验证 / 需要真机才能确定的
 
 | # | 项 | 现状 |
 | --- | --- | --- |
-| 1 | `gridPoints()` 像素坐标 → 真机落子点精度 | 只有在 1145×2560 截图上算过；**真机没点过** |
-| 2 | 像素转换 30–45 ms/帧（手机 ART） | 主机 JVM 实测 15.66/8.53 ms，手机是估的 |
-| 3 | `copyPixelsToBuffer` 走 native 序是否真 RGBA（能省掉 15ms 的循环） | **未验**（无手机）；验法：已知色像素自检 |
-| 4 | JS 运行时选型（B 路线新增依赖） | 未定，见 B-ROUTE-PREP；本清单只给接口形状 |
-| 5 | `process` 的 `from/to` 翻转后与 `gridPoints()` 对齐 | 由源码推得（`flipCodes` 180°、`gridPoints` 屏幕序），**未在真机验证** |
-| 6 | `BTN_*` 常量在 override 下的偏移 | 由 1240×2772 实测坐标系推得 ×0.9234，未改源码 |
+| 1 | `gridPoints()`（`JjRecognizer` 单应）与 `gridFromCorners`（`BoardGrid` 中线采样）两种取点方式在落子上的偏差 | 当前落子走 `gridFromCorners`，0.3.14 真机已连续出招 28 步（提交信息）；`gridPoints()` 只用于遮挡判定，未用于点击 |
+| 2 | 改 `wm size` 后旧 `jj_corners` | 不会自动失效（无尺寸指纹），需手动「清除标定」后重标——**流程风险，代码未处理** |
+| 3 | `getPixels` 在手机 ART 上的单帧耗时 | 主机未测；1145×2560 分配 `IntArray(2,931,200)` ≈ 11.7 MB，当前每帧新分配 + `recycle`，GC 压力属已知项（`largeHeap=true` 已在 Manifest） |
+| 4 | `BTN_*` 常量在 1145×2560 的精确落点 | 只做了比例换算（0.9234/0.9235），未改源码、未真机验证 |
+| 5 | 设备未连接 | 本轮未连 adb，所有结论来自源码静态核对 + 仓库内既有提交/文档的实测记录 |

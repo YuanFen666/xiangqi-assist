@@ -602,7 +602,8 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
                 sq++; continue
             }
             val m0margin = if (m0.alts != null && m0.alts.size > 1) (m0.alts[0].score - m0.alts[1].score) else 9.0
-            if (m0.key != "E" && m0.score >= 0.62 && m0margin >= 0.10) {
+            val skipGate = if (learnedTplCount > 0) 0.75 else 0.62
+            if (m0.key != "E" && m0.score >= skipGate && m0margin >= 0.10) {
                 sq++; continue
             }
 
@@ -1202,6 +1203,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         val orderSorted = order.sortedBy { margins[it[0]].toDouble() }
 
         var repaired = 0
+        val repairedSquares = ArrayList<Int>()
         var oi = 0
         while (oi < orderSorted.size && repaired < MAX_REPAIR) {
             val sq = orderSorted[oi][0]
@@ -1223,6 +1225,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
                 codes[sq] = alt
                 grid[sq] = if (alt <= 7) 1 else 2
                 repaired++
+                repairedSquares.add(sq)
                 break
             }
         }
@@ -1261,6 +1264,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
                 cnt[side][1]++
                 grid[bestSq] = if (side == 0) 1 else 2
                 repaired++
+                repairedSquares.add(bestSq)
             }
         }
 
@@ -1275,6 +1279,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         res.codes = codes
         res.tplFail = tplFail
         res.repaired = repaired
+        res.repairedSquares = repairedSquares.toIntArray()
         res.hidden = hidden
         res.hiddenCount = hiddenCount
         return res

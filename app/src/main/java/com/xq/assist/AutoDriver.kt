@@ -145,6 +145,8 @@ object AutoDriver {
     private var noEffectAt = 0L
     /** r27：翻转那一刻的基准盘面，用来判断「对手是不是真的在走」 */
     private var noEffectFen = ""
+    /** 「点了没生效」复读确认计数：第一次读到 before 先复读一次，仍不变才翻轮次 */
+    private var noEffectPending = 0
     /** r27：翻转后等对手这么久盘面还没变，就认定是点击落空而不是轮次判错，翻回来重走 */
     private val NOEFFECT_FLIPBACK_MS = 12000L
     /** 从什么时候开始在等对手走（0 = 没在等），用于「等太久」才去查结算页 */
@@ -244,6 +246,7 @@ object AutoDriver {
         lastFen = ""
         retry = 0
         applied = 0
+        noEffectPending = 0
         sawOppMove = false
         transitRetry = 0
             turnFor = -1
@@ -410,7 +413,10 @@ object AutoDriver {
                     }
                     // 不再 hideNextShot()：FloatHost.pause() 已经改成「只避让、不隐藏」，
                     // 浮窗常驻在棋盘下面。用户 14:05 明确要求过。
-                    if (shotFail >= 8) {
+                    // 「判读不稳定」= 识别出了棋盘但 FEN 还没落稳（高亮/动画），不是真找不到棋盘：
+                    // 给它更长的耐心（25 次 ≈ 25 秒），其余失败仍 8 次停。
+                    val failLimit = if (detail == "判读不稳定") 25 else 8
+                    if (shotFail >= failLimit) {
                         status("连续 $shotFail 次没找到棋盘（$detail），先停下")
                         stop()
                         return@post
@@ -450,8 +456,17 @@ object AutoDriver {
                 if (lastFen.isNotEmpty() && cellDiff(lastFen, shot.fen) in 1..6) {
                     val fx = repairTypeSwap(lastFen, shot.fen)
                     if (fx != null) {
-                        LogFile.w(TAG, "同色换子识别错，按旧值还原：差异=${diffCells(lastFen, shot.fen)} → $fx")
-                        shot = shot.copy(fen = fx)
+                        // 还原必须经得起规则引擎检验：要么还原后与基准一致（只是认错子），
+                        // 要么还原后正好能用合法着法解释。16:03 实测：黑车吃红俥、红仕立刻吃回，
+                        // 两帧差出 ~RA(7,3)，无条件还原把 A 改回 R，造出「黑车凭空消失、红俥还在」的
+                        // 假盘面，整局都跟着走错（评分 -990）。
+                        val fxBoard = fx.substringBefore(' ')
+                        val okRepair = fxBoard == lastFen.substringBefore(' ') ||
+                            moverByLegalMove(lastFen, fx, sideOf(shot.grid)) >= 0
+                        if (okRepair) {
+                            LogFile.w(TAG, "同色换子识别错，按旧值还原：差异=${diffCells(lastFen, shot.fen)} → $fx")
+                            shot = shot.copy(fen = fx)
+                        }
                     }
                 }
                 // 动画中间帧不算数：JJ 走子有位移动画，抓到一半时子既不在起点也不在落点，
@@ -640,7 +655,7 @@ object AutoDriver {
                                     "差异=${diffCells(baseFen, shot.fen)} mover=${sideName(mv2)}"
                             )
                             unexplained = 0
-                            turnFor = if (ts2) mv2 else 1 - mv2
+                            turnFor = 1 - mv2
                             lastFenMover = mv2
                             if (mv2 != mine || ts2) {
                                 sawOppMove = true
@@ -890,7 +905,7 @@ object AutoDriver {
                 // 识别出来的 FEN 只有盘面，没有「轮到谁走」等字段。Pikafish 的 FEN 解析器
                 // 对残缺 FEN 会直接 abort（实测：uciok/readyok 都正常，一收到 position 就退出），
                 // 所以喂给外部引擎时必须补齐完整字段。
-                val fen = boardFen.trim() + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
+                val fen = boardFen.trim().substringBefore(' ') + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
                 LogFile.w(TAG, "思考档 thinkMs=$thinkMs 盘面=" + boardFen.trim())
                 Thread {
                     var mv = 0
@@ -907,11 +922,13 @@ object AutoDriver {
                         var tag = ""
                         val guessed = Ponder.candidates()
                         if (Ponder.matches(fen)) {
+                            // 命中：立刻打断那个候选的搜索，拿它当下的 bestmove，别等满 movetime
+                            if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中，立刻收手取当下最优")
                             val p = Ponder.await(fen, thinkMs + 1200L)
                             Ponder.abort()
-                            // 闸门放宽到「本档目标深度 - 2」：真搜在本档时间内实测也只到 d15~d16，
-                            // 原来要求 ≥ 目标深度比真搜本身还严，白白扔掉三成命中。
-                            val gate = wantDepth - 2
+                            // 闸门放宽到「本档目标深度 - 4」：提前收手时深度比搜满时浅，
+                            // 原来要求 ≥ 目标深度比真搜本身还严，白白扔掉命中。
+                            val gate = maxOf(12, wantDepth - 4)
                             if (p != null && p.depth >= gate) {
                                 info = p
                                 tag = "预判命中 d${p.depth}"
@@ -1562,6 +1579,7 @@ object AutoDriver {
         }
         val expected = afterMyMove.substringBefore(' ')
         lastMine = sideOf(shot.grid)
+        noEffectPending = 0
         // 预判用：对手最可能的应招 = 这次搜索主变的第二步（引擎自己给的最优应法）。
         // Ponder 还会用 MultiPV 再猜一个（低档位），这里只把已知的那步传过去。
         val knownReply = pv.getOrNull(1)?.takeIf { it.length >= 4 } ?: ""
@@ -1629,6 +1647,7 @@ object AutoDriver {
                     fen == null -> later(900L) { verify(before, expected, afterMyMove, knownReply) }
                     fen == expected -> {
                         applied++
+                        noEffectPending = 0
                         AutoPlayer.resetTapGap()
                         // 走成了：从现在起必须先看到对手的应招才允许再走（防连走两步的硬闸门）
                         needOppMove = true
@@ -1646,6 +1665,13 @@ object AutoDriver {
                         later(pollMs) { step() }
                     }
                     fen == before -> {
+                        if (noEffectPending < 1) {
+                            noEffectPending++
+                            LogFile.w(TAG, "点了没生效？先复读一次确认：$before")
+                            later(400L) { verify(before, expected, afterMyMove, knownReply) }
+                            return@post
+                        }
+                        noEffectPending = 0
                         // 用户实测的不变量（13:51）：**只要真轮到我们走，点击从来不会没生效。**
                         // 所以「点了没生效」不是「点击被吞」，而是「其实还没轮到我方」的硬证据。
                         // 13:44 那局就是这么死的：同一手重试 3 次（还把 tapGap 一路加到 860~980ms），
@@ -1699,6 +1725,7 @@ object AutoDriver {
                         later(wait) { step() }
                     }
                     else -> {
+                        noEffectPending = 0
                         // 我方那步还在动画里（起点已空、落点还没出现）：这既不是 expected 也不是 before。
                         // 以前直接当成「对手已应招」，于是 applied 不加、轮到谁也不对，
                         // 接着 step 里的「等红方先走」守卫拦 12 秒，超时后连走第二步。
@@ -1978,7 +2005,8 @@ object AutoDriver {
      * 参考 XYuki-cloud/xiangqi-assistant 的 PositionHistory：合法走子后才恢复轮次，
      * 跨多步恢复要有范围和预算，歧义不猜。
      *
-     * @return 走子方（Pc.RED / Pc.BLACK）；对手连走两步返回 10 + 走子方；解释不了返回 -1
+     * @return 一步能解释时返回走子方（Pc.RED / Pc.BLACK）；两步能解释时返回 10 + 对手方
+     *         （调用方按 turnFor = 1 - (返回值-10) = 我方 算下一手）；解释不了返回 -1
      */
     private fun moverByLegalMove(prevFen: String, curFen: String, mine: Int): Int {
         val prev = prevFen.substringBefore(' ')
@@ -1988,6 +2016,7 @@ object AutoDriver {
         if (target.size != 90) return -1
         val out1 = IntArray(192)
         val out2 = IntArray(192)
+        // 第一遍：只找「一步合法着法」能解释的（两个走子方都试）。一步能解释就绝不往两步凑。
         for (side in intArrayOf(Pc.RED, Pc.BLACK)) {
             val base = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
             val n1 = try { base.generateLegal(out1) } catch (t: Throwable) { 0 }
@@ -1996,18 +2025,32 @@ object AutoDriver {
             for (m1 in moves1) {
                 // 每次都从干净局面重建：中途抛异常不会把盘面弄脏
                 val pos = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
-                val c1 = try { pos.doMove(m1) } catch (t: Throwable) { continue }
+                try { pos.doMove(m1) } catch (t: Throwable) { continue }
                 if (sameBoard(pos.b, target)) return side
-                // 只有「对手连走两步」才允许两步恢复；我方参与的两步一律不认
-                // 否则会把「该谁走」判反。
-                if (side != 1 - mine) continue
+            }
+        }
+        // 第二遍：两步才能解释 —— 两种都认：
+        //   ① 对手一步 + 我方一步（常是「我方一步+对手应招」被交换律排成了这个顺序）；
+        //   ② 我方一步 + 对手应招（16:03 实测：点击生效了但 verify 早读一帧误判「点了没生效」，
+        //      下一帧是「我方一步+对手应招」两帧并一帧读进来）。
+        // 两步都是规则引擎生成的真着法。两帧并一帧的实测场景都是「我方一步 + 对手应招」，
+        // 两步之后轮到我方；返回值沿用旧编码 10 + 对手方（旧实现只认 side=1-mine 时也正好是 10+side），
+        // 调用方算 turnFor = 1 - mv 得到我方 ✓。
+        for (side in intArrayOf(Pc.RED, Pc.BLACK)) {
+            val base = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
+            val n1 = try { base.generateLegal(out1) } catch (t: Throwable) { 0 }
+            if (n1 <= 0) continue
+            val moves1 = out1.copyOf(n1)
+            for (m1 in moves1) {
+                val pos = try { Position(sideFen(prev, side)) } catch (t: Throwable) { continue }
+                try { pos.doMove(m1) } catch (t: Throwable) { continue }
                 val n2 = try { pos.generateLegal(out2) } catch (t: Throwable) { 0 }
                 for (j in 0 until n2) {
                     val m2 = out2[j]
                     val c2 = try { pos.doMove(m2) } catch (t: Throwable) { continue }
                     val hit = sameBoard(pos.b, target)
                     try { pos.undoMove(m2, c2) } catch (t: Throwable) { }
-                    if (hit) return 10 + side
+                    if (hit) return 10 + (1 - mine)
                 }
             }
         }

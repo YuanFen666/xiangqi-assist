@@ -31,7 +31,7 @@ object Ponder {
      */
     @Volatile private var gen = 0
     @Volatile private var ctxRef: Context? = null
-    private var cands: Set<String> = emptySet()
+    private var cands: List<String> = emptyList()
     private var candMoves: List<String> = emptyList()
     private val results = HashMap<String, UciEngine.Info>()
 
@@ -55,7 +55,7 @@ object Ponder {
         val myGen = gen
         val app = ctx.applicationContext
         ctxRef = app
-        synchronized(lock) { results.clear(); cands = emptySet(); candMoves = emptyList() }
+        synchronized(lock) { results.clear(); cands = emptyList(); candMoves = emptyList() }
         aborted = false
         running = true
         Thread {
@@ -78,7 +78,7 @@ object Ponder {
                 if (use.isEmpty()) return@Thread
                 val fens = use.mapNotNull { afterMove(afterMyMove, it) }
                 if (fens.isEmpty()) return@Thread
-                synchronized(lock) { cands = fens.map { PosCache.key(it) }.toSet(); candMoves = use }
+                synchronized(lock) { cands = fens.map { PosCache.key(it) }; candMoves = use }
                 LogFile.w(
                     "Ponder",
                     "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面，${fens.size} 个引擎实例并行）"
@@ -124,6 +124,19 @@ object Ponder {
     /** 预判的候选里有没有这个局面 */
     fun matches(fen: String): Boolean = synchronized(lock) { PosCache.key(fen) in cands }
 
+    /**
+     * 对手真走了预判候选：立刻给对应实例发 stop，让它马上吐 bestmove。
+     * 不打断的话，即使对手早就走完，也要等满 movetime（实测 4.16 秒）才有结果。
+     */
+    fun hit(fen: String): Boolean {
+        val k = PosCache.key(fen)
+        val idx = synchronized(lock) { if (running) cands.indexOf(k) else -1 }
+        if (idx < 0) return false
+        val c = ctxRef ?: return false
+        try { PikafishHost.abort(c, idx) } catch (_: Throwable) { }
+        return true
+    }
+
     /** 上一轮预判猜的是哪几步应招（诊断用） */
     fun candidates(): List<String> = synchronized(lock) { candMoves }
 
@@ -146,7 +159,7 @@ object Ponder {
         val was = running
         gen++
         aborted = true
-        synchronized(lock) { results.clear(); cands = emptySet() }
+        synchronized(lock) { results.clear(); cands = emptyList() }
         running = false
         if (was) {
             try { PikafishHost.abortAll() } catch (_: Throwable) { }
