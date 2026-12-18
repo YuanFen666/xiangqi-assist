@@ -58,6 +58,17 @@ object AutoReader {
     private var lastW = 0
     private var lastH = 0
 
+    /**
+     * verify 已经把「对手应招后的盘面」读出来、并用合法着法验证过了。
+     * 以前这个结果只用来改状态，随后 step() 还要重新抓屏识别一次同样的一帧
+     * （真机 14:35:28.814 已验证对手应招，直到 14:35:30.501 才重新读到并开始思考，白等 1.69 秒）。
+     * 这里把验证过的帧直接交给下一次 readOnce，省掉这一次重复抓屏。
+     */
+    @Volatile private var injectedShot: Shot? = null
+
+    fun injectNext(shot: Shot) { injectedShot = shot }
+    fun clearInjected() { injectedShot = null }
+
     /** D2/界面标定入口：抓一帧（不读盘），交给 JjVision.learnFrom。 */
     fun grabBitmap(onDone: (Bitmap?) -> Unit) {
         grabBitmapEx { b, _ -> onDone(b) }
@@ -94,8 +105,8 @@ object AutoReader {
         JjVision.attach(appCtx!!)
     }
 
-    fun resetCache() { /* JjEngine 自带稳定/history；旧缓存已删 */ }
-    fun resetTracker() { /* 旧 Tracker 已删 */ }
+    fun resetCache() { injectedShot = null /* JjEngine 自带稳定/history；旧缓存已删 */ }
+    fun resetTracker() { injectedShot = null /* 旧 Tracker 已删 */ }
 
     fun isBusy(): Boolean = busy
     fun stuckMs(): Long = if (busy) System.currentTimeMillis() - busyAt else 0L
@@ -199,6 +210,12 @@ object AutoReader {
     fun readOnce(ctx: Context?, allowProvisional: Boolean = false, onResult: (Shot?, String) -> Unit) {
         val c = ctx ?: appCtx
         if (c == null) { onResult(null, "没有应用上下文"); return }
+        val injected = injectedShot
+        if (injected != null) {
+            injectedShot = null
+            onResult(injected, "ok")
+            return
+        }
         if (appCtx == null) loadSkin(c) else JjVision.attach(c)
         val h = Handler(Looper.getMainLooper())
         if (busy) {

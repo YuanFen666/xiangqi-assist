@@ -134,6 +134,8 @@ object AutoDriver {
     private val VERIFY_NULL_MAX = 12
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
     private var ponderFen = ""
+    /** 已经为哪个「我方落子后局面」启动过预判（点完子立刻启动，走成确认时不重复启动） */
+    private var ponderLaunchedFor = ""
     /** verify 里连续几次判定「我方那步还在动画里」，最多 3 次 */
     private var transitRetry = 0
     /** 出招后 verify 连续几次没拿到盘面（shot==null）：写日志/状态，到上限交回主循环，不再静默干等 */
@@ -213,9 +215,9 @@ object AutoDriver {
         return best
     }
     /** 盘面没变时的轮询间隔 */
-    var pollMs: Long = 300L
+    var pollMs: Long = 150L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
-    var settleMs: Long = 600L
+    var settleMs: Long = 200L
 
     /** 状态回调，给浮窗显示用（主线程） */
     @Volatile
@@ -251,6 +253,7 @@ object AutoDriver {
             try { PikafishHost.engine(ctx.applicationContext, 1) } catch (_: Throwable) { }
         }.apply { isDaemon = true; name = "engine1-warm" }.start()
         Ponder.abort()
+        ponderLaunchedFor = ""
         lastFen = ""
         retry = 0
         applied = 0
@@ -285,6 +288,7 @@ object AutoDriver {
         // 是另一个局面，旧的会一直拿一步合法着法去套，套不上才重新锚定，白白多跑一次
         // 字形识别。
         AutoReader.resetTracker()
+        ponderLaunchedFor = ""
         Ponder.abort()
         gen++
         thinkingAt = 0L
@@ -1644,6 +1648,7 @@ object AutoDriver {
         val from = mv shr 8
         val to = mv and 255
         val before = shot.fen
+        ponderLaunchedFor = ""
         // 自己先把这步走一遍，得到「走完应该长什么样」的盘面。
         // 不能等复查时读到的盘面当基准 —— 对手回得太快（单机 AI 常常 1 秒内就应招），
         // 会把对手走完的盘面当成基准，之后永远等不到变化，直接卡死（踩过一次）。
@@ -1677,6 +1682,9 @@ object AutoDriver {
                     later(pollMs) { step() }
                     return@post
                 }
+                // 点击已发出：不等「走成确认」，立刻用走完后的期望盘面开始预判。
+                // 对手往往在我方复查动画时就已应招，早这几秒预判能搜得更深、命中时直接可用。
+                startPonder(afterMyMove, knownReply)
                 later(settleMs) { verify(before, expected, afterMyMove, knownReply) }
             }
         }
@@ -1691,6 +1699,10 @@ object AutoDriver {
     private fun startPonder(afterMyMove: String, knownReply: String) {
         if (afterMyMove.isEmpty()) return
         val ctx = ctxRef ?: return
+        if (afterMyMove == ponderLaunchedFor) {
+            LogFile.w(TAG, "预判已为这个局面启动过，不重复启动")
+            return
+        }
         val ms = thinkMs + 1200L
         val d = depthFor(thinkMs) + 4
         // 低档位（≤4 秒）才用 MultiPV 2 猜两种应招：分摊后每次搜索变浅，
@@ -1706,6 +1718,7 @@ object AutoDriver {
         if (knownReply.length >= 4 && knownReply !in cands) cands.add(knownReply)
         try {
             Ponder.start(ctx, afterMyMove, cands, ms, d, two)
+            ponderLaunchedFor = afterMyMove
             LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1}")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
@@ -1780,7 +1793,10 @@ object AutoDriver {
                             later(300L) { step() }
                         } else {
                             status("出招后确认中…读屏失败：$detail（第 $n 次）")
-                            later(900L) { verify(before, expected, afterMyMove, knownReply) }
+                            // 「判读不稳定」多半是落子高亮/残影还在的一帧：旧代码读完后还歇 900ms，
+                            // 实测两次结果相隔约 1.25 秒，对手走完还要再等好几秒才看见。
+                            // 动画期间本来就只有过渡帧，短间隔多读几次；真读不到再用长一点的间隔。
+                            later(if (detail == "判读不稳定") 120L else 400L) { verify(before, expected, afterMyMove, knownReply) }
                         }
                     }
                     fen == expected || noiseClose -> {
@@ -1900,7 +1916,7 @@ object AutoDriver {
                                 later(300L) { step() }
                             } else {
                                 status("出招后确认中…盘面读不准，重读")
-                                later(350L) { verify(before, expected, afterMyMove, knownReply) }
+                                later(100L) { verify(before, expected, afterMyMove, knownReply) }
                             }
                             return@post
                         }
@@ -1919,7 +1935,16 @@ object AutoDriver {
                         retry = 0
                         status("对手已应招")
                         startPonder(afterMyMove, knownReply)
-                        later(200L) { step() }
+                        // 这帧已经验证过是对手合法应招后的盘面：直接把同一帧交给 step 思考，
+                        // 不再 later(200)+重抓屏（旧日志白等 1.69 秒才从「对手已应招」变成「思考中」）。
+                        val verifiedShot = shot
+                        if (verifiedShot != null && fen != null) {
+                            AutoReader.injectNext(verifiedShot.copy(fen = fen))
+                            LogFile.w(TAG, "对手应招帧已验证，直接交给思考（不重抓屏）")
+                            later(0L) { step() }
+                        } else {
+                            later(100L) { step() }
+                        }
                     }
                 }
             }
