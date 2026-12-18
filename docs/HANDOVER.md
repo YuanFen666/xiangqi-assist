@@ -1554,3 +1554,10 @@ if (w > hh) {
   - 连续不合法满 8 秒才 `checkSettlementOrStop()`，与旧逻辑相近的宽限，避免快速重读导致误停；
   - 等待对手期间的临时非法帧状态显示改为「等对手走（棋盘画面在动，自动重读）」，其余为「棋盘画面在刷新，自动重读…」；真正合法帧或开始/停止自动时清空计时。
 - 验证：`:app:assembleDebug --offline` BUILD SUCCESSFUL（最终构建 9s），APK 73,323,017 B / sha256 前缀 E662695F002AB415，已 `adb install -r` 成功并恢复无障碍，`versionCode=31 / versionName=0.3.28`。真机效果待用户下一局日志复核。
+
+## 4.11 2026-12-18（0.3.29）：点击后旧帧把轮次翻反，车被当卒后污染整局
+
+- **真机现场（15:57，0.3.28，执黑）**：对手马吃兵 f4h3 后，基准为 `1rbak1b2/4a4/n1c3n2/p1p5p/4p1r2/2P1c4/P4R1NP/1C2BC2B/3NA4/2R1KA3 b`，引擎评分 +56，选 `g5g2=车7进3` 吃炮并于 15:57:43.373 点击。点击确实生效，但画面持续旧帧约 4 秒；`verify` 在 44.660 和 45.557 两次读到旧盘面，按「点了没生效＝还没轮到我方」把 `turnFor` 从黑方翻成红方。47.307 画面更新后识别到 `…/1C2BCp1B/…`：黑车已落 g2 吃炮，但**g2 的黑车被模板认成黑卒 p**。
+- **根因链**：`step` 开头 `repairNoisyMove` 只按 `turnFor`（已被误翻的红方）试还原 → 红方无合法着法命中；随后同色换子/合法性修复/`moverByLegalMove` 都解释不了。五帧无法解释后直接 `lastFen=shot.fen` 放弃正确基准，把少一辆黑车的错盘当基准并重新对齐轮次。黑方真实仍有一车在 g2，程序当它是卒，15:57:51 起引擎按 -485 评分走 `g2f2=卒7平6`，之后一直 -500～-600，终至 -1335，即用户从回放里看到的「拿车换炮、后来像走卒一样送车」。
+- **修复（`app/src/main/java/com/xq/assist/AutoDriver.kt`，0.3.29 / versionCode 32）**：`step` 的落点认错兵种 tolerant pre-pass 不再只信 `turnFor`，固定红黑双方都试 `repairNoisyMove`，仍要求唯一命中（`hits == 1`）才采用，日志注明命中的走子方；随后正规合法着法重算 `turnFor`。应用次数 `docs/HANDOVER.md`、编译通过；独立规则引擎探针 `tools/tmp/ff/RepairProbe.java` 用该现场 FEN 实测：红方合法44着命中0，黑方合法46着命中1，唯一还原为 `1rbak1b2/4a4/n1c3n2/p1p5p/4p4/2P1c4/P4R1NP/1C2BCr1B/3NA4/2R1KA3`（`g5g2`，g2=黑车r）。
+- **构建/安装**：`:app:assembleDebug --offline` BUILD SUCCESSFUL（18s），APK 73,085,934 B / sha256 前缀 65BC2989A73BFD7C；`adb install -r` Success，`versionCode=32 / versionName=0.3.29`；重开无障碍服务后日志 `AutoTapService 无障碍服务已连接`，`dumpsys accessibility` Bound services 含 `象棋助手 · 自动落子`。待用户下一局实际验证。

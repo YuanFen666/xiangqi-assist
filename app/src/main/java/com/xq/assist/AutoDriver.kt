@@ -457,15 +457,20 @@ object AutoDriver {
                 // 后面的非法修复/精确合法着法都救不了（12-18 11:21 黑车吃兵落 g5 被认成黑卒）。
                 // 先用「真实合法着法走一遍、只允许落点一格同色认错」还原，再交给下面的正规流程。
                 if (lastFen.isNotEmpty() && shot.fen.substringBefore(' ') != lastFen.substringBefore(' ')) {
-                    val trySides = if (turnFor == Pc.RED || turnFor == Pc.BLACK) intArrayOf(turnFor) else intArrayOf(Pc.RED, Pc.BLACK)
+                    // 不能只信 turnFor：15:57 真机点击生效但画面停在旧帧约 4 秒，verify 把轮到的一方误翻成
+                    // 我方（实际是黑走车 g5→g2 吃炮）。若这里只按被翻错的轮次（红）去找修补着法，
+                    // 找不到就把「黑车落点被认成黑卒」的合法错盘当基准，整局少一车、还按卒去走车。
+                    // 走法是否合法由规则引擎枚举判定，红黑两边都试，唯一命中才采用；轮次随后由真实着法重算。
+                    val trySides = intArrayOf(Pc.RED, Pc.BLACK)
                     var hit: String? = null
+                    var hitSide = -1
                     var hits = 0
                     for (s in trySides) {
                         val fx = try { repairNoisyMove(lastFen, shot.fen, s) } catch (_: Throwable) { null }
-                        if (fx != null) { hit = fx; hits++ }
+                        if (fx != null) { hit = fx; hitSide = s; hits++ }
                     }
                     if (hits == 1 && hit != null) {
-                        LogFile.w(TAG, "盘面变化有落点认错兵种，按合法着法还原：raw=${shot.fen} → 修正=$hit")
+                        LogFile.w(TAG, "盘面变化有落点认错兵种，按合法着法还原（${sideName(hitSide)}方走）：raw=${shot.fen} → 修正=$hit")
                         shot = shot.copy(fen = hit)
                     }
                 }
