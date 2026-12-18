@@ -438,21 +438,21 @@ private fun verifyImage(g: GoldenImage, dir: File): ImageReport {
     val cornersOk = eng.setCorners(corners)
     val lb = eng.learnBoard(px, w, h)
     val cl = eng.classifyBoard(px, w, h)
-    val proc = eng.process(px, w, h, true, VERIFY_NOW_MS)
+    val proc = eng.process(px, w, h, true, VERIFY_NOW_MS, false)
     val pts = eng.gridPoints()
     val sample = eng.debugSample(px, w, h)
     val seqProcs = arrayOf(
-        eng.process(px, w, h, true, VERIFY_NOW_MS),
-        eng.process(px, w, h, true, VERIFY_NOW_MS)
+        eng.process(px, w, h, true, VERIFY_NOW_MS, false),
+        eng.process(px, w, h, true, VERIFY_NOW_MS, false)
     )
     val eng2 = JjEngine()
     eng2.legalityFixEnabled = false
     val corners2Ok = eng2.setCorners(corners)
     eng2.learnBoard(px, w, h)
     val photoProcs = arrayOf(
-        eng2.process(px, w, h, false, VERIFY_NOW_MS),
-        eng2.process(px, w, h, false, VERIFY_NOW_MS),
-        eng2.process(px, w, h, false, VERIFY_NOW_MS)
+        eng2.process(px, w, h, false, VERIFY_NOW_MS, false),
+        eng2.process(px, w, h, false, VERIFY_NOW_MS, false),
+        eng2.process(px, w, h, false, VERIFY_NOW_MS, false)
     )
 
     // LEARN 全字段

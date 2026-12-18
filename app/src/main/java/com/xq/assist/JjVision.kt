@@ -169,7 +169,7 @@ object JjVision {
         if (!hasCorners()) return JjProcess()
         if (w <= 0 || h <= 0 || px.size < w * h) return JjProcess()
         return try {
-            synchronized(engineLock) { engine.process(px, w, h, live, System.currentTimeMillis()) }
+            synchronized(engineLock) { engine.process(px, w, h, live, System.currentTimeMillis(), true) }
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "read failed: ${e.message}")
             JjProcess()

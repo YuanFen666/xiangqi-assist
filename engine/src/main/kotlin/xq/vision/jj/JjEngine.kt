@@ -276,7 +276,10 @@ class JjEngine {
     fun process(
         px: IntArray, w: Int, h: Int,
         live: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        // 合法但尚未定稳的帧是否也作为 engineFen 候选输出。默认关，保持离线校验的旧约定；
+        // 实时下棋的 JjVision.read 打开，让 AutoDriver 能立刻用合法着法校验候选帧。
+        exposeProvisional: Boolean = false
     ): JjProcess {
         val rec = recognizer ?: throw IllegalStateException("未标定")
         if (tracker == null) reset()
@@ -494,9 +497,29 @@ class JjEngine {
             } catch (_: Exception) {
             }
         } else {
+            // 合法但还没「连续同码」定稳的帧，也把当下的原始盘面作为候选交出去。
+            // 以前只有非法帧会填 engineFen：落子动画/高亮期间每帧的某一格置信度在阈值上下抖，
+            // mergedCodes 一时和上一帧完全一样、一时差一格，codesSettled 要到不了；
+            // AutoReader 只能给 (null, "判读不稳定")，AutoDriver 手里有 before/expected
+            // 这种最强的校验依据却看不到盘面，只能一帧一帧空等（12-18 15:17 马二进三：
+            // 出招后两次「判读不稳定」白等，3.5 秒后才认走成）。
+            // 候选盘面可能含识别噪声，所以仍然标 recognized=false / 不给 settled 缓存；
+            // 是否采信由自动下棋层用合法着法、期望盘面去校验。
+            var provisionalOut = false
+            if (legalNow && exposeProvisional) {
+                try {
+                    val pCodes = if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes
+                    if (JjCodes.codesUsable(pCodes)) {
+                        val pSide = if (mySideDetected == "red") "w" else "b"
+                        out.engineFen = "${JjCodes.codesToBoardFen(pCodes)} $pSide - - 0 1"
+                        provisionalOut = true
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             // 还在等识别稳定，沿用上一次的结论
             out.fen = if (lastRawFen.isNotEmpty()) lastRawFen else lastBoardFen
-            out.recognized = out.fen.isNotEmpty()
+            out.recognized = out.fen.isNotEmpty() && !provisionalOut
             if (isStable) {
                 val mv2 = tr.tryAdvance(grid, 1)
                 if (mv2 != null && !mv2.fail) {
