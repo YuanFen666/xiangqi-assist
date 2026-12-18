@@ -141,14 +141,11 @@ object AutoReader {
                 if (keep < MAX_DUMPS) break
                 if (f0.delete()) keep-- else break   // 删不掉就停：原版 while(size>=20) 删不掉会死循环
             }
+            // 诊断用：保留全分辨率（半分辨率 JPEG 重放识别结果和真机不一致，定不了位）
             val full = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-            val sw = (w / 2).coerceAtLeast(1)
-            val sh = (h / 2).coerceAtLeast(1)
-            val small = Bitmap.createScaledBitmap(full, sw, sh, true)
-            full.recycle()
             val f = java.io.File(dir, "fail-$now.jpg")
-            java.io.FileOutputStream(f).use { out -> small.compress(Bitmap.CompressFormat.JPEG, 70, out) }
-            small.recycle()
+            java.io.FileOutputStream(f).use { out -> full.compress(Bitmap.CompressFormat.JPEG, 88, out) }
+            full.recycle()
             android.util.Log.w(TAG, "dumpFailFrame $why -> ${f.absolutePath}")
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "dumpFailFrame failed: ${e.message}")
@@ -323,10 +320,12 @@ object AutoReader {
                     recExec.execute {
                         var shot: Shot? = null
                         var detail = "没找到棋盘"
+                        var dbg = ""
                         try {
                             val res = JjVision.read(appCtx, px, w, hh, false)
                             val fen = res.engineFen
                             val sf = res.fen
+                            dbg = res.dbg
                             if (res.recognized && fen.isNotBlank()) {
                                 val low = res.conf90?.count { it < LOWCONF } ?: 0
                                 val g = JjVision.gridFromCorners(JjVision.flipped())
@@ -347,6 +346,9 @@ object AutoReader {
                             detail = "识别异常: ${e.javaClass.simpleName}: ${e.message}"
                         } finally {
                             recBusy.set(false)
+                        }
+                        if (dbg.isNotEmpty() && detail != "ok") {
+                            try { LogFile.w(TAG, "识别诊断($detail) $dbg") } catch (_: Throwable) {}
                         }
                         val elapsed = System.currentTimeMillis() - readStart
                         h.post {

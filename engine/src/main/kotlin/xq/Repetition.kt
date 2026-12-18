@@ -7,7 +7,9 @@ package xq
  * 要么残局深度不够看不见，所以 app 层在落子前自己再判一次：把局面历史摆出来，
  * 看这一步走完是不是又回到了一个出现过的局面，而且**我方在这个循环里的每一步都在将军**。
  *
- * 只判长将，不判长捉 —— 长捉要查「被追的子有没有根」，这里没有那个信息。
+ * 另加简化版的长捉：只在我方这步会把局面走回历史里出现过的局面时才启用，
+ * 看循环里我方每个局面是否都在攻击对方某个大子（车/马/炮/仕/相）。不细究「被追的子有没有根」，
+ * 因为只在「已经形成重复」这个前提下才触发，宁可换一招也不要在真机上被平台判长捉。
  */
 object Repetition {
 
@@ -59,5 +61,55 @@ object Repetition {
             if (chk) chkN++
         }
         return chkN == mineN && mineN >= 2
+    }
+
+    /**
+     * 局面 [pos] 里，[mine] 方是否正在捉对方某个非兵非帅的棋子（有合法吃它的威胁）。
+     * 只看静态攻击关系：对方大子/仕相被我方任一子攻击即算。
+     */
+    fun chases(pos: Position, mine: Int): Boolean {
+        val foe = if (mine == Pc.RED) Pc.BLACK else Pc.RED
+        for (sq in 0 until 90) {
+            val p = pos.b[sq]
+            if (p == 0 || Pc.side(p) != foe) continue
+            val t = Pc.type(p)
+            if (t == Pc.K || t == Pc.P) continue
+            try {
+                if (pos.attacked(sq, mine)) return true
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+
+    /**
+     * 走完 [move] 是否会让局面回到历史里出现过的局面，并且循环里我方每一步都在捉对方棋子（长捉）。
+     * 将军步交给 [wouldPerpetualCheck]；这里要求走完不给对方将军。
+     * 只看历史里「我方走完」的那些局面（偏移偶数）：循环里只要有一处我方没有在捉，就不算我方长捉。
+     */
+    fun wouldPerpetualChase(pos: Position, move: Int, mine: Int, hist: List<String>): Boolean {
+        if (hist.isEmpty()) return false
+        val foe = if (mine == Pc.RED) Pc.BLACK else Pc.RED
+        val p2 = try { pos.clone() } catch (t: Throwable) { return false }
+        val after = try {
+            p2.doMove(move)
+            p2.toFen().substringBefore(' ')
+        } catch (t: Throwable) { "" }
+        if (after.isEmpty()) return false
+        val gives = try { p2.inCheck(foe) } catch (t: Throwable) { false }
+        if (gives) return false
+        val idx = hist.lastIndexOf(after)
+        if (idx < 0) return false
+        if (!chases(p2, mine)) return false
+        var mineN = 1
+        var k = 2
+        while (idx + k < hist.size) {
+            val e = hist[idx + k]
+            val p = try { Position(e) } catch (t: Throwable) { return false }
+            if (!chases(p, mine)) return false
+            mineN++
+            k += 2
+        }
+        return mineN >= 2
     }
 }

@@ -96,7 +96,9 @@ object AutoDriver {
             if (info.bestMove.length < 4) continue
             val m = try { Notation.parseUcci(pos, info.bestMove) } catch (t: Throwable) { 0 }
             if (m == 0 || m == avoid) continue
-            if (!wouldPerpetualCheck(pos, m, mine)) return m
+            if (wouldPerpetualCheck(pos, m, mine)) continue
+            if (xq.Repetition.wouldPerpetualChase(pos, m, mine, fenHist)) continue
+            return m
         }
         return 0
     }
@@ -1024,17 +1026,23 @@ object AutoDriver {
                             )
                         }
                     }
-                    // 长将规避：引擎自己的重复检测要么当和棋、要么残局深度不够看不见，
-                    // 所以这里再判一次 —— 我方连续将军把局面走回老地方是犯规，改用次优着法。
-                    if (mv != 0 && wouldPerpetualCheck(pos, mv, mine)) {
-                        LogFile.w(TAG, "长将规避：${Notation.ucci(mv)} 会让我方连续将军回到出现过的局面，换一招")
+                    // 长将 / 长捉规避：引擎自己的重复检测要么当和棋、要么残局深度不够看不见，
+                    // 所以这里再判一次 —— 我方连续将军、或连续追捉对方同一个子把局面走回老地方，都改用次优着法。
+                    val perpChk = mv != 0 && wouldPerpetualCheck(pos, mv, mine)
+                    val perpChase = mv != 0 && !perpChk && xq.Repetition.wouldPerpetualChase(pos, mv, mine, fenHist)
+                    if (perpChk || perpChase) {
+                        LogFile.w(
+                            TAG,
+                            (if (perpChase) "长捉规避：${Notation.ucci(mv)} 会让我方追捉对方棋子并把局面走回出现过的局面，换一招"
+                            else "长将规避：${Notation.ucci(mv)} 会让我方连续将军回到出现过的局面，换一招")
+                        )
                         val alt = pickNonPerpetual(ctx, fen, thinkMs, wantDepth, pos, mine, mv)
                         if (alt != 0) {
                             mv = alt
-                            src = "$src+避长将"
-                            LogFile.w(TAG, "长将规避：改走 ${Notation.ucci(alt)}")
+                            src = "$src+" + (if (perpChase) "避长捉" else "避长将")
+                            LogFile.w(TAG, (if (perpChase) "长捉规避：改走 " else "长将规避：改走 ") + Notation.ucci(alt))
                         } else {
-                            LogFile.w(TAG, "长将规避：前三名都在长将，照原招走（会犯规）")
+                            LogFile.w(TAG, (if (perpChase) "长捉规避：前三名都会重复，照原招走" else "长将规避：前三名都在长将，照原招走（会犯规）"))
                         }
                     }
                     val move = mv

@@ -38,6 +38,8 @@ class JjProcess {
     var pipOverlap: Int = 0
     var hiddenCells: Int = 0
     var sideToMove: String = ""
+    /** 非法帧诊断（识别器原始编码/置信度/候选排名），只给日志用，正常帧为空 */
+    var dbg: String = ""
 }
 
 /**
@@ -415,6 +417,21 @@ class JjEngine {
         // ★ 合法性闸门
         val legalNow = JjCodes.codesLegal(if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes)
         if (!legalNow) {
+            try {
+                val over = JjCodes.overLimitSquares(cls.codes)
+                val sb = StringBuilder()
+                sb.append("非法 raw=").append(JjCodes.codesToBoardFen(cls.codes))
+                sb.append(" over=").append(over.size).append(" repaired=").append(cls.repaired)
+                val ranked = rec.lastRanked
+                for (sq in over) {
+                    sb.append(" [r").append(sq / 9).append("c").append(sq % 9).append(" code=").append(cls.codes[sq])
+                    sb.append(" conf=").append(String.format("%.3f", cls.conf[sq]))
+                    sb.append(" rank=").append(ranked?.get(sq)?.joinToString("/") ?: "")
+                    sb.append("]")
+                }
+                out.dbg = sb.toString()
+            } catch (_: Throwable) {
+            }
             legalStreak = 0
             illegalStreak = illegalStreak + 1
             // 连续 12 帧都不合法 → 清掉旧局面，让下一帧合法识别重新落地
