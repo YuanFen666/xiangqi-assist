@@ -441,6 +441,22 @@ object AutoDriver {
                 }
                 shotFail = 0
                 var shot = shot0
+                // 走子后的那颗子在落点被认成同色另一种子时，raw 仍是「合法盘面」，
+                // 后面的非法修复/精确合法着法都救不了（12-18 11:21 黑车吃兵落 g5 被认成黑卒）。
+                // 先用「真实合法着法走一遍、只允许落点一格同色认错」还原，再交给下面的正规流程。
+                if (lastFen.isNotEmpty() && shot.fen.substringBefore(' ') != lastFen.substringBefore(' ')) {
+                    val trySides = if (turnFor == Pc.RED || turnFor == Pc.BLACK) intArrayOf(turnFor) else intArrayOf(Pc.RED, Pc.BLACK)
+                    var hit: String? = null
+                    var hits = 0
+                    for (s in trySides) {
+                        val fx = try { repairNoisyMove(lastFen, shot.fen, s) } catch (_: Throwable) { null }
+                        if (fx != null) { hit = fx; hits++ }
+                    }
+                    if (hits == 1 && hit != null) {
+                        LogFile.w(TAG, "盘面变化有落点认错兵种，按合法着法还原：raw=${shot.fen} → 修正=$hit")
+                        shot = shot.copy(fen = hit)
+                    }
+                }
                 // 识别出来的盘面必须合法才收。多一个车/马/炮，Pikafish 的 NNUE 校验会直接杀进程
                 // （12:36 那局实测：读出 3 个黑马 → 进程退出 → 静默退回自研 d6）；
                 // 更麻烦的是后面「同色换子还原」「restoreToBase」都拿它当基准，
@@ -1710,6 +1726,11 @@ object AutoDriver {
                 // 对局拒绝后才露馅（10:19 那局）。这里统一只比盘面部分。
                 val rawBoard0 = shot?.fen?.substringBefore(' ')
                 val beforeBoard = before.substringBefore(' ')
+                val oppSide0 = if (lastMine == Pc.RED || lastMine == Pc.BLACK) 1 - lastMine else -1
+                // 对手落点上的子被认成同色另一种子（实际黑车吃兵落 g5 被认成黑卒）：先从 expected
+                // 出发把对手每个合法着法走一遍，唯一一格同色认错的结果才是真实盘面。
+                val noisyOpp = if (rawBoard0 != null && expected.isNotEmpty() && oppSide0 >= 0)
+                    try { repairNoisyMove(expected, rawBoard0, oppSide0) } catch (_: Throwable) { null } else null
                 // 出招后引擎常因「某子被读错 → 数量超编」把整帧判成不合法（10:48 真机：i2 黑车
                 // 读成黑卒，卒 6 个超编，连续 12 秒判读不稳定直到关自动）。这类候选盘面先按
                 // 「我们走完后的期望盘面」推断修复（把 i2 的卒还原成车），再看是不是走成了 / 对手应招。
@@ -1719,27 +1740,34 @@ object AutoDriver {
                 else rawBoard0
                 // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
                 // 否则会白判成「对手已应招」或「没走成」，多花一轮。
-                val fen = if (rawBoard != null && expected.isNotEmpty() && cellDiff(expected, rawBoard) in 1..6)
+                var fen = if (rawBoard != null && expected.isNotEmpty() && cellDiff(expected, rawBoard) in 1..6)
                     (repairTypeSwap(expected, rawBoard) ?: rawBoard).substringBefore(' ') else rawBoard
-                if (fen != null) {
-                        verifyNull = 0
-                        verifyShaky = 0
-                    // 只有真读到盘面才算「有进展」；没读到盘面不能让 lastBeat 一直续命，
-                    // 否则心跳里的「30 秒没进展重新拉起循环」永远触发不了（真机 22:52:39 卡 34 秒）。
-                    lastBeat = System.currentTimeMillis()
+                if (fen != null && noisyOpp != null && fen != expected && fen != beforeBoard) {
+                    val nb = noisyOpp.substringBefore(' ')
+                    if (nb != fen) LogFile.w(TAG, "出招后确认：对手落点认错兵种，按合法着法还原：raw=$fen → 修正=$nb")
+                    fen = nb
                 }
+                // 既不是走成也不是对手任何一步的 raw，如果只比 expected 差一两格（残影多一个子、
+                // 棋子换色等），按识别噪声处理：我方那步已经落稳。真对手应招至少动两格，且会先被
+                // 上面的精确/容错合法着法识别，不会落到这里。
+                val exactOpp = fen != null && oppSide0 >= 0 && expected.isNotEmpty() && moverByLegalMove(expected, fen, oppSide0) >= 0
+                val noiseClose = fen != null && fen != expected && fen != beforeBoard && !exactOpp && expected.isNotEmpty() &&
+                    cellDiff(expected, fen) in 1..2
+                if (noiseClose) LogFile.w(TAG, "出招后确认：读到近似期望盘面（差 ${cellDiff(expected, fen)} 格，非对手着法），按识别噪声处理：raw=$fen 期望=$expected")
                 when {
                     fen == null -> {
                         // 以前这里静默 later(900){ verify } 无限重试、detail 直接丢掉：
                         // 真机 22:52:39 出招后连续 32 次没读到盘面，状态永远停在「出招 X」，
                         // 用户看到的就是「对面走完我方干等、时间快没了都不动」。
                         verifyNull++
+                        verifyShaky++
                         val n = verifyNull
                         if (n <= 2 || n % 4 == 0) {
                             LogFile.w(TAG, "出招后确认：读屏失败（连续第 $n 次）detail=$detail 期望=$expected 基准=$before")
                         }
-                        if (n >= VERIFY_NULL_MAX) {
+                        if (n >= VERIFY_NULL_MAX || verifyShaky >= 12) {
                             verifyNull = 0
+                            verifyShaky = 0
                             LogFile.w(TAG, "出招后连续 $n 次读不到盘面（$detail），不再干等：交回主循环重新读盘（基准保留）")
                             AutoReader.dumpLastFrame("verify-null:$detail")
                             status("出招后一直读不到盘面（$detail），重新读盘")
@@ -1750,10 +1778,12 @@ object AutoDriver {
                             later(900L) { verify(before, expected, afterMyMove, knownReply) }
                         }
                     }
-                    fen == expected -> {
+                    fen == expected || noiseClose -> {
                         applied++
                         noEffectPending = 0
+                        verifyNull = 0
                         verifyShaky = 0
+                        lastBeat = System.currentTimeMillis()
                         AutoPlayer.resetTapGap()
                         // 走成了：从现在起必须先看到对手的应招才允许再走（防连走两步的硬闸门）
                         needOppMove = true
@@ -1770,7 +1800,10 @@ object AutoDriver {
                         startPonder(afterMyMove, knownReply)
                         later(pollMs) { step() }
                     }
-                    fen == before -> {
+                    fen == beforeBoard -> {
+                        verifyNull = 0
+                        verifyShaky = 0
+                        lastBeat = System.currentTimeMillis()
                         if (noEffectPending < 1) {
                             noEffectPending++
                             LogFile.w(TAG, "点了没生效？先复读一次确认：$before")
@@ -1869,6 +1902,9 @@ object AutoDriver {
                         // 对手已经应招了：基准留在 expected，下一轮读到新盘面自然会接着走。
                         // applied 必须加：对手能应招就说明我方那步已经落稳了。
                         applied++
+                        verifyNull = 0
+                        verifyShaky = 0
+                        lastBeat = System.currentTimeMillis()
                         sawOppMove = true
                         lastFen = expected
                         // 对手应招后轮到我们；硬闸门已由对手这步兑现，清掉。
@@ -2189,6 +2225,55 @@ object AutoDriver {
             }
         }
         return -1
+    }
+
+    /**
+     * 容忍「走着走着那颗子被认成同色另一种子」的合法着法还原。
+     *
+     * 真机 12-18 11:21：黑车 c5xg5 吃掉红兵后，落在 g5 的黑车被模板认成黑卒 p。
+     * raw 里 c5 已空、g5 是黑卒，整盘仍然合法（黑车少一个、黑卒没超编），
+     * 所以既不进「非法盘面修复」，moverByLegalMove 的逐格相等也匹配不上；
+     * 5 帧后被当成「无法解释」放弃基准，把错盘当基准，下一手直接把马送到 g5 被吃。
+     *
+     * 做法：从可信基准出发把 side 的每个真合法着法都走一遍，只允许结果盘面和 raw
+     * **恰好一格不同、且两格都是非空同色棋子**（=移动后的那颗子被认错兵种）。
+     * 必须有且只有一个不同的结果盘面，否则返回 null，歧义不猜。
+     * 返回的是真实走完后的盘面（带 raw 的走子方后缀，不带后缀则只回盘面）。
+     */
+    private fun repairNoisyMove(prevFen: String, curFen: String, side: Int): String? {
+        val prev = prevFen.substringBefore(' ')
+        val target = fenBoard(curFen)
+        if (prev.isEmpty() || target.size != 90) return null
+        val out = IntArray(192)
+        val n = try { Position(sideFen(prev, side)).generateLegal(out) } catch (_: Throwable) { return null }
+        if (n <= 0) return null
+        var found: String? = null
+        for (i in 0 until n) {
+            val m = out[i]
+            val pos = try { Position(sideFen(prev, side)) } catch (_: Throwable) { continue }
+            try { pos.doMove(m) } catch (_: Throwable) { continue }
+            val actualBoard = try { pos.toFen().substringBefore(' ') } catch (_: Throwable) { continue }
+            val actual = fenBoard(actualBoard)
+            if (actual.size != 90) continue
+            var diff = 0
+            var ok = true
+            for (sq in 0 until 90) {
+                val a = actual[sq]
+                val r = target[sq]
+                if (a == r) continue
+                diff++
+                // 只接受：落点被认成同色另一种子（非空、同大小写、不同兵种）
+                if (diff > 1 || a == ' ' || r == ' ' || a.isUpperCase() != r.isUpperCase()) {
+                    ok = false
+                    break
+                }
+            }
+            if (!ok || diff != 1) continue
+            if (found == null) found = actualBoard else if (found != actualBoard) return null
+        }
+        val b = found ?: return null
+        val tail = curFen.substringAfter(' ', "")
+        return if (tail.isEmpty()) b else "$b $tail"
     }
 
     /**
