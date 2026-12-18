@@ -138,6 +138,8 @@ object AutoDriver {
     private var transitRetry = 0
     /** 出招后 verify 连续几次没拿到盘面（shot==null）：写日志/状态，到上限交回主循环，不再静默干等 */
     private var verifyNull = 0
+    /** 出招后 verify 连续几次读到的盘面既不是「走成」也不是「原样」也不像对手合法应招（识别乱帧） */
+    private var verifyShaky = 0
     /** 连续多少次「盘面变了但没有一步合法着法能解释」 */
     private var unexplained = 0
     /** 上一帧读到的盘面 + 连续读到同一盘面的次数：动画中间帧不算数 */
@@ -1644,6 +1646,7 @@ object AutoDriver {
         lastMine = sideOf(shot.grid)
         noEffectPending = 0
         verifyNull = 0
+        verifyShaky = 0
         // 预判用：对手最可能的应招 = 这次搜索主变的第二步（引擎自己给的最优应法）。
         // Ponder 还会用 MultiPV 再猜一个（低档位），这里只把已知的那步传过去。
         val knownReply = pv.getOrNull(1)?.takeIf { it.length >= 4 } ?: ""
@@ -1701,13 +1704,19 @@ object AutoDriver {
         AutoReader.readOnce(ctxV) { shot, detail ->
             main.post {
                 if (!running) return@post
-                val rawFen = shot?.fen
+                // 读屏给的 fen 是完整 FEN（盘面 + 走子方后缀），而 expected/before 里混用盘面部分。
+                // 18 日实测：以前直接拿完整 FEN 和纯盘面的 expected 比，永远不相等 → 每次都掉进
+                // 「对手已应招」分支：不等对手、不设硬闸门、轮次也没翻，结果 4 秒思考一完就抢着点，
+                // 对局拒绝后才露馅（10:19 那局）。这里统一只比盘面部分。
+                val rawBoard = shot?.fen?.substringBefore(' ')
+                val beforeBoard = before.substringBefore(' ')
                 // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
                 // 否则会白判成「对手已应招」或「没走成」，多花一轮。
-                val fen = if (rawFen != null && expected.isNotEmpty() && cellDiff(expected, rawFen) in 1..6)
-                    repairTypeSwap(expected, rawFen) ?: rawFen else rawFen
+                val fen = if (rawBoard != null && expected.isNotEmpty() && cellDiff(expected, rawBoard) in 1..6)
+                    (repairTypeSwap(expected, rawBoard) ?: rawBoard).substringBefore(' ') else rawBoard
                 if (fen != null) {
-                    verifyNull = 0
+                        verifyNull = 0
+                        verifyShaky = 0
                     // 只有真读到盘面才算「有进展」；没读到盘面不能让 lastBeat 一直续命，
                     // 否则心跳里的「30 秒没进展重新拉起循环」永远触发不了（真机 22:52:39 卡 34 秒）。
                     lastBeat = System.currentTimeMillis()
@@ -1737,6 +1746,7 @@ object AutoDriver {
                     fen == expected -> {
                         applied++
                         noEffectPending = 0
+                        verifyShaky = 0
                         AutoPlayer.resetTapGap()
                         // 走成了：从现在起必须先看到对手的应招才允许再走（防连走两步的硬闸门）
                         needOppMove = true
@@ -1818,18 +1828,46 @@ object AutoDriver {
                         // 我方那步还在动画里（起点已空、落点还没出现）：这既不是 expected 也不是 before。
                         // 以前直接当成「对手已应招」，于是 applied 不加、轮到谁也不对，
                         // 接着 step 里的「等红方先走」守卫拦 12 秒，超时后连走第二步。
-                        if (transitRetry < 3 && lastMine >= 0 && inTransit(before, fen, lastMine)) {
+                        if (transitRetry < 3 && lastMine >= 0 && inTransit(beforeBoard, fen, lastMine)) {
                             transitRetry++
                             LogFile.w(TAG, "我方那步还在动画里（第 $transitRetry 次），重读确认：$fen")
                             later(250L) { verify(before, expected, afterMyMove, knownReply) }
                             return@post
                         }
                         transitRetry = 0
+                        // 只有「从 expected 出发，对手走了一步合法着法能到达」才算对手已应招。
+                        // 识别乱帧（多子/少子/子力位置非法）既不是走成也不是原样，就别急着往下走：
+                        // 重读几帧，直到看清为止。
+                        val oppSide = if (lastMine == Pc.RED || lastMine == Pc.BLACK) 1 - lastMine else -1
+                        val oppMove = if (oppSide >= 0 && expected.isNotEmpty()) moverByLegalMove(expected, fen, oppSide) else -1
+                        if (oppMove < 0) {
+                            verifyShaky++
+                            if (verifyShaky <= 2 || verifyShaky % 4 == 0) {
+                                LogFile.w(TAG, "出招后确认：读到的盘面既不像走成也不像对手应招（第 $verifyShaky 次），重读：$fen 期望=$expected")
+                            }
+                            if (verifyShaky >= 12) {
+                                verifyShaky = 0
+                                LogFile.w(TAG, "出招后连续 12 次读不准盘面，交回主循环重新读盘（基准保留为期望盘面）")
+                                lastFen = expected
+                                needOppMove = true
+                                needOppSince = System.currentTimeMillis()
+                                verifyNull = 0
+                                later(300L) { step() }
+                            } else {
+                                status("出招后确认中…盘面读不准，重读")
+                                later(350L) { verify(before, expected, afterMyMove, knownReply) }
+                            }
+                            return@post
+                        }
                         // 对手已经应招了：基准留在 expected，下一轮读到新盘面自然会接着走。
                         // applied 必须加：对手能应招就说明我方那步已经落稳了。
                         applied++
                         sawOppMove = true
                         lastFen = expected
+                        // 对手应招后轮到我们；硬闸门已由对手这步兑现，清掉。
+                        if (oppSide >= 0) turnFor = lastMine
+                        needOppMove = false
+                        needOppSince = 0L
                         retry = 0
                         status("对手已应招")
                         startPonder(afterMyMove, knownReply)
