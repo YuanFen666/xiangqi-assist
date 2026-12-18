@@ -123,7 +123,7 @@ class GameController {
     var targets by mutableStateOf<Set<Int>>(emptySet())
     var lastMove by mutableStateOf(0)
     var message by mutableStateOf("点你的棋子选中，再点落点")
-    var thinkMs by mutableIntStateOf(5000)
+    var thinkMs by mutableIntStateOf(AutoDriver.thinkMs.toInt())
     var appCtx: android.content.Context? = null
     var autoHint by mutableStateOf(true)
     /** 交给电脑算棋（需 USB 连电脑 + adb reverse）。默认关，只用手机引擎。 */

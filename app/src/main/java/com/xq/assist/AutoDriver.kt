@@ -184,12 +184,12 @@ object AutoDriver {
 
     /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
     /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
-    var thinkMs: Long = 4000L
+    var thinkMs: Long = 1600L
     /** 思考时长档位（毫秒），浮窗「思 Ns」按钮就在这几档里转。 */
-    val THINK_LEVELS = longArrayOf(2000L, 3000L, 4000L, 6000L, 9000L)
+    val THINK_LEVELS = longArrayOf(1200L, 1600L, 2200L, 3000L, 4000L, 6000L, 9000L)
     // 每一档配一个「目标深度」：`go depth D movetime T` 谁先到就停。
     // 好处是简单的局面早早到 D 就收手（省表），难的局面上限还是 T（不会变弱）。
-    val LEVEL_DEPTHS = intArrayOf(16, 18, 20, 22, 24)
+    val LEVEL_DEPTHS = intArrayOf(16, 18, 19, 20, 21, 22, 24)
 
     /** 按当前时间上限取同一档的目标深度 */
     fun depthFor(ms: Long): Int {
@@ -457,6 +457,24 @@ object AutoDriver {
                         shot = shot.copy(fen = hit)
                     }
                 }
+                // 同色换子必须先于「非法盘面修复」处理。13:33 真机：黑车在 d1 被认成黑卒 r→p，
+                // 同时红仕在 f0 被认成红兵 A→P。原顺序先调 legalize，repaintPawn 把 f0 的红兵
+                // 翻成黑卒，得到一个「合法但错误」的盘面；后面 repairTypeSwap 已经认不出 f0，
+                // 最后 5 帧无法解释→放弃基准，把污染盘当基准，引擎评分从 +618 跌到 -471。
+                // 同一格同色换兵种不可能是真着法，先按旧基准还原，再谈合法性。
+                if (lastFen.isNotEmpty() && cellDiff(lastFen, shot.fen) in 1..6) {
+                    val pre = repairTypeSwap(lastFen, shot.fen)
+                    val preBoard = pre?.substringBefore(' ')
+                    val rawBoardNow = shot.fen.substringBefore(' ')
+                    if (pre != null && preBoard != null && preBoard != rawBoardNow) {
+                        val okPre = preBoard == lastFen.substringBefore(' ') ||
+                            moverByLegalMove(lastFen, pre, sideOf(shot.grid)) >= 0
+                        if (okPre) {
+                            LogFile.w(TAG, "同色换子识别错（先于非法修复），按旧值还原：差异=${diffCells(lastFen, shot.fen)} → $pre")
+                            shot = shot.copy(fen = pre)
+                        }
+                    }
+                }
                 // 识别出来的盘面必须合法才收。多一个车/马/炮，Pikafish 的 NNUE 校验会直接杀进程
                 // （12:36 那局实测：读出 3 个黑马 → 进程退出 → 静默退回自研 d6）；
                 // 更麻烦的是后面「同色换子还原」「restoreToBase」都拿它当基准，
@@ -481,27 +499,7 @@ object AutoDriver {
                         return@post
                     }
                     LogFile.w(TAG, "读到的盘面不合法（$bad0），已修：${shot.fen} → $fixed0")
-                    shot = shot0.copy(fen = fixed0)
-                }
-                // 同色换子修复：象棋里棋子不会变类型，同一方也不可能两个子叠在一格，
-                // 所以「同一格、同色、但类型变了」100% 是识别错（实测对手走子动画时，紧挨着的
-                // 那一格常被读成红车，差异形如 ~CR）。按旧值还原就能直接认，省一次重读（约 0.8 秒）。
-                // 只在两帧只差几格时才修：差一大片说明根本不是同一盘棋（换局/整片漏读），修了反而错。
-                if (lastFen.isNotEmpty() && cellDiff(lastFen, shot.fen) in 1..6) {
-                    val fx = repairTypeSwap(lastFen, shot.fen)
-                    if (fx != null) {
-                        // 还原必须经得起规则引擎检验：要么还原后与基准一致（只是认错子），
-                        // 要么还原后正好能用合法着法解释。16:03 实测：黑车吃红俥、红仕立刻吃回，
-                        // 两帧差出 ~RA(7,3)，无条件还原把 A 改回 R，造出「黑车凭空消失、红俥还在」的
-                        // 假盘面，整局都跟着走错（评分 -990）。
-                        val fxBoard = fx.substringBefore(' ')
-                        val okRepair = fxBoard == lastFen.substringBefore(' ') ||
-                            moverByLegalMove(lastFen, fx, sideOf(shot.grid)) >= 0
-                        if (okRepair) {
-                            LogFile.w(TAG, "同色换子识别错，按旧值还原：差异=${diffCells(lastFen, shot.fen)} → $fx")
-                            shot = shot.copy(fen = fx)
-                        }
-                    }
+                    shot = shot.copy(fen = fixed0)
                 }
                 // 动画中间帧不算数：JJ 走子有位移动画，抓到一半时子既不在起点也不在落点，
                 // 拿这种帧去判轮次/出招必错。要求连续两帧读到一模一样的盘面才继续。
@@ -1731,13 +1729,20 @@ object AutoDriver {
                 // 出发把对手每个合法着法走一遍，唯一一格同色认错的结果才是真实盘面。
                 val noisyOpp = if (rawBoard0 != null && expected.isNotEmpty() && oppSide0 >= 0)
                     try { repairNoisyMove(expected, rawBoard0, oppSide0) } catch (_: Throwable) { null } else null
+                // 同色换子先按 expected 还原，再走非法修复。否则 legalize 里的 repaintPawn 会把
+                // 被认成己方兵的红仕直接翻成对面卒，raw 变成「合法但错误」的盘面。
+                val rawSwap0 = if (rawBoard0 != null && expected.isNotEmpty() && cellDiff(expected, rawBoard0) in 1..6)
+                    (repairTypeSwap(expected, rawBoard0) ?: rawBoard0).substringBefore(' ') else rawBoard0
+                if (rawSwap0 != null && rawBoard0 != null && rawSwap0 != rawBoard0.substringBefore(' ')) {
+                    LogFile.w(TAG, "出招后确认：同色换子识别错，先按期望盘面还原：raw=${rawBoard0.substringBefore(' ')} → $rawSwap0")
+                }
                 // 出招后引擎常因「某子被读错 → 数量超编」把整帧判成不合法（10:48 真机：i2 黑车
                 // 读成黑卒，卒 6 个超编，连续 12 秒判读不稳定直到关自动）。这类候选盘面先按
                 // 「我们走完后的期望盘面」推断修复（把 i2 的卒还原成车），再看是不是走成了 / 对手应招。
-                val rawBoard = if (rawBoard0 != null && strictIllegalFen(rawBoard0) != null &&
+                val rawBoard = if (rawSwap0 != null && strictIllegalFen(rawSwap0) != null &&
                     expected.isNotEmpty() && (lastMine == Pc.RED || lastMine == Pc.BLACK))
-                    legalize(rawBoard0, expected, lastMine)?.substringBefore(' ') ?: rawBoard0
-                else rawBoard0
+                    legalize(rawSwap0, expected, lastMine)?.substringBefore(' ') ?: rawSwap0
+                else rawSwap0
                 // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
                 // 否则会白判成「对手已应招」或「没走成」，多花一轮。
                 var fen = if (rawBoard != null && expected.isNotEmpty() && cellDiff(expected, rawBoard) in 1..6)
