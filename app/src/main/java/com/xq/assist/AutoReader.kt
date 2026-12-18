@@ -347,7 +347,8 @@ object AutoReader {
                         } finally {
                             recBusy.set(false)
                         }
-                        if (dbg.isNotEmpty() && detail != "ok") {
+                        // 引擎判定编码非法时就打（包括 detail=ok 但给出的盘面其实不合法的帧）
+                        if (dbg.isNotEmpty()) {
                             try { LogFile.w(TAG, "识别诊断($detail) $dbg") } catch (_: Throwable) {}
                         }
                         val elapsed = System.currentTimeMillis() - readStart
@@ -358,7 +359,7 @@ object AutoReader {
                                 return@post
                             }
                             lastPx = px; lastW = w; lastH = hh
-                            if (shot == null) dumpFailFrame(px, w, hh, detail)
+                            if (shot == null || dbg.isNotEmpty()) dumpFailFrame(px, w, hh, if (dbg.isNotEmpty()) "$detail/非法码" else detail)
                             finish(shot, detail)
                         }
                     }

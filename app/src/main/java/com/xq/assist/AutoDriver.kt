@@ -445,12 +445,16 @@ object AutoDriver {
                 // 一个非法基准会把整条差分链带歪。先试着修（兵换色 / 超编子换类型），修不好就重读。
                 val bad0 = strictIllegalFen(shot.fen)
                 if (bad0 != null) {
-                    val fixed0 = legalize(shot.fen)
+                    val fixed0 = legalize(shot.fen, lastFen, sideOf(shot.grid))
                     if (fixed0 == null) {
                         badCount++
                         LogFile.w(TAG, "读到的盘面不合法（$bad0），修不好，重读：${shot.fen}")
+                        if (badCount == 1) AutoReader.dumpLastFrame("盘面不合法-$bad0")
                         status("盘面不合法（$bad0），重读")
-                        if (badCount >= 5) {
+                        // 10-18 10:01 实测：走完车二进三后黑车落在 b4，被认成黑卒，
+                        // 旧逻辑 5 帧（约 4.8 秒）就判「结算页」，没找到绿按钮直接把自动关了。
+                        // 放宽到 10 帧给「按上一步推断修正」和重读留出时间，真结算页由停滞看门狗兜底。
+                        if (badCount >= 10) {
                             badCount = 0
                             checkSettlementOrStop()
                             return@post
@@ -886,14 +890,9 @@ object AutoDriver {
                 var boardFen = shot.fen
                 val illeg = strictIllegalFen(shot.fen)
                 if (illeg != null) {
-                    var fixed = repaintPawn(shot.fen)
-                    var how = "兵/卒换色"
-                    if (fixed == null || strictIllegalFen(fixed) != null) {
-                        // 兵换色救不了就试试「多出来的那个子换类型」—— 12:36 那局是 3 个黑马，
-                        // 换掉一个就合法了；不换的话 position 一发过去 Pikafish 就杀进程。
-                        fixed = repairOverCount(shot.fen)
-                        how = "超编子换类型"
-                    }
+                    // 先按上一步推断（位置非法的子实际是什么），再退到兵换色 / 超编子换类型
+                    val fixed = legalize(shot.fen, lastFen, mine)
+                    val how = "按上一步推断/换色/超编换型"
                     if (fixed != null && strictIllegalFen(fixed) == null) {
                         boardFen = fixed
                         LogFile.w(TAG, "盘面违规（$illeg），$how 后合法：$fixed")
@@ -1469,11 +1468,57 @@ object AutoDriver {
      * 把一个不合法的盘面修成合法的：先试兵/卒换色，再试超编子换类型。
      * 都修不好返回 null（上层重读）。
      */
-    private fun legalize(fen: String): String? {
+    private fun legalize(fen: String, prevFen: String = "", mine: Int = Pc.RED): String? {
+        // 1) 优先用「上一步盘面 + 合法着法」推：位置不合法的那个子是什么，唯一确定。
+        //    10-18 10:01 真机：黑车二进三落到 b4 被认成黑卒（卒不可能在 b4 列），
+        //    旧逻辑只试过「兵换色 / 超编换型」都修不了，5 帧后把自动关了。
+        val p = repairIllegalPieceByPrev(fen, prevFen, mine)
+        if (p != null && strictIllegalFen(p) == null) return p
         val a = repaintPawn(fen)
         if (a != null && strictIllegalFen(a) == null) return a
         val b = repairOverCount(fen)
         if (b != null && strictIllegalFen(b) == null) return b
+        return null
+    }
+
+    /** 棋子 c 放在 (r,f) 是否可能出现在一局合法象棋里（将/士/象/兵的走位限制） */
+    private fun pieceFits(r: Int, f: Int, c: Char): Boolean = when (c.uppercaseChar()) {
+        'K' -> inPalace(r, f, c.isUpperCase())
+        'A' -> onAdvisorPoint(r, f, c.isUpperCase())
+        'B' -> onElephantPoint(r, f, c.isUpperCase())
+        'P' -> onPawnPoint(r, f, c.isUpperCase())
+        else -> true
+    }
+
+    /**
+     * 位置型非法（兵/卒站在不可能的列、象不在田字、士不在九宫角…）的推断修复：
+     * 对每个位置不合法的子，试同色的其它兵种，要求整盘严格合法，并且
+     * 「和上一步盘面一模一样」或「上一步走一步（或两帧并一帧的两步）就能到达」。
+     * 两条都满足才算，避免把真走子改错。
+     */
+    private fun repairIllegalPieceByPrev(fen: String, prevFen: String, mine: Int): String? {
+        if (prevFen.isEmpty()) return null
+        val b = boardCells(fen) ?: return null
+        val prevBoard = prevFen.substringBefore(' ')
+        val tail = fen.substringAfter(' ', "")
+        for (r in 0 until 10) for (f in 0 until 9) {
+            val c = b[r][f] ?: continue
+            if (pieceFits(r, f, c)) continue
+            val red = c.isUpperCase()
+            for (alt in "KABNRCP") {
+                if (alt == c.uppercaseChar()) continue
+                val nc = if (red) alt else alt.lowercaseChar()
+                if (!pieceFits(r, f, nc)) continue
+                val nb = Array(10) { row -> b[row].copyOf() }
+                nb[r][f] = nc
+                val board = cellsToFen(nb) ?: continue
+                val cand = if (tail.isEmpty()) board else "$board $tail"
+                if (strictIllegalFen(cand) != null) continue
+                val same = board == prevBoard
+                val reach = if (same) true else try { moverByLegalMove(prevFen, cand, mine) >= 0 } catch (_: Throwable) { false }
+                if (reach) return cand
+            }
+        }
         return null
     }
 
