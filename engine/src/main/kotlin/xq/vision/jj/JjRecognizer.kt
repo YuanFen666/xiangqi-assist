@@ -42,6 +42,9 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
 
     // 调试/内部状态
     var lastRefined = 0
+    var lastRecentered = 0
+    /** 黑子内圈亮面复核结果：该格重采样后是否明确匹配到车模板。只改最终兵/卒代码，不回写原始样本。 */
+    private val faceRook = BooleanArray(90)
     var lastPts: FloatArray? = null
     var lastCell = 0f
     var lastRadius = 0f
@@ -480,6 +483,8 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
 
     /** 全盘采样，返回 90 个格子的特征 */
     fun sampleAll(px: IntArray, w: Int, h: Int, wantPatch: Boolean): Array<JjSample> {
+        java.util.Arrays.fill(faceRook, false)
+        lastRecentered = 0
         val pts = gridPoints()
         val cellD = cellSizeD(pts)
         val ratioD = if (cellRadiusRatio == 0.34f) 0.34 else cellRadiusRatio.toDouble()
@@ -521,7 +526,40 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
         if (wantPatch && enableLowConfRefine) {
             refineLowConfidence(out, px, w, h, pts, cellD, radiusD, gainD)
         }
+        // ★ 黑子「内圈亮面」复核：黑子外圈 3D 倒角把最外层木色圆环往下多带出 5~7px，
+        //   真实字面中心比单应格点偏上约 5px。固定半径采样会把黑车「車」切偏认成卒。
+        //   只对「低置信 + 暗墨迹 + 首猜是兵/卒」的黑子做二次复核，不碰其他格子，保持原有识别结果稳定。
+        if (wantPatch) refineDarkFaces(out, px, w, h, pts, cellD, radiusD, gainD, occ)
         return out
+    }
+
+    /** 黑子低置信「兵/卒」复核：把该格移到内圈亮面中心重采样，记录是否明确指向车。只记录建议，最终由 classifyByTemplate 改代码，避免影响样本数值与超编修复。 */
+    private fun refineDarkFaces(out: Array<JjSample>, px: IntArray, w: Int, h: Int, pts: FloatArray, cellD: Double, radiusD: Double, gainD: Double, occ: BooleanArray) {
+        for (sq in 0 until 90) {
+            if (occ[sq]) continue
+            val s0 = out[sq]
+            if (s0.warmRD() < 0.50 || s0.inkRD() < 0.08) continue   // 必须真的是有子的格子（空格背景不碰）
+            if (s0.darkInkRD() < 0.08 || s0.redInkRD() > 0.03) continue
+            val m0 = matchCell(s0)
+            if (m0.key != "14" && m0.key != "7") continue      // 首猜是兵/卒
+            if (m0.score >= 0.62) continue                      // 高置信兵/卒不动
+            val cx0 = pts[sq * 2].toDouble(); val cy0 = pts[sq * 2 + 1].toDouble()
+            val ctr = JjAutoGrid.pieceCenter(px, w, h, cx0, cy0, cellD, true) ?: continue
+            val ddx = ctr[0] - cx0; val ddy = ctr[1] - cy0
+            if (abs(ddx) < 1.0 && abs(ddy) < 1.0) continue       // 字面中心没偏，不折腾
+            if (abs(ddx) > 0.5 * cellD || abs(ddy) > 0.5 * cellD) continue
+            val alt = sampleCellD(px, w, h, ctr[0], ctr[1], radiusD, true, gainD)
+            if (alt.darkInkRD() < 0.08 || alt.redInkRD() > 0.03) continue
+            val m1 = matchCell(alt)
+            if (m1.key != "5" && m1.key != "12") continue       // 复核后必须明确是车
+            val alts1 = m1.alts ?: continue
+            var second = 0.0
+            for (a in alts1) if (a.key != m1.key && a.score > second) second = a.score.toDouble()
+            val ms = m1.score.toDouble()
+            if (ms < 0.40) continue
+            if (ms - second < 0.05) continue                    // 至少领先第二名 0.05
+            faceRook[sq] = true
+        }
     }
 
     /** 浮窗洋红边框检测（recognizer.js findPipRect） */
@@ -1268,6 +1306,21 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             }
         }
 
+        // ---- 黑车被认成黑卒的复核修正 ----
+        // 黑子最外层木色倒角把字面采样拖低约 5px，黑「車」在低置信时会输给卒模板。
+        // 只修最终判成黑卒(code14)的格子；黑卒只能出现在 0~6 行（从未过河的 3~6 行向上走到 0~4 行），
+        // 7~9 行的卒必是别的棋子被误读（例如被浮窗挡住的马），不在这里改。
+        // 不改 out 样本本身：样本数值、置信度、超编修复的输入全部保持原样，避免连带把别的格子修坏。
+        var recentered = 0
+        for (sq in 0 until 90) {
+            if (codes[sq] != 14 || !faceRook[sq]) continue
+            if (sq / 9 > 6) continue
+            codes[sq] = 12
+            grid[sq] = 2
+            repairedSquares.add(sq)
+            recentered++
+        }
+        lastRecentered = recentered
         this.lastConf = conf.copyOf()
         this.lastRanked = Array(90) { i ->
             val l = rankedCodes[i]

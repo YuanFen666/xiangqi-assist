@@ -149,6 +149,17 @@ object AutoDriver {
     private var stableCount = 0
     /** 我方执哪一方，落子时记一次 */
     private var lastMine = -1
+    /**
+     * 我方最近一手从哪格走到哪格（90 格下标，-1 = 没有）。
+     * 真机 20:31:02：黑车 e9→d9 已走成，下一帧却读到「d9 空、e9 是个黑卒」——
+     * 己方走子动画的旧位残影（落点还没画/被认成卒，起点又出现一颗被认成卒的车）。
+     * repairNoisyMove 把它当成「黑方又走了一步 d9→e9」，把基准改回旧位，随后对手走帅时整帧对不上，
+     * 5 帧后弃基准，黑车在模型里变成卒，评分 +858 → -574。这里记住这一手，专门认这种残影。
+     */
+    private var lastOwnFrom = -1
+    private var lastOwnTo = -1
+    private var ghostSkip = 0
+    private var ghostSkipAt = 0L
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
     private var noEffectFlip = 0
     /** r27：上一次「点了没生效」翻转发生在什么时候（0 = 没翻转过） */
@@ -453,6 +464,20 @@ object AutoDriver {
                 }
                 shotFail = 0
                 var shot = shot0
+                // 己方刚走完的旧位残影：落点空/是同色另一子，起点反而出现我方棋子，其余格全同。
+                // 这不是对手的着法，按噪声略过（不记 unexplained、不动基准）。
+                if (lastFen.isNotEmpty() && ghostOfLastOwnMove(lastFen, shot.fen)) {
+                    ghostSkip++
+                    val gnow = System.currentTimeMillis()
+                    if (ghostSkip == 1 || gnow - ghostSkipAt >= 1500L) {
+                        ghostSkipAt = gnow
+                        LogFile.w(TAG, "读到己方上一手的旧位残影（第 $ghostSkip 次），按识别噪声略过：${shot.fen} 基准=${lastFen}")
+                    }
+                    stillCount = 0
+                    lastSeenFen = lastFen
+                    later(180L) { step() }
+                    return@post
+                }
                 // 走子后的那颗子在落点被认成同色另一种子时，raw 仍是「合法盘面」，
                 // 后面的非法修复/精确合法着法都救不了（12-18 11:21 黑车吃兵落 g5 被认成黑卒）。
                 // 先用「真实合法着法走一遍、只允许落点一格同色认错」还原，再交给下面的正规流程。
@@ -593,7 +618,7 @@ object AutoDriver {
                     later(pollMs) { step() }
                     return@post
                 }
-                val pos = Position(shot.fen)
+                var pos = Position(shot.fen)
                 // 局面历史：长将判负要用（见 wouldPerpetualCheck）。记在这一层是因为走到这里的帧
                 // 已经过了「稳定帧」和「能解释成一步合法着法」两道闸。
                 notePosition(shot.fen)
@@ -629,8 +654,8 @@ object AutoDriver {
                 // 「将军」是最硬的轮次证据：非走子方不可能被将军，所以哪一方被将军，
                 // 就一定是那一方要走（他必须应招）。差分可能因为识别噪声出错，这条基本不会。
                 // 以前这里写成「对方被将军就等着」，一读错就白等 30 秒再停，改成用来自证轮次。
-                val chkMine = try { pos.inCheck(mine) } catch (t: Throwable) { false }
-                val chkOpp = try { pos.inCheck(1 - mine) } catch (t: Throwable) { false }
+                var chkMine = try { pos.inCheck(mine) } catch (t: Throwable) { false }
+                var chkOpp = try { pos.inCheck(1 - mine) } catch (t: Throwable) { false }
                 // 轮到谁：**只在盘面真的变了的时候重算**，其余时候沿用上一次的结论。
                 // 以前每帧都拿 lastFen 重算，而 lastFen 只在「我方落子后」才更新，于是开局第一帧
                 // 跟一个还没画全的旧帧比，差出一个红子就永远认成「红方刚走」，执红时一步不动。
@@ -696,63 +721,131 @@ object AutoDriver {
                         // (7,7):r→C ×20 次就是这种）；多格时只要**每一格都是同色非空**就算。
                         // 判据是「还原后正好等于基准」，不是「还原后能解释」，所以不会误放行。
                         val rb = if (nd in 1..6) restoreToBase(baseFen, shot.fen) else null
+                        var adoptNoise = false
                         if (rb != null) {
                             LogFile.w(
                                 TAG,
                                 "识别错还原后与基准一致（对手没走）：读到=${shot.fen} " +
                                     "差异=${diffCells(baseFen, shot.fen)} 还原=$rb"
                             )
-                            unexplained = 0
-                            stillCount = 0
-                            lastSeenFen = shot.fen
-                            later(pollMs) { step() }
-                            return@post
+                            // 轮到我方时，raw 只是基准盘面上某颗我方子被认错兵种（黑车读成黑卒，
+                            // 其他格全对）：还原后的盘面就是基准本身，直接按它继续思考。
+                            // 旧代码在这里一律「当对手没走，等下一帧」，于是每帧还原成功→等→再读→再还原，
+                            // 永远走不到出招（20:24 那局黑车 g6 被读成卒后整局卡死的另一半原因）。
+                            if (turnFor == mine && rb.substringBefore(' ') == baseFen.substringBefore(' ')) {
+                                shot = shot.copy(fen = rb)
+                                pos = try { Position(shot.fen) } catch (_: Throwable) { pos }
+                                chkMine = try { pos.inCheck(mine) } catch (_: Throwable) { false }
+                                chkOpp = try { pos.inCheck(1 - mine) } catch (_: Throwable) { false }
+                                adoptNoise = true
+                                unexplained = 0
+                                LogFile.w(TAG, "轮到我方且只是我方棋子被认错，按还原后的基准盘面继续：${shot.fen}")
+                            } else {
+                                unexplained = 0
+                                stillCount = 0
+                                lastSeenFen = shot.fen
+                                later(pollMs) { step() }
+                                return@post
+                            }
                         }
-                        val raw2 = if (fx != null) moverByLegalMove(baseFen, fx, mine) else -1
-                        if (fx != null && raw2 >= 0) {
-                            val ts2 = raw2 >= 10
-                            val mv2 = if (ts2) raw2 - 10 else raw2
+                        if (!adoptNoise) {
+                            val raw2 = if (fx != null) moverByLegalMove(baseFen, fx, mine) else -1
+                            if (fx != null && raw2 >= 0) {
+                                val ts2 = raw2 >= 10
+                                val mv2 = if (ts2) raw2 - 10 else raw2
+                                LogFile.w(
+                                    TAG,
+                                    "同色换子识别错，按旧值还原后解释成功：读到=${shot.fen} 还原成=$fx " +
+                                        "差异=${diffCells(baseFen, shot.fen)} mover=${sideName(mv2)}"
+                                )
+                                unexplained = 0
+                                turnFor = 1 - mv2
+                                lastFenMover = mv2
+                                if (mv2 != mine || ts2) {
+                                    sawOppMove = true
+                                    needOppMove = false
+                                    needOppSince = 0L
+                                }
+                                lastFen = fx
+                                stillCount = 0
+                                lastSeenFen = fx
+                                later(pollMs) { step() }
+                                return@post
+                            }
+                            // 21:25 真机：我方车 f4→f8 落点被认成黑卒 p，同时对手秒回 R e5→e4，
+                            // 一帧里并了两步且带落点兵种噪声。逐格精确的两步匹配和单步同色还原都失败，
+                            // 5 帧后弃基准把黑车当卒，评分 +11 → -454。这里用规则引擎枚举
+                            // 「我方一步 + 对手应招」所有真实着法，允许结果盘面与 raw 差 1~2 格同色兵种误认，
+                            // 唯一命中才还原成真实盘面并接着思考。
+                            if (raw2 < 0) {
+                                val tp = try { repairNoisyTwoPly(baseFen, shot.fen, mine) } catch (_: Throwable) { null }
+                                if (tp != null) {
+                                    LogFile.w(TAG, "我方一步+对手应招且落点认错兵种，按规则引擎还原：raw=${shot.fen} → 修正=$tp")
+                                    shot = shot.copy(fen = tp)
+                                    pos = try { Position(shot.fen) } catch (_: Throwable) { pos }
+                                    chkMine = try { pos.inCheck(mine) } catch (_: Throwable) { false }
+                                    chkOpp = try { pos.inCheck(1 - mine) } catch (_: Throwable) { false }
+                                    unexplained = 0
+                                    stillCount = 0
+                                    lastSeenFen = shot.fen
+                                    lastFenMover = 1 - mine
+                                    sawOppMove = true
+                                    needOppMove = false
+                                    needOppSince = 0L
+                                    waitSince = 0L
+                                    turnFor = mine
+                                    ghostSkip = 0
+                                    lastOwnFrom = -1
+                                    lastOwnTo = -1
+                                    lastFen = shot.fen
+                                    later(pollMs) { step() }
+                                    return@post
+                                }
+                            }
+                            unexplained++
                             LogFile.w(
                                 TAG,
-                                "同色换子识别错，按旧值还原后解释成功：读到=${shot.fen} 还原成=$fx " +
-                                    "差异=${diffCells(baseFen, shot.fen)} mover=${sideName(mv2)}"
+                                "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen} 差异=${diffCells(baseFen, shot.fen)} ${FloatHost.overlapInfo()}"
                             )
-                            unexplained = 0
-                            turnFor = 1 - mv2
-                            lastFenMover = mv2
-                            if (mv2 != mine || ts2) {
-                                sawOppMove = true
+                            // 第 1 次和第 5 次各存一张失败帧：前者是「刚开始不对」，后者是「彻底放弃」，
+                            // 两张对照就能看出是动画残影、换界面、结算页还是网格定位飘了。
+                            if (unexplained == 1 || unexplained >= 5) AutoReader.dumpLastFrame("无法解释$unexplained 读到=${shot.fen}")
+                            if (unexplained >= 5) {
+                                // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
+                                // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
+                                //
+                                // 但「重新对齐」不能把 raw 里的同色降级照单全收：20:24 真机对手走子那几帧
+                                // 同时把黑车 g6 认成黑卒 p，旧代码直接 lastFen=raw，模型里凭空少一车，
+                                // 评分 +329 → -342 → -906。先用旧基准把同格同色的子还原（只修我方被认错的子），
+                                // 宁可暂时少算对手一颗子，也不能把自己的车当成卒去下。
+                                val fixedBase = try { repairTypeSwap(baseFen, shot.fen) } catch (_: Throwable) { null }
+                                val fixedBoard = fixedBase?.substringBefore(' ')
+                                val rawBoardX = shot.fen.substringBefore(' ')
+                                val keep = if (fixedBoard != null && fixedBoard != rawBoardX) fixedBase!! else shot.fen
+                                LogFile.w(
+                                    TAG,
+                                    "连续 $unexplained 帧无法解释，放弃旧基准重新对齐" +
+                                        (if (keep != shot.fen) "（我方被认错的子按旧基准还原：差异=${diffCells(baseFen, shot.fen)} → $keep）" else "")
+                                )
+                                lastFen = keep
+                                unexplained = 0
+                                // 这些帧本来就是对手走完后的画面，直接轮到我方，按还原后的盘面思考。
+                                turnFor = mine
                                 needOppMove = false
                                 needOppSince = 0L
+                                waitSince = 0L
+                                ghostSkip = 0
+                                lastOwnFrom = -1
+                                lastOwnTo = -1
                             }
-                            lastFen = fx
                             stillCount = 0
-                            lastSeenFen = fx
-                            later(pollMs) { step() }
+                            lastSeenFen = shot.fen
+                            // 动画帧/残影通常几百毫秒就过去，700ms 太宽；220ms 足够让动画走完
+                            later(220L) { step() }
                             return@post
                         }
-                        unexplained++
-                        LogFile.w(
-                            TAG,
-                            "盘面变化无法用一步合法着法解释（第 $unexplained 次），重读：${shot.fen} 差异=${diffCells(baseFen, shot.fen)} ${FloatHost.overlapInfo()}"
-                        )
-                        // 第 1 次和第 5 次各存一张失败帧：前者是「刚开始不对」，后者是「彻底放弃」，
-                        // 两张对照就能看出是动画残影、换界面、结算页还是网格定位飘了。
-                        if (unexplained == 1 || unexplained >= 5) AutoReader.dumpLastFrame("无法解释$unexplained 读到=${shot.fen}")
-                        if (unexplained >= 5) {
-                            // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
-                            // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
-                            LogFile.w(TAG, "连续 $unexplained 帧无法解释，放弃旧基准重新对齐")
-                            lastFen = shot.fen
-                            unexplained = 0
-                            turnFor = -1
-                        }
-                        stillCount = 0
-                        lastSeenFen = shot.fen
-                        // 动画帧/残影通常几百毫秒就过去，700ms 太宽；220ms 足够让动画走完
-                        later(220L) { step() }
-                        return@post
                     }
+                    if (mv != -1) {
                     unexplained = 0
                     turnFor = 1 - mv
                     lastFenMover = mv
@@ -778,6 +871,7 @@ object AutoDriver {
                     waitSince = 0L
                     LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
                     lastFen = shot.fen
+                    }
                 }
                 if (chkMine != chkOpp) {
                     val byCheck = if (chkMine) mine else 1 - mine
@@ -1690,6 +1784,9 @@ object AutoDriver {
         }
         val expected = afterMyMove.substringBefore(' ')
         lastMine = sideOf(shot.grid)
+        lastOwnFrom = from
+        lastOwnTo = to
+        ghostSkip = 0
         noEffectPending = 0
         verifyNull = 0
         verifyShaky = 0
@@ -2331,6 +2428,96 @@ object AutoDriver {
         val b = found ?: return null
         val tail = curFen.substringAfter(' ', "")
         return if (tail.isEmpty()) b else "$b $tail"
+    }
+
+    /**
+     * 「我方一步 + 对手应招」两步并成一帧，且某个落点被认成同色另一种子时的还原。
+     *
+     * 和 repairNoisyMove 同一判据（只接受非空、同色、不同兵种的一格误认），但枚举两层真合法着法：
+     * 先从基准走 mine 方任意一步，再让对手任意应一步，结果盘面与 raw 只差 1~2 格同色兵种误认。
+     * 只在所有命中指向同一个真实盘面时才采用，有歧义返回 null。
+     * 真机 21:25:55 原始读数：基准 `.../5r2p/4R1P2/.../4A3R/...`（黑 r 在 f4、红 R 在 e5），
+     * 我方车 f4→f8、红车 e5→e4 后 raw 的 f8 是黑卒 p（`4Ap3`），其余全对。
+     */
+    private fun repairNoisyTwoPly(baseFen: String, curFen: String, mine: Int): String? {
+        val prev = baseFen.substringBefore(' ')
+        val target = fenBoard(curFen)
+        if (prev.isEmpty() || target.size != 90) return null
+        if (mine != Pc.RED && mine != Pc.BLACK) return null
+        val out1 = IntArray(192)
+        val out2 = IntArray(192)
+        var found: String? = null
+        val root = try { Position(sideFen(prev, mine)) } catch (_: Throwable) { return null }
+        val n1 = try { root.generateLegal(out1) } catch (_: Throwable) { 0 }
+        if (n1 <= 0) return null
+        val moves1 = out1.copyOf(n1)
+        for (m1 in moves1) {
+            val p1 = try { Position(sideFen(prev, mine)) } catch (_: Throwable) { continue }
+            try { p1.doMove(m1) } catch (_: Throwable) { continue }
+            val n2 = try { p1.generateLegal(out2) } catch (_: Throwable) { 0 }
+            if (n2 <= 0) continue
+            for (j in 0 until n2) {
+                val m2 = out2[j]
+                val c2 = try { p1.doMove(m2) } catch (_: Throwable) { continue }
+                val actualBoard = try { p1.toFen().substringBefore(' ') } catch (_: Throwable) { "" }
+                try { p1.undoMove(m2, c2) } catch (_: Throwable) { }
+                if (actualBoard.isEmpty()) continue
+                val actual = fenBoard(actualBoard)
+                if (actual.size != 90) continue
+                var diff = 0
+                var ok = true
+                for (sq in 0 until 90) {
+                    val a = actual[sq]
+                    val r = target[sq]
+                    if (a == r) continue
+                    diff++
+                    if (diff > 2 || a == ' ' || r == ' ' || a.isUpperCase() != r.isUpperCase()) {
+                        ok = false
+                        break
+                    }
+                }
+                if (!ok || diff !in 1..2) continue
+                if (found == null) found = actualBoard else if (found != actualBoard) return null
+            }
+        }
+        val b = found ?: return null
+        val tail = curFen.substringAfter(' ', "")
+        return if (tail.isEmpty()) b else "$b $tail"
+    }
+
+    /**
+     * 这一帧是不是「我方刚走完那一手」的旧位残影/误读。
+     *
+     * 条件（全部满足才算）：
+     *   ① 基准盘面里我方棋子在落点 lastOwnTo、起点 lastOwnFrom 是空的；
+     *   ② 读到的一帧里落点变空、或换成了同色的另一种子（黑车被认成黑卒）；
+     *   ③ 起点反而出现一颗我方颜色的棋子（常被认成同色另一兵种）；
+     *   ④ 其余 88 格与基准完全一致。
+     * 真机 20:31:02 原始读数：基准 `.../c2K5/1cBr1ABN1`（r 在 d9），
+     * raw `.../c2K5/1cB1pABN1`（p 在旧位 e9、d9 空），正是这种帧。
+     * 它看起来像「黑车 d9→e9 又走回去且落点被认成卒」，但黑方刚走完，不可能是黑方再走；
+     * 按噪声略过，等画面稳定到落点即可，绝不能把基准改回旧位。
+     */
+    private fun ghostOfLastOwnMove(baseFen: String, rawFen: String): Boolean {
+        val from = lastOwnFrom
+        val to = lastOwnTo
+        if (from !in 0 until 90 || to !in 0 until 90 || from == to) return false
+        val a = fenBoard(baseFen)
+        val b = fenBoard(rawFen)
+        if (a.size != 90 || b.size != 90) return false
+        val atTo = a[to]
+        if (atTo == ' ') return false
+        if (a[from] != ' ') return false
+        val upper = atTo.isUpperCase()
+        val bt = b[to]
+        if (bt != ' ' && bt.isUpperCase() != upper) return false
+        val bf = b[from]
+        if (bf == ' ' || bf.isUpperCase() != upper) return false
+        for (sq in 0 until 90) {
+            if (sq == from || sq == to) continue
+            if (a[sq] != b[sq]) return false
+        }
+        return true
     }
 
     /**

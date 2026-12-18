@@ -189,8 +189,10 @@ object JjAutoGrid {
         return quad
     }
 
-    /** 在预测中心附近找一块木色连通域（棋子），返回外接框中心；附近没子/形状不对返回 null。 */
-    private fun pieceCenter(px: IntArray, w: Int, h: Int, cx: Double, cy: Double, cell: Double): DoubleArray? {
+    /** 在预测中心附近找一块木色连通域（棋子），返回外接框中心；附近没子/形状不对返回 null。
+     *  preferFace=true 时优先返回「棋子内圈亮面」的中心：黑子外圈 3D 倒角把最外沿的木色圆环
+     *  往下多带出 5~7px，圆盘外接框中心比字面中心低，固定半径采样会把黑「車」切偏成卒。 */
+    internal fun pieceCenter(px: IntArray, w: Int, h: Int, cx: Double, cy: Double, cell: Double, preferFace: Boolean = false): DoubleArray? {
         val half = max(10, (cell * 0.85).roundToInt())
         val xa = max(0, cx.roundToInt() - half); val xb = minOf(w - 1, cx.roundToInt() + half)
         val ya = max(0, cy.roundToInt() - half); val yb = minOf(h - 1, cy.roundToInt() + half)
@@ -200,6 +202,8 @@ object JjAutoGrid {
         val stack = IntArray(bw * bh)
         var bestArea = 0
         var bminx = 0; var bmaxx = 0; var bminy = 0; var bmaxy = 0
+        var faceArea = 0
+        var fminx = 0; var fmaxx = 0; var fminy = 0; var fmaxy = 0
         // 窗口内所有木色连通域都扫一遍，取「不贴窗边」的最大块当棋子（贴边的多半是隔壁棋子的边角）
         for (sy in ya..yb) {
             for (sx in xa..xb) {
@@ -225,7 +229,18 @@ object JjAutoGrid {
                 }
                 if (touch) continue
                 if (cnt > bestArea) { bestArea = cnt; bminx = minx; bmaxx = maxx; bminy = miny; bmaxy = maxy }
+                if (preferFace) {
+                    val cw = maxx - minx + 1; val ch = maxy - miny + 1
+                    if (cw >= 0.55 * cell && cw <= 0.82 * cell && ch >= 0.55 * cell && ch <= 0.82 * cell &&
+                        abs(cw - ch) <= 0.18 * max(cw, ch) && cnt >= 0.12 * cell * cell && cnt > faceArea) {
+                        faceArea = cnt; fminx = minx; fmaxx = maxx; fminy = miny; fmaxy = maxy
+                    }
+                }
             }
+        }
+        if (preferFace && faceArea > 0) {
+            val fx = (fminx + fmaxx) / 2.0; val fy = (fminy + fmaxy) / 2.0
+            if (abs(fx - cx) <= 0.5 * cell && abs(fy - cy) <= 0.5 * cell) return doubleArrayOf(fx, fy)
         }
         if (bestArea == 0) return null
         val bwid = bmaxx - bminx + 1; val bhgt = bmaxy - bminy + 1
