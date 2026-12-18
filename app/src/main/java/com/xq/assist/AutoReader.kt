@@ -189,9 +189,14 @@ object AutoReader {
      * 成功时 shot.fen 是 engineFen（红在下），shot.grid 是屏幕坐标 + flipped。
      */
     /** 无 ctx 版本（用最近的 loadSkin/attach 的 context，适配 FloatPanel 里 `AutoReader.readOnce { shot, detail -> }`）。 */
-    fun readOnce(onResult: (Shot?, String) -> Unit) = readOnce(null, onResult)
+    fun readOnce(onResult: (Shot?, String) -> Unit) = readOnce(null, false, onResult)
 
-    fun readOnce(ctx: Context?, onResult: (Shot?, String) -> Unit) {
+    /**
+     * @param allowProvisional 自动下棋专用：引擎判定「超编/位置非法」而不算 recognized 的帧，
+     *   仍把它的候选盘面（engineFen）以 detail=判读不稳定 交给上层，由 AutoDriver.legalize
+     *   结合上一手盘面推断修复。其它调用方（求招/顾问/界面）保持原样只收合法盘面。
+     */
+    fun readOnce(ctx: Context?, allowProvisional: Boolean = false, onResult: (Shot?, String) -> Unit) {
         val c = ctx ?: appCtx
         if (c == null) { onResult(null, "没有应用上下文"); return }
         if (appCtx == null) loadSkin(c) else JjVision.attach(c)
@@ -210,7 +215,7 @@ object AutoReader {
             val tick = object : Runnable {
                 override fun run() {
                     if (AutoTapService.current() != null) {
-                        readOnce(c, onResult)
+                        readOnce(c, allowProvisional, onResult)
                         return
                     }
                     if (System.currentTimeMillis() - waitStart > 3000L) {
@@ -326,7 +331,9 @@ object AutoReader {
                             val fen = res.engineFen
                             val sf = res.fen
                             dbg = res.dbg
-                            if (res.recognized && fen.isNotBlank()) {
+                            // 非法帧的 engineFen 只在引擎判非法时才会被填写（见 JjEngine.process），
+                            // 所以「有 engineFen 但不是 recognized」= 可交给上层试修复的候选盘面。
+                            if ((res.recognized || (allowProvisional && !res.recognized)) && fen.isNotBlank()) {
                                 val low = res.conf90?.count { it < LOWCONF } ?: 0
                                 val g = JjVision.gridFromCorners(JjVision.flipped())
                                 shot = Shot(

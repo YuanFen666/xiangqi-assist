@@ -373,7 +373,7 @@ object AutoDriver {
             later(2000L) { step() }
             return
         }
-        AutoReader.readOnce(ctxNow) { shot0, detail ->
+        AutoReader.readOnce(ctxNow, allowProvisional = true) { shot0, detail ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
@@ -1070,7 +1070,7 @@ object AutoDriver {
                                 later(pollMs) { step() }
                             } else {
                                 fun again() {
-                                    AutoReader.readOnce(ctxNow2) { shot2, _ ->
+                                    AutoReader.readOnce(ctxNow2, allowProvisional = true) { shot2, _ ->
                                         main.post {
                                             if (!running || g != gen) return@post
                                             val f2 = shot2?.fen?.substringBefore(' ')
@@ -1701,15 +1701,22 @@ object AutoDriver {
     private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
         if (!running) return
         val ctxV = ctxRef ?: return
-        AutoReader.readOnce(ctxV) { shot, detail ->
+        AutoReader.readOnce(ctxV, allowProvisional = true) { shot, detail ->
             main.post {
                 if (!running) return@post
                 // 读屏给的 fen 是完整 FEN（盘面 + 走子方后缀），而 expected/before 里混用盘面部分。
                 // 18 日实测：以前直接拿完整 FEN 和纯盘面的 expected 比，永远不相等 → 每次都掉进
                 // 「对手已应招」分支：不等对手、不设硬闸门、轮次也没翻，结果 4 秒思考一完就抢着点，
                 // 对局拒绝后才露馅（10:19 那局）。这里统一只比盘面部分。
-                val rawBoard = shot?.fen?.substringBefore(' ')
+                val rawBoard0 = shot?.fen?.substringBefore(' ')
                 val beforeBoard = before.substringBefore(' ')
+                // 出招后引擎常因「某子被读错 → 数量超编」把整帧判成不合法（10:48 真机：i2 黑车
+                // 读成黑卒，卒 6 个超编，连续 12 秒判读不稳定直到关自动）。这类候选盘面先按
+                // 「我们走完后的期望盘面」推断修复（把 i2 的卒还原成车），再看是不是走成了 / 对手应招。
+                val rawBoard = if (rawBoard0 != null && strictIllegalFen(rawBoard0) != null &&
+                    expected.isNotEmpty() && (lastMine == Pc.RED || lastMine == Pc.BLACK))
+                    legalize(rawBoard0, expected, lastMine)?.substringBefore(' ') ?: rawBoard0
+                else rawBoard0
                 // 同色换子（把炮读成车之类）100% 是识别错：按 expected 还原再比，
                 // 否则会白判成「对手已应招」或「没走成」，多花一轮。
                 val fen = if (rawBoard != null && expected.isNotEmpty() && cellDiff(expected, rawBoard) in 1..6)

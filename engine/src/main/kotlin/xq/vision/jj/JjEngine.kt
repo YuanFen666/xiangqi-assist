@@ -418,6 +418,15 @@ class JjEngine {
         val legalNow = JjCodes.codesLegal(if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes)
         if (!legalNow) {
             try {
+                // 非法帧也把「引擎坐标的原始盘面」交给上层：自动下棋层有「按上一步盘面推断」
+                // 的修复（例如黑车被读成黑卒 → 卒数 6 超编），以前这里不输出 engineFen，
+                // AutoReader 直接丢帧，上层修复永远看不到这一帧（12-18 10:48 真机：i2 黑车读成卒，
+                // 连续 12 秒判读不稳定直到自动关）。
+                val pEng = if (flipped) JjCodes.flipCodes(cls.codes) else cls.codes
+                if (JjCodes.codesUsable(pEng)) {
+                    val pSide = if (mySideDetected == "red") "w" else "b"
+                    out.engineFen = "${JjCodes.codesToBoardFen(pEng)} $pSide - - 0 1"
+                }
                 val over = JjCodes.overLimitSquares(cls.codes)
                 val sb = StringBuilder()
                 sb.append("非法 raw=").append(JjCodes.codesToBoardFen(cls.codes))
