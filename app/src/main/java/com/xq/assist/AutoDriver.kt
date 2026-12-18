@@ -167,6 +167,10 @@ object AutoDriver {
     private var lastSeenFen = ""
     private var deadCount = 0
     private var badCount = 0
+    /** 棋盘上子还在动/落子高亮时读出的盘面暂时不合法：从什么时候开始连续出现（0=没有） */
+    private var invalidSince = 0L
+    /** 连续不合法期间上一次写诊断日志的时间：日志仍每 0.5 秒留一条，但不拖慢重读 */
+    private var invalidLogAt = 0L
     private var oppCheckCount = 0
     private var oppCheckFen = ""
     private var rematchTry = 0
@@ -268,6 +272,8 @@ object AutoDriver {
         shotFail = 0
         recheckRetry = 0
         verifyNull = 0
+        invalidSince = 0L
+        invalidLogAt = 0L
         needOppMove = false
         needOppSince = 0L
         thinkingAt = 0L
@@ -292,6 +298,8 @@ object AutoDriver {
         Ponder.abort()
         gen++
         thinkingAt = 0L
+        invalidSince = 0L
+        invalidLogAt = 0L
         // 记下是谁停的：之前出现过「日志停在走成了等对手、循环却静默消失」，
         // 查了半天才发现是浮窗被自己的点击误触关掉了
         LogFile.w(
@@ -487,24 +495,38 @@ object AutoDriver {
                 if (bad0 != null) {
                     val fixed0 = legalize(shot.fen, lastFen, sideOf(shot.grid))
                     if (fixed0 == null) {
-                        badCount++
-                        LogFile.w(TAG, "读到的盘面不合法（$bad0），修不好，重读：${shot.fen}")
-                        if (badCount == 1) AutoReader.dumpLastFrame("盘面不合法-$bad0")
-                        status("盘面不合法（$bad0），重读")
-                        // 10-18 10:01 实测：走完车二进三后黑车落在 b4，被认成黑卒，
-                        // 旧逻辑 5 帧（约 4.8 秒）就判「结算页」，没找到绿按钮直接把自动关了。
-                        // 放宽到 10 帧给「按上一步推断修正」和重读留出时间，真结算页由停滞看门狗兜底。
-                        if (badCount >= 10) {
+                        // 走子/吃子动画的中间帧常有重影：旧位置和新位置各有一个子，或高亮把深位车认成卒。
+                        // 这种帧只是「还没画完」。旧逻辑每帧固定睡 600ms、连睡 10 帧才去查结算页，
+                        // 实测对手落子后会被残影拖住约 1 秒甚至更久。现在 120ms 快速重读；
+                        // 诊断日志仍每 0.5 秒留一条，连续约 8 秒都修不好才去查结算/停机，避免误停。
+                        val nowBad = System.currentTimeMillis()
+                        val firstBad = invalidSince == 0L
+                        if (firstBad) invalidSince = nowBad
+                        if (firstBad || nowBad - invalidLogAt >= 500L) {
+                            invalidLogAt = nowBad
+                            LogFile.w(TAG, "读到的盘面不合法（$bad0），修不好，重读：${shot.fen}")
+                            if (firstBad) AutoReader.dumpLastFrame("盘面不合法-$bad0")
+                            val waitingOppBad = turnFor != -1 && turnFor != sideOf(shot.grid)
+                            status(
+                                if (waitingOppBad) "等对手走（棋盘画面在动，自动重读）"
+                                else "棋盘画面在刷新，自动重读…"
+                            )
+                        }
+                        if (nowBad - invalidSince >= 8000L) {
+                            invalidSince = 0L
+                            invalidLogAt = 0L
                             badCount = 0
                             checkSettlementOrStop()
                             return@post
                         }
-                        later(600L) { step() }
+                        later(120L) { step() }
                         return@post
                     }
                     LogFile.w(TAG, "读到的盘面不合法（$bad0），已修：${shot.fen} → $fixed0")
                     shot = shot.copy(fen = fixed0)
                 }
+                invalidSince = 0L
+                invalidLogAt = 0L
                 // 动画中间帧不算数：JJ 走子有位移动画，抓到一半时子既不在起点也不在落点，
                 // 拿这种帧去判轮次/出招必错。要求连续两帧读到一模一样的盘面才继续。
                 if (shot.fen != stableFen) {

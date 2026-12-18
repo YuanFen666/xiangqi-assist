@@ -1544,3 +1544,13 @@ if (w > hh) {
 **真机验证（0.3.17，1240×2772，OPPO PHP110）**：重装后先 `settings put secure enabled_accessibility_services com.xq.assist/com.xq.assist.AutoTapService; settings put secure accessibility_enabled 1`（重装会清掉无障碍），点「再来一局」→ 点浮窗「自动」：从开局走到终局，日志统计 `盘面变化` 99 次、`出招` 198 行（每手两行 = 99 手），引擎评到「杀1」后 `卒4平5` 成杀，屏幕变为红底胜局（胜），随后读屏 14 次「判读不稳定」自动关（终局画面无棋盘，属正常停止）。整局中段无一次「判读不稳定 / 没找到棋盘」，只出现 1 次「抓屏通道计数强制复位」。
 
 **六路 B 路线离线验证**：`docs/B-ROUTE-QJS.md`、`B-ROUTE-GT7.md`（+ `tools/tmp/emu/gt7.json`）、`B-ROUTE-ENGINE.md`、`B-ROUTE-HARDENING.md`、`B-ROUTE-XQ2-DIFF.md`、`B-ROUTE-2D3D.md` 六路产出 + `B-ROUTE-SYNTHESIS.md` 汇总，统一 `wb2api / cn:deepseek-v4.1-flash` 并发跑完。
+
+## 4.10 2026-12-18（0.3.26～0.3.28）：应招提速与动画残影不再阻塞
+
+- **0.3.26**：对手落子后早启动预判、提高判读重试频率、验证帧直通思考；真机反馈从「对面走完好久了才走」变为多数手约 1.8 秒内出招，预判命中约 0.4 秒。
+- **0.3.27**：`JjEngine.process` 新增合法但未定稳候选盘面直通（`JjEngine.kt`），`AutoDriver` 用 `repairNoisyMove` 按合法着法校验落点兵种认错，避免把动画中的合法候选整帧丢掉。15:40 首局 8 手确认→点击 0.37～1.89 秒。
+- **0.3.28（本轮）**：0.3.27 两局日志里「读到的盘面不合法」多为走子/吃子动画的残影（旧位与新位同时出现、深位车被认成卒），不是真的识别坏了。旧逻辑非法候选每帧固定睡 600ms、累计 10 帧才查结算，且界面显示「盘面不合法」。现改为：
+  - `AutoDriver.kt` 新增 `invalidSince` / `invalidLogAt`；非法候选 120ms 后立即重读，诊断日志仍每 0.5 秒留一条（首帧仍 dump 失败帧）；
+  - 连续不合法满 8 秒才 `checkSettlementOrStop()`，与旧逻辑相近的宽限，避免快速重读导致误停；
+  - 等待对手期间的临时非法帧状态显示改为「等对手走（棋盘画面在动，自动重读）」，其余为「棋盘画面在刷新，自动重读…」；真正合法帧或开始/停止自动时清空计时。
+- 验证：`:app:assembleDebug --offline` BUILD SUCCESSFUL（最终构建 9s），APK 73,323,017 B / sha256 前缀 E662695F002AB415，已 `adb install -r` 成功并恢复无障碍，`versionCode=31 / versionName=0.3.28`。真机效果待用户下一局日志复核。
