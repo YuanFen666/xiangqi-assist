@@ -556,8 +556,20 @@ object AutoPlayer {
      * 回调 true 表示两次点击都发出去了（不代表棋真的走成了，调用方要复查盘面）。
      */
     fun playMove(grid: BoardGrid, from: Int, to: Int, onDone: (Boolean) -> Unit) {
+        if (!enabled) {
+            onDone(false)
+            return
+        }
+        playMoveNow(grid, from, to, onDone)
+    }
+
+    /**
+     * 不受「自动」开关限制地走一步（浮窗「帮我下」单步代走专用）。
+     * 只要求无障碍服务还连着；连点两次的节奏、隐藏浮窗、回调语义都和 [playMove] 一样。
+     */
+    fun playMoveNow(grid: BoardGrid, from: Int, to: Int, onDone: (Boolean) -> Unit) {
         val s = svc
-        if (!enabled || s == null) {
+        if (s == null) {
             onDone(false)
             return
         }

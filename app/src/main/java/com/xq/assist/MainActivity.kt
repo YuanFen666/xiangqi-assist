@@ -278,9 +278,16 @@ class GameController {
         }
     }
 
-    fun compute(scope: CoroutineScope) {
+    fun compute(
+        scope: CoroutineScope,
+        playInternally: Boolean = true,
+        onDone: ((Reason.Hint?) -> Unit)? = null
+    ) {
         val ctx = appCtx
-        if (thinking) return
+        if (thinking) {
+            onDone?.invoke(null)
+            return
+        }
         val snapshot = pos.clone()
         thinking = true
         scope.launch {
@@ -298,7 +305,7 @@ class GameController {
             hint = h
             thinking = false
             HintBus.publish(h)
-            if (auto && AutoPlayer.available && CaptureService.lastGrid != null) {
+            if (playInternally && auto && AutoPlayer.available && CaptureService.lastGrid != null) {
                 val g = CaptureService.lastGrid!!
                 if (h.ucci.length >= 4) {
                     val from = (9 - (h.ucci[1] - '0')) * 9 + (h.ucci[0] - 'a')
@@ -307,6 +314,7 @@ class GameController {
                     AutoPlayer.playMove(g, from, to) { ok -> if (!ok) message = "自动落子失败（检查无障碍权限）" }
                 }
             }
+            onDone?.invoke(h)
         }
     }
 }

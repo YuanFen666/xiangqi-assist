@@ -1478,6 +1478,53 @@ object AutoDriver {
     /** 盘面体检：子力数量 + 合法性。支招那边也复用 */
     fun plausibleFen(fen: String): Boolean = plausible(fen) && strictIllegalFen(fen) == null
 
+    /** 求招修复结果：fen 是盘面段（不带走子方后缀）；how 为空表示原始读数本来就合法，没改过 */
+    data class AdviceFix(val fen: String, val how: String)
+
+    /**
+     * 求招用：把单帧读数修成可用的合法盘面，不改变自动下棋的任何状态。
+     *
+     * 求招只抓一帧、没有自动循环的跨帧上下文，所以这里复用自动下棋的三道修复：
+     *  ① 落点被认成同色别的子 → 从最近一次已确认盘面出发枚举合法着法，唯一命中才还原；
+     *  ② 同色换子误读 → 按上一手盘面还原，并要求还原后的盘面确实由上一手一步合法到达；
+     *  ③ 位置/数量非法 → legalize（结合上一手合法着法、兵换色、超编子换型）。
+     * 最近一次已确认盘面为空（没开过自动）时只做无上下文的合法性修复；修不出合法盘面返回 null，交给求招继续重读。
+     */
+    fun fixForAdvice(fen: String, mine: Int): AdviceFix? {
+        val raw = fen.substringBefore(' ').trim()
+        if (boardCells(raw) == null) return null
+        val prev = lastFen.substringBefore(' ').trim()
+        val hasPrev = prev.isNotEmpty() && prev != raw && boardCells(prev) != null
+        if (hasPrev && cellDiff(prev, raw) in 1..6) {
+            for (side in intArrayOf(Pc.RED, Pc.BLACK)) {
+                val fx = try { repairNoisyMove(prev, raw, side) } catch (_: Throwable) { null } ?: continue
+                val b = fx.substringBefore(' ')
+                if (b != raw && plausible(b) && strictIllegalFen(b) == null) {
+                    return AdviceFix(b, "落点被认成同色别的子，按上一手合法着法还原")
+                }
+            }
+            val pre = try { repairTypeSwap(prev, raw) } catch (_: Throwable) { null }
+            if (pre != null) {
+                val pb = pre.substringBefore(' ')
+                val same = pb == prev
+                val reach = same || (try { moverByLegalMove(prev, pb, mine) >= 0 } catch (_: Throwable) { false })
+                if (pb != raw && reach && plausible(pb) && strictIllegalFen(pb) == null) {
+                    return AdviceFix(pb, "同色换子误读，按上一手还原")
+                }
+            }
+        }
+        val illegal = strictIllegalFen(raw)
+        if (illegal == null && plausible(raw)) return AdviceFix(raw, "")
+        val fixed = try { legalize(raw, prev, mine) } catch (_: Throwable) { null }
+        if (fixed != null) {
+            val b = fixed.substringBefore(' ')
+            if (b != raw && plausible(b) && strictIllegalFen(b) == null) {
+                return AdviceFix(b, "盘面${illegal ?: "不合理"}，按上一手合法着法修正")
+            }
+        }
+        return null
+    }
+
     /** 把 FEN 盘面拆成 10 行 × 9 列，null = 空位；拆不出来返回 null */
     private fun boardCells(fen: String): Array<Array<Char?>>? {
         val rows = fen.substringBefore(' ').split('/')
