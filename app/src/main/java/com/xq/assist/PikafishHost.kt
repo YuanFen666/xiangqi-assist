@@ -229,6 +229,11 @@ object PikafishHost {
     }
 
     fun analyze(ctx: Context, fen: String, ms: Long, depth: Int = 30): UciEngine.Info? {
+        val bad = illegalForEngine(fen)
+        if (bad != null) {
+            LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
+            return null
+        }
         val wantPc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
         if (wantPc != RemoteEngine.enabled) {
             RemoteEngine.enabled = wantPc
@@ -277,6 +282,11 @@ object PikafishHost {
 
     /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
     fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
+        val bad = illegalForEngine(fen)
+        if (bad != null) {
+            LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
+            return emptyList()
+        }
         val e = engine(ctx, 0) ?: return emptyList()
         return try {
             val r = synchronized(locks[0]) { e.search(fen, depth, ms, multiPv) }
@@ -302,6 +312,11 @@ object PikafishHost {
         depth: Int,
         gate: (() -> Boolean)? = null
     ): UciEngine.Info? {
+        val bad = illegalForEngine(fen)
+        if (bad != null) {
+            LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
+            return null
+        }
         val i = idx.coerceIn(0, INSTANCES - 1)
         val e = engine(ctx, i) ?: return null
         return try {
@@ -320,6 +335,16 @@ object PikafishHost {
 
     /** 是否已经因为环境问题放弃外部引擎 */
     val isDisabled: Boolean get() = disabled
+
+    /**
+     * Pikafish 对不合法 FEN 不是返回错误而是**当场退出**（NNUE ValidBB 校验直接杀进程）。
+     * 所以在任何 position 命令发出去之前统一拦住：返回 null 表示盘面可以送，否则是原因。
+     * 2026-12-18 23:08 真机：浮窗「算分」拿到一帧 33 子的残影盘面 → Pikafish 进程退出 →
+     * 算分退回自研 d5，紧接着「自动」也被拖成自研引擎。入口拦截后任何调用方都杀不死引擎。
+     */
+    private fun illegalForEngine(fen: String): String? =
+        AutoDriver.strictIllegalFen(fen)
+            ?: if (!AutoDriver.plausibleFen(fen)) "盘面解析失败" else null
 
     fun shutdown() {
         synchronized(this) {

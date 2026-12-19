@@ -697,7 +697,7 @@ fun App() {
                         Text(
                             if (ev.mateRed != null) {
                                 if (ev.mateRed > 0) "红方 ${ev.mateRed} 步内绝杀" else "黑方 ${-ev.mateRed} 步内绝杀"
-                            } else Reason.scoreText(ev.redCp),
+                            } else xq.EvalText.advantageText(ev.redCp),
                             color = if (ev.redCp >= 0) Color(0xFFE57373) else Color(0xFF90CAF9),
                             fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = XqFont
                         )
@@ -735,18 +735,16 @@ fun App() {
                                     t.chinese, color = Accent, fontSize = 14.sp,
                                     fontFamily = XqFont, modifier = Modifier.width(92.dp)
                                 )
-                                // 胜率排在前面、看得懂的「≈多 N 兵」排在后面。
-                                // 以前这里只有一列裸的 %+.2f（厘兵分数），用户 15:37 原话
-                                // 「算出来加减分我看不懂」—— 现在换成 EvalText 的换算。
+                                // 2026-12-19：主列改成 JJ 风格的「红优31分 / 黑优31分」，胜率缩到后面灰字。
                                 Text(
                                     if (t.mateRed != null) {
                                         if (t.mateRed > 0) "红杀${t.mateRed}" else "黑杀${-t.mateRed}"
-                                    } else xq.EvalText.winRateText(t.redCp),
+                                    } else xq.EvalText.advantageText(t.redCp),
                                     color = TextMain, fontSize = 13.sp,
-                                    fontFamily = XqFont, modifier = Modifier.width(62.dp)
+                                    fontFamily = XqFont, modifier = Modifier.width(82.dp)
                                 )
                                 Text(
-                                    if (t.mateRed != null) "" else xq.EvalText.scoreText(t.redCp),
+                                    if (t.mateRed != null) "" else xq.EvalText.winRateText(t.redCp),
                                     color = Color(0xFF757575),
                                     fontSize = 12.sp, fontFamily = XqFont
                                 )

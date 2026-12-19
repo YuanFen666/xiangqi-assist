@@ -47,6 +47,17 @@ object EvalText {
     }
 
     /**
+     * 简洁的优劣分：和 JJ 分析面板同一口径，直接把引擎红方视角的厘兵分写成
+     * 「红优31分 / 黑优31分」。正数红方好，负数黑方好，0 说均势。
+     * 杀棋不走这里，仍由调用方显示「红方 N 步杀 / 黑方 N 步杀」。
+     */
+    fun advantageText(redCp: Int): String = when {
+        redCp > 0 -> "红优${redCp}分"
+        redCp < 0 -> "黑优${-redCp}分"
+        else -> "均势"
+    }
+
+    /**
      * 「加减分」翻译成人话。
      *
      * 引擎分数单位是厘兵（100 = 一个兵），用户 15:37 原话「算出来加减分我看不懂」——
@@ -69,22 +80,18 @@ object EvalText {
     }
 
     /**
-     * 浮窗那一行评分（两行以内的紧凑写法，重要的在前，诊断信息在最后 —— 被 ellipsize 截掉的
-     * 只能是深度和来源，不会把胜率截掉）。
+     * 浮窗那一行评分：用户 2026-12-19 要求跟 JJ 一样直接说「红优多少分 / 黑优多少分」，
+     * 不再把胜率、定性词、约多几兵全塞在标题行里。深度和来源跟在后面，太长时先截尾巴。
      *
-     * 例：`红方胜率 51.8%　均势` / `+0.20 ≈红方多0.2兵　d12真搜`
+     * 例：`红优31分　d18算分` / `黑优120分　d16真搜` / `红方 3 步杀　d20真搜`
      */
     fun panelLine(redCp: Int, mateRed: Int?, depth: Int, src: String): String {
         val head = if (mateRed != null && mateRed != 0) {
             if (mateRed > 0) "红方 " + mateRed + " 步杀" else "黑方 " + (-mateRed) + " 步杀"
         } else {
-            "红方胜率 " + winRateText(redCp) + "　" + verdict(redCp)
+            advantageText(redCp)
         }
-        val tail = if (mateRed != null && mateRed != 0) {
-            ""
-        } else {
-            scoreText(redCp) + "　d" + depth + src
-        }
-        return if (tail.isEmpty()) head else head + "\n" + tail
+        val meta = (if (depth > 0) "d" + depth else "") + src
+        return if (meta.isEmpty()) head else head + "　" + meta
     }
 }

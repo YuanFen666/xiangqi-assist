@@ -55,53 +55,57 @@ object Scorer {
             var msg = ""
             try {
                 val pos = Position(fen)
-                val sign = if (pos.side == Pc.RED) 1 else -1
-                val ms = AutoDriver.thinkMs
-                val want = AutoDriver.depthFor(ms)
-                val list = runCatching {
-                    PikafishHost.analyzeMulti(ctx, fen, ms, want, 3)
-                }.getOrNull()
-                if (list.isNullOrEmpty()) {
-                    // Pikafish 起不来：退回自研引擎，只给最优一步
-                    val r = xq.Engine(pos.clone(), ttBits = 16).think(64, ms)
-                    val mateRed = if (!r.isMate) null
-                        else (if (r.score > 0) r.mateInMoves else -r.mateInMoves) * sign
-                    val red = r.redScore(pos.side)
-                    EvalBus.put(red, mateRed, r.depth, "自研")
-                    msg = "自研引擎 d${r.depth}　${EvalBus.text}"
-                    LogFile.w(TAG, "算分(自研) fen=$fen 红方视角=$red 杀=$mateRed d=${r.depth}")
+                // 算分原来直接把刚抓到的一帧喂给 Pikafish：残影/弹层/刚标定完的中间帧可能是
+                // 33 个子的非法盘面，Pikafish 会当场退出（日志：Invalid FEN. More than 32 pieces），
+                // 紧接着「自动」的第一次真搜只能拿到死进程，界面变成自研引擎。先校验，非法帧不送引擎。
+                val bad = AutoDriver.strictIllegalFen(fen)
+                    ?: if (!AutoDriver.plausibleFen(fen)) "盘面解析失败" else null
+                if (bad != null) {
+                    msg = "算分跳过：盘面还没认稳（$bad），等画面稳定再点"
+                    LogFile.w(TAG, "算分跳过：盘面不合法（$bad） fen=$fen")
                 } else {
-                    val lines = ArrayList<String>()
-                    var bestRed = 0
-                    var bestMate: Int? = null
-                    var bestDepth = 0
-                    list.forEachIndexed { i, inf ->
-                        val m = runCatching { xq.Notation.parseUcci(pos, inf.bestMove) }.getOrNull() ?: 0
-                        if (m == 0) return@forEachIndexed
-                        val mateRed = inf.mateIn?.let { it * sign }
-                        val red = when {
-                            mateRed != null -> (if (mateRed > 0) 1 else -1) * (xq.Engine.MATE - kotlin.math.abs(mateRed))
-                            else -> (inf.scoreCp ?: 0) * sign
+                    val sign = if (pos.side == Pc.RED) 1 else -1
+                    val ms = AutoDriver.thinkMs
+                    val want = AutoDriver.depthFor(ms)
+                    val list = runCatching {
+                        PikafishHost.analyzeMulti(ctx, fen, ms, want, 3)
+                    }.getOrNull()
+                    if (list.isNullOrEmpty()) {
+                        // 不再悄悄退回自研 d5：那个残局搜索深度很浅，分数和「自研引擎」字样还会盖掉
+                        // 自动下棋的 Pikafish 评分，用户看到的就是「点算分再点自动变成自研引擎」。
+                        msg = "算分失败：Pikafish 没有返回结果，请再点一次"
+                        LogFile.w(TAG, "算分失败：Pikafish 未返回结果 fen=$fen")
+                    } else {
+                        val lines = ArrayList<String>()
+                        var bestRed = 0
+                        var bestMate: Int? = null
+                        var bestDepth = 0
+                        list.forEachIndexed { i, inf ->
+                            val m = runCatching { xq.Notation.parseUcci(pos, inf.bestMove) }.getOrNull() ?: 0
+                            if (m == 0) return@forEachIndexed
+                            val mateRed = inf.mateIn?.let { it * sign }
+                            val red = when {
+                                mateRed != null -> (if (mateRed > 0) 1 else -1) * (xq.Engine.MATE - kotlin.math.abs(mateRed))
+                                else -> (inf.scoreCp ?: 0) * sign
+                            }
+                            if (i == 0) { bestRed = red; bestMate = mateRed; bestDepth = inf.depth }
+                            val cn = runCatching { xq.Notation.move(pos, m) }.getOrDefault(inf.bestMove)
+                            val sc = when {
+                                mateRed != null && mateRed > 0 -> "红方 ${mateRed} 步杀"
+                                mateRed != null && mateRed < 0 -> "黑方 ${-mateRed} 步杀"
+                                // 用户 2026-12-19 要求照 JJ 分析面板的写法：只报「红优多少分 / 黑优多少分」。
+                                else -> xq.EvalText.advantageText(red)
+                            }
+                            lines.add("${i + 1}. $cn　$sc　d${inf.depth}")
                         }
-                        if (i == 0) { bestRed = red; bestMate = mateRed; bestDepth = inf.depth }
-                        val cn = runCatching { xq.Notation.move(pos, m) }.getOrDefault(inf.bestMove)
-                        val sc = when {
-                            mateRed != null && mateRed > 0 -> "红方 ${mateRed} 步杀"
-                            mateRed != null && mateRed < 0 -> "黑方 ${-mateRed} 步杀"
-                            // 胜率 + 定性词 + 「≈多 N 兵」换算，三样都从 EvalText 取。
-                            // 以前这里只给一个裸的 %+.2f，用户 15:37 原话「算出来加减分我看不懂」。
-                            else -> xq.EvalText.winRateText(red) + "　" +
-                                xq.EvalText.verdict(red) + "　" + xq.EvalText.scoreText(red)
-                        }
-                        lines.add("${i + 1}. $cn　$sc　d${inf.depth}")
+                        if (bestDepth > 0) EvalBus.put(bestRed, bestMate, bestDepth, "算分")
+                        msg = (if (lines.isEmpty()) "没拿到候选着法" else lines.joinToString("\n")) +
+                            "\n用时 ${list[0].elapsedMs}ms"
+                        LogFile.w(
+                            TAG,
+                            "算分 fen=$fen 红方视角=$bestRed 杀=$bestMate d=$bestDepth 候选=${lines.size} 用时=${list[0].elapsedMs}ms"
+                        )
                     }
-                    if (bestDepth > 0) EvalBus.put(bestRed, bestMate, bestDepth, "算分")
-                    msg = (if (lines.isEmpty()) "没拿到候选着法" else lines.joinToString("\n")) +
-                        "\n用时 ${list[0].elapsedMs}ms"
-                    LogFile.w(
-                        TAG,
-                        "算分 fen=$fen 红方视角=$bestRed 杀=$bestMate d=$bestDepth 候选=${lines.size} 用时=${list[0].elapsedMs}ms"
-                    )
                 }
             } catch (t: Throwable) {
                 msg = "算分失败：${t.message}"

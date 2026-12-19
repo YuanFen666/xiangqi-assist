@@ -548,16 +548,29 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             val ddx = ctr[0] - cx0; val ddy = ctr[1] - cy0
             if (abs(ddx) < 1.0 && abs(ddy) < 1.0) continue       // 字面中心没偏，不折腾
             if (abs(ddx) > 0.5 * cellD || abs(ddy) > 0.5 * cellD) continue
+            // 真机黑车的内圈中心几乎正对格心竖轴（|ddx| 0.1~1.1px，只有竖直方向偏上 5~6px）；
+            // 旧皮肤 2D 棋子的「卒」被棋子中心检测拉到旁边笔画后 |ddx| 达 4.8~6.2px，
+            // 复核会误命中车模板。用横向偏移 2.5px 把两类分开，避免把真卒改成车。
+            if (abs(ddx) > 2.5) continue
             val alt = sampleCellD(px, w, h, ctr[0], ctr[1], radiusD, true, gainD)
             if (alt.darkInkRD() < 0.08 || alt.redInkRD() > 0.03) continue
             val m1 = matchCell(alt)
             if (m1.key != "5" && m1.key != "12") continue       // 复核后必须明确是车
             val alts1 = m1.alts ?: continue
             var second = 0.0
-            for (a in alts1) if (a.key != m1.key && a.score > second) second = a.score.toDouble()
+            // 红车(5)和黑车(12)字面都是「車」，黑车字面在暖光下常同时命中红车模板；
+            // 两者属于同一「车」字族，不能把另一颜色的车当成竞争者来压分差。
+            // 真正的竞争者是最佳非车模板（兵/卒、马、炮、象…）。
+            for (a in alts1) {
+                if (a.key == "5" || a.key == "12") continue
+                if (a.score > second) second = a.score.toDouble()
+            }
             val ms = m1.score.toDouble()
             if (ms < 0.40) continue
-            if (ms - second < 0.05) continue                    // 至少领先第二名 0.05
+            // 2026-12-19 第二局真机原始帧：黑车退到第 5 行、内圈复核后车 0.4344 / 最佳非车 0.3952，
+            // 分差 0.0392，被旧的 0.05 门槛挡掉，结果仍当卒且判成非法兵位，连续重读 9 次后自停。
+            // 真车帧的分差分布：0.0392~0.0843；动画残影帧只有 0.0082。门槛取 0.03 留出区分余量。
+            if (ms - second < 0.03) continue                    // 至少领先最佳非车模板 0.03
             faceRook[sq] = true
         }
     }
@@ -1308,13 +1321,15 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
 
         // ---- 黑车被认成黑卒的复核修正 ----
         // 黑子最外层木色倒角把字面采样拖低约 5px，黑「車」在低置信时会输给卒模板。
-        // 只修最终判成黑卒(code14)的格子；黑卒只能出现在 0~6 行（从未过河的 3~6 行向上走到 0~4 行），
-        // 7~9 行的卒必是别的棋子被误读（例如被浮窗挡住的马），不在这里改。
+        // 只修最终判成黑卒(code14)的格子。FEN 固定红在下、黑在上，黑卒从第 3 行出发、
+        // 过河后一路向下走到第 9 行，所以合法位置是第 3~9 行；0~2 行才不可能是黑卒。
+        // 2026-12-19 真机原始帧实测：黑车被误读成卒的格子全在第 7 行（r7c7/r7c8），
+        // 旧条件 `row > 6` 恰好把它们全部跳过，导致 faceRook 已判定为车却不改判。
         // 不改 out 样本本身：样本数值、置信度、超编修复的输入全部保持原样，避免连带把别的格子修坏。
         var recentered = 0
         for (sq in 0 until 90) {
             if (codes[sq] != 14 || !faceRook[sq]) continue
-            if (sq / 9 > 6) continue
+            if (sq / 9 < 3) continue
             codes[sq] = 12
             grid[sq] = 2
             repairedSquares.add(sq)
