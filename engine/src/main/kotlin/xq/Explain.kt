@@ -21,14 +21,14 @@ object Explain {
     /** 分数转人话。UCI 的分数是「轮走方视角」，轮走方就是我们 */
     fun scoreText(info: UciEngine.Info): String {
         val mate = info.mateIn
-        if (mate != null) {
+        if (mate != null && mate != 0) {
             return when {
-                mate > 0 -> "我方 $mate 步内绝杀"
-                mate < 0 -> "对方 ${-mate} 步内绝杀"
-                else -> "已经绝杀"
+                // 评分封顶 9999：有杀就是最高分，同时保留「几步杀」的信息。
+                mate > 0 -> "我方领先 ${EvalText.MAX_SCORE} 分（$mate 步内绝杀）"
+                else -> "我方落后 ${EvalText.MAX_SCORE} 分（对方 ${-mate} 步内绝杀）"
             }
         }
-        val cp = info.scoreCp ?: return "评估未知"
+        val cp = (info.scoreCp ?: return "评估未知").coerceIn(-EvalText.MAX_SCORE, EvalText.MAX_SCORE)
         val pawn = cp / 100.0
         val abs = kotlin.math.abs(pawn)
         val lead = cp >= 0
@@ -63,7 +63,8 @@ object Explain {
         val m = findMove(pos, info.bestMove)
         if (m == 0) return null
         val redToMove = pos.side == Pc.RED
-        val cpRed = info.scoreCp?.let { if (redToMove) it else -it } ?: 0
+        val mateRed = info.mateIn?.let { if (redToMove) it else -it }
+        val cpRed = EvalText.normalizeScore(info.scoreCp?.let { if (redToMove) it else -it } ?: 0, mateRed)
         val pvCn = pvChinese(fen, info.pv)
         val reasons = ArrayList<String>(4)
         reasons.add(scoreText(info))

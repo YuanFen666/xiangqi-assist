@@ -8,7 +8,8 @@ import java.util.Locale
  * 自动下棋每一步的引擎结果、以及「算分」按钮的结果都往这里写，浮窗上常驻一行评分，
  * 用户不用切回应用就能看到当前局面谁占优。
  *
- * 分数统一换算成**红方视角**（正 = 红方好）；杀棋用「红方 N 步杀 / 黑方 N 步杀」。
+ * 分数统一换算成**红方视角**（正 = 红方好），入总线时统一夹到 ±9999；
+ * 杀棋固定为胜方 ±9999，同时显示几步杀（如「黑优9999分·1步杀」）。
  *
  * 写这里而不是各自显示的原因：自动下棋时引擎本来就算了评分（预判命中、局面缓存、真搜都有），
  * 直接拿来显示是**零额外开销**；要是另外再跑一次「算分」，每步要多等一整个档位的时间。
@@ -54,14 +55,16 @@ object EvalBus {
         }
 
     fun put(redCp: Int, mateRed: Int?, depth: Int, src: String) {
-        this.redCp = redCp
+        // 统一在这里归一化：无论来自自动、算分、帮我下还是自研兜底，界面拿到的都只有 ±9999。
+        val norm = xq.EvalText.normalizeScore(redCp, mateRed)
+        this.redCp = norm
         this.mateRed = mateRed
         this.depth = depth
         this.src = src
         this.has = true
         // depth/src 已经写进字段了，body() 里的 panelLine 自己会取，不再在外面拼一遍。
-        this.text = body(redCp, mateRed)
-        listener?.invoke(text, redCp, mateRed)
+        this.text = body(norm, mateRed)
+        listener?.invoke(text, norm, mateRed)
     }
 
     /** 引擎只给了着法、没给分数（比如棋谱开局库里的老条目）：不能假装是均势 */
@@ -86,11 +89,8 @@ object EvalBus {
     }
 
     private fun body(redCp: Int, mateRed: Int?): String {
-        if (mateRed != null && mateRed != 0) {
-            return if (mateRed > 0) "红方 " + mateRed + " 步杀" else "黑方 " + (-mateRed) + " 步杀"
-        }
-        // 两行：胜率+定性词 / 分数翻译+深度来源。写法收在 EvalText.panelLine 里，
-        // 免得浮窗和别处各拼各的。
+        // 普通局面显示「红优/黑优多少分」，杀棋显示「红优/黑优9999分·N步杀」，
+        // 后面跟深度+来源。写法收在 EvalText.panelLine 里，免得浮窗和别处各拼各的。
         return xq.EvalText.panelLine(redCp, mateRed, depth, src)
     }
 }

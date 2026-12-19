@@ -245,10 +245,8 @@ class GameController {
                         val m = runCatching { Notation.parseUcci(snapshot, i.bestMove) }.getOrNull() ?: 0
                         if (m == 0) return@mapNotNull null
                         val mateRed = i.mateIn?.let { it * sign }
-                        val red = when {
-                            mateRed != null -> (if (mateRed > 0) 1 else -1) * (Engine.MATE - kotlin.math.abs(mateRed))
-                            else -> (i.scoreCp ?: 0) * sign
-                        }
+                        // 评分统一口径：杀棋 ±9999（绝杀最高），普通评分夹在 ±9999。
+                        val red = xq.EvalText.normalizeScore((i.scoreCp ?: 0) * sign, mateRed)
                         TopMove(
                             i.bestMove,
                             runCatching { Notation.move(snapshot, m) }.getOrDefault(i.bestMove),
@@ -262,9 +260,10 @@ class GameController {
                     val r = eng.think(64, thinkMs.toLong())
                     val mateRed = if (!r.isMate) null
                         else (if (r.score > 0) r.mateInMoves else -r.mateInMoves) * sign
-                    val red = if (mateRed != null)
+                    val rawRed = if (mateRed != null)
                         (if (mateRed > 0) 1 else -1) * (Engine.MATE - kotlin.math.abs(mateRed))
                     else r.redScore(snapshot.side)
+                    val red = xq.EvalText.normalizeScore(rawRed, mateRed)
                     val m = r.move
                     val top = if (m != 0) listOf(
                         TopMove(
@@ -309,10 +308,11 @@ class GameController {
                 val pk = pik
                 if (byPik != null && pk != null) {
                     val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
+                    val mateRed = pk.mateIn?.let { it * sgn }
                     EnginePick(
                         hint = byPik,
-                        redCp = (pk.scoreCp ?: 0) * sgn,
-                        mateRed = pk.mateIn?.let { it * sgn },
+                        redCp = xq.EvalText.normalizeScore((pk.scoreCp ?: 0) * sgn, mateRed),
+                        mateRed = mateRed,
                         depth = pk.depth,
                         source = "Pikafish"
                     )
@@ -320,10 +320,11 @@ class GameController {
                     val eng = Engine(snapshot, ttBits = 16)
                     val r = eng.think(64, thinkMs.toLong())
                     val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
+                    val mateRed = if (r.isMate) r.mateInMoves * sgn else null
                     EnginePick(
                         hint = Reason.explain(snapshot, r),
-                        redCp = r.score * sgn,
-                        mateRed = if (r.isMate) r.mateInMoves * sgn else null,
+                        redCp = xq.EvalText.normalizeScore(r.score * sgn, mateRed),
+                        mateRed = mateRed,
                         depth = r.depth,
                         source = "自研引擎"
                     )
@@ -735,9 +736,7 @@ fun App() {
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            if (ev.mateRed != null) {
-                                if (ev.mateRed > 0) "红方 ${ev.mateRed} 步内绝杀" else "黑方 ${-ev.mateRed} 步内绝杀"
-                            } else xq.EvalText.advantageText(ev.redCp),
+                            xq.EvalText.scoreLabel(ev.redCp, ev.mateRed),
                             color = if (ev.redCp >= 0) Color(0xFFE57373) else Color(0xFF90CAF9),
                             fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = XqFont
                         )
@@ -777,14 +776,14 @@ fun App() {
                                 )
                                 // 2026-12-19：主列改成 JJ 风格的「红优31分 / 黑优31分」，胜率缩到后面灰字。
                                 Text(
-                                    if (t.mateRed != null) {
-                                        if (t.mateRed > 0) "红杀${t.mateRed}" else "黑杀${-t.mateRed}"
-                                    } else xq.EvalText.advantageText(t.redCp),
+                                    xq.EvalText.advantageText(t.redCp),
                                     color = TextMain, fontSize = 13.sp,
                                     fontFamily = XqFont, modifier = Modifier.width(82.dp)
                                 )
                                 Text(
-                                    if (t.mateRed != null) "" else xq.EvalText.winRateText(t.redCp),
+                                    if (t.mateRed != null && t.mateRed != 0) {
+                                        if (t.mateRed > 0) "红方${t.mateRed}步杀" else "黑方${-t.mateRed}步杀"
+                                    } else xq.EvalText.winRateText(t.redCp),
                                     color = Color(0xFF757575),
                                     fontSize = 12.sp, fontFamily = XqFont
                                 )

@@ -24,9 +24,14 @@ object Reason {
      * 浮窗那边是 30/100/250/600），同一个局面两处说法不同。
      */
     fun scoreText(redScore: Int): String {
-        if (redScore > Engine.MATE - 1000) return "红方有杀"
-        if (redScore < -Engine.MATE + 1000) return "黑方有杀"
-        return EvalText.verdict(redScore) + "（" + EvalText.scoreText(redScore) + "）"
+        if (abs(redScore) > Engine.MATE - 1000) {
+            // 自研引擎的杀棋分是 ±(30000-ply)：展示时统一成胜方 9999 分，并换回「几步杀」。
+            val steps = (((Engine.MATE - abs(redScore)) + 1) / 2).coerceAtLeast(1)
+            val mateRed = if (redScore > 0) steps else -steps
+            return EvalText.scoreLabel(0, mateRed)
+        }
+        val v = redScore.coerceIn(-EvalText.MAX_SCORE, EvalText.MAX_SCORE)
+        return EvalText.verdict(v) + "（" + EvalText.scoreText(v) + "）"
     }
 
     /** 我方棋子落在 to 之后，这颗子正在威胁哪些敌子 */
@@ -108,8 +113,9 @@ object Reason {
             reasons.add("引擎判定 ${res.mateInMoves} 步内可以拿下。")
         }
 
-        val scoreRed = res.redScore(sd)
-        val scoreTxt = scoreText(scoreRed)
+        val rawRed = res.redScore(sd)
+        val scoreTxt = scoreText(rawRed)
+        val scoreRed = EvalText.normalizeScore(rawRed, if (res.isMate) (if (rawRed > 0) res.mateInMoves else -res.mateInMoves) else null)
         reasons.add("引擎评分：$scoreTxt（搜索 ${res.depth} 层，${res.nodes} 个局面，${res.timeMs} ms）。")
 
         // 主变（双方最佳应对）

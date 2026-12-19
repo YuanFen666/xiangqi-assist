@@ -84,18 +84,13 @@ object Scorer {
                             val m = runCatching { xq.Notation.parseUcci(pos, inf.bestMove) }.getOrNull() ?: 0
                             if (m == 0) return@forEachIndexed
                             val mateRed = inf.mateIn?.let { it * sign }
-                            val red = when {
-                                mateRed != null -> (if (mateRed > 0) 1 else -1) * (xq.Engine.MATE - kotlin.math.abs(mateRed))
-                                else -> (inf.scoreCp ?: 0) * sign
-                            }
+                            // 统一评分口径：杀棋 ±9999，普通评分夹在 ±9999；原始 MATE-ply 只留给搜索引擎内部。
+                            val red = xq.EvalText.normalizeScore((inf.scoreCp ?: 0) * sign, mateRed)
                             if (i == 0) { bestRed = red; bestMate = mateRed; bestDepth = inf.depth }
                             val cn = runCatching { xq.Notation.move(pos, m) }.getOrDefault(inf.bestMove)
-                            val sc = when {
-                                mateRed != null && mateRed > 0 -> "红方 ${mateRed} 步杀"
-                                mateRed != null && mateRed < 0 -> "黑方 ${-mateRed} 步杀"
-                                // 用户 2026-12-19 要求照 JJ 分析面板的写法：只报「红优多少分 / 黑优多少分」。
-                                else -> xq.EvalText.advantageText(red)
-                            }
+                            // 用户 2026-12-19 要求照 JJ 分析面板：报「红优/黑优多少分」；
+                            // 后来补充：评分封顶 9999、绝杀最高，几步杀也要带评分显示（红优9999分·3步杀）。
+                            val sc = xq.EvalText.scoreLabel(red, mateRed)
                             lines.add("${i + 1}. $cn　$sc　d${inf.depth}")
                         }
                         if (bestDepth > 0) EvalBus.put(bestRed, bestMate, bestDepth, "算分")

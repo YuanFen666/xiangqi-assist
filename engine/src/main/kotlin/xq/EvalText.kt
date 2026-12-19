@@ -15,6 +15,22 @@ object EvalText {
     /** Stockfish 那套 logistic 近似的斜率。cp 截到 ±2000，±2000 以外按必胜/必败。 */
     const val WDL_K = 0.00368208
 
+    /** 评分封顶：普通评分夹在 ±9999 分，杀棋固定为胜方 +9999 / 负方 -9999（绝杀最高）。 */
+    const val MAX_SCORE = 9999
+
+    /**
+     * 把红方视角评分归一化到 [-9999, 9999]。
+     *
+     * - 有杀（mateRed 非 0）：不看引擎原始 cp / 自研的 MATE-ply，直接给杀方 ±9999；
+     * - 普通评分：超过 ±9999 的夹到边界，避免界面出现「黑优30000分」「红优10005分」。
+     *
+     * 只用于**展示/评分总线**；引擎搜索、置换表、缓存里仍保留原始分，别拿归一化后的分去判杀。
+     */
+    fun normalizeScore(redCp: Int, mateRed: Int?): Int {
+        if (mateRed != null && mateRed != 0) return if (mateRed > 0) MAX_SCORE else -MAX_SCORE
+        return redCp.coerceIn(-MAX_SCORE, MAX_SCORE)
+    }
+
     /**
      * 红方胜率 0~100，**带小数**。
      *
@@ -49,12 +65,28 @@ object EvalText {
     /**
      * 简洁的优劣分：和 JJ 分析面板同一口径，直接把引擎红方视角的厘兵分写成
      * 「红优31分 / 黑优31分」。正数红方好，负数黑方好，0 说均势。
-     * 杀棋不走这里，仍由调用方显示「红方 N 步杀 / 黑方 N 步杀」。
+     * 显示前统一夹到 ±[MAX_SCORE]；杀棋的 9999 分由 [scoreLabel] 加上步数。
      */
-    fun advantageText(redCp: Int): String = when {
-        redCp > 0 -> "红优${redCp}分"
-        redCp < 0 -> "黑优${-redCp}分"
-        else -> "均势"
+    fun advantageText(redCp: Int): String {
+        val v = redCp.coerceIn(-MAX_SCORE, MAX_SCORE)
+        return when {
+            v > 0 -> "红优${v}分"
+            v < 0 -> "黑优${-v}分"
+            else -> "均势"
+        }
+    }
+
+    /**
+     * 评分 + 杀棋步数，给所有「红优/黑优」位置统一用：
+     * - 普通局面：`红优31分` / `黑优120分` / `均势`
+     * - 杀棋：`红优9999分·3步杀` / `黑优9999分·1步杀`（绝杀固定最高分 9999，同时保留几步杀）
+     */
+    fun scoreLabel(redCp: Int, mateRed: Int?): String {
+        if (mateRed != null && mateRed != 0) {
+            val side = if (mateRed > 0) "红优" else "黑优"
+            return "${side}${MAX_SCORE}分·${abs(mateRed)}步杀"
+        }
+        return advantageText(redCp)
     }
 
     /**
@@ -67,14 +99,15 @@ object EvalText {
      * 接近 0 时直接说「两方相当」，避免出现「红方多 0.0 兵」这种废话。
      */
     fun scoreText(redCp: Int): String {
-        val v = redCp / 100.0
-        val s = (if (redCp >= 0) "+" else "") + String.format(java.util.Locale.US, "%.2f", v)
-        val side = if (redCp >= 0) "红方" else "黑方"
+        val cp = redCp.coerceIn(-MAX_SCORE, MAX_SCORE)
+        val v = cp / 100.0
+        val s = (if (cp >= 0) "+" else "") + String.format(java.util.Locale.US, "%.2f", v)
+        val side = if (cp >= 0) "红方" else "黑方"
         return when {
-            abs(redCp) < 5 -> s + " ≈两方相当"
+            abs(cp) < 5 -> s + " ≈两方相当"
             // 一方只有 5 个兵，说「多 20 个兵」是胡话。到了一车以上的分数（胜率 >95%），
             // 数字已经没意义了，直接给结论。
-            abs(redCp) >= 800 -> s + " ≈" + side + "胜势已定"
+            abs(cp) >= 800 -> s + " ≈" + side + "胜势已定"
             else -> s + " ≈" + side + "多" + String.format(java.util.Locale.US, "%.1f", abs(v)) + "兵"
         }
     }
@@ -83,14 +116,10 @@ object EvalText {
      * 浮窗那一行评分：用户 2026-12-19 要求跟 JJ 一样直接说「红优多少分 / 黑优多少分」，
      * 不再把胜率、定性词、约多几兵全塞在标题行里。深度和来源跟在后面，太长时先截尾巴。
      *
-     * 例：`红优31分　d18算分` / `黑优120分　d16真搜` / `红方 3 步杀　d20真搜`
+     * 例：`红优31分　d18算分` / `黑优120分　d16真搜` / `红优9999分·3步杀　d20算分`
      */
     fun panelLine(redCp: Int, mateRed: Int?, depth: Int, src: String): String {
-        val head = if (mateRed != null && mateRed != 0) {
-            if (mateRed > 0) "红方 " + mateRed + " 步杀" else "黑方 " + (-mateRed) + " 步杀"
-        } else {
-            advantageText(redCp)
-        }
+        val head = scoreLabel(redCp, mateRed)
         val meta = (if (depth > 0) "d" + depth else "") + src
         return if (meta.isEmpty()) head else head + "　" + meta
     }
