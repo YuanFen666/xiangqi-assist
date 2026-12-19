@@ -1632,3 +1632,25 @@ if (w > hh) {
 - **测试**：`engine/src/test/kotlin/xq/EvalTextTest.kt` 新增 5 组用例（普通分封顶、杀棋固定 ±9999 带步数、浮窗标题、自研杀棋分转换、Explain 文案）。本机 Gradle 离线缓存没有 `kotlin-test:2.0.21`，`:engine:test` 跑不起来；改用临时 Java 断言程序直接调编译后的类：`tools/tmp/EvalTextCheck.java` 全部通过（`红优9999分·1步杀`、`黑优9999分·3步杀`、`黑优9999分·1步杀　d22Pikafish`、`红优9999分·3步杀　d20算分`、`红优31分　d18算分`、自研杀棋「红优9999分·3步杀」/「黑优9999分·2步杀」、Explain「我方领先 9999 分（2 步内绝杀）」/「我方落后 9999 分（对方 1 步内绝杀）」）；`tools/tmp/EvalBusCheck.java` 直接调 `EvalBus.put` 验证了 `put(0,-1,22,"Pikafish")` → 标题「黑优9999分·1步杀　d22Pikafish」、字段 `redCp=-9999, mateRed=-1`、监听回调收到同样归一化值；`put(10005,null,18)` →「红优9999分　d18自研引擎」；`put(-12345,null,16)` →「黑优9999分　d16算分」；普通 `put(340,null,22)` →「红优340分　d22Pikafish」，`EVALBUS ALL PASS`。
 - **构建与装机**：`app/build.gradle.kts` versionCode 46 / versionName 0.3.43；`:app:assembleDebug --offline --no-daemon` BUILD SUCCESSFUL（25s），APK 73,097,150 B，SHA-256 `3ED31757ED2DD9FC1110CF80BE29219047EDD4EDC8301693E15DDB144AF43BEA`。`adb install -r` Success，手机 `dumpsys package com.xq.assist`：versionCode=46 / versionName=0.3.43 / lastUpdateTime 2026-12-19 14:26:24；重开无障碍后拉起主界面，截图确认浮窗仍在且显示「评分：—」正常。
 - **真机验证边界**：装机后手机停在 JJ 复盘画面，浮窗「算分」读该画面报「没找到棋盘」，随后手机界面变为 JJ「自由桌」菜单（可能用户正在操作），没有拿到本版本真机棋盘上绝杀/普通分的实时截图；上述归一化与文案已由直接调用编译产物验证。下次在棋局中看浮窗/主界面即可确认：普通分最多四位数，杀棋标题应为「红优9999分·N步杀」或「黑优9999分·N步杀」。
+
+## 4.19 2026-12-19 15:24（0.3.44）：修复「避长捉」误伤——对手长将时把应将当成我方追捉
+
+- **用户反馈（15:09）**：「被避长机制坑了，对面长将我，反而让我触发避长机制，导致我被吃了一个子」。日志 `tools/tmp/xq_now.log`（15:10 拉取）里 `长捉规避` 共两次：
+  - **15:02:56.769 第一次误判**：对手 c3b3 后盘面 `3ak1b2/4a4/4b4/p7p/2n1P4/P2R4P/1r7/1C2B4/4A4/3K1AB2 w`，红方；引擎 bestmove `b2c2`（炮八平七，d24 评9）。日志 `长捉规避：b2c2 会让我方追捉对方棋子并把局面走回出现过的局面，换一招`，重搜后仍改走 `b2a2`（炮八平九，预判命中 d24+避长捉）。这一步本身没直接丢子，但属于同类误报。
+  - **15:03:48.647 第二次误判（直接丢相）**：黑车 b3b0 将军，盘面 `3ak1b2/4a4/4b4/p7p/2n1P4/P7P/9/C2RB4/4A4/1r1K1AB2 w`；引擎 d24 评0 给 bestmove `d0d1`（帅六进一，主变「帅六进一→车2退3→帅六退一→车2进3」均势循环，正确应将）。日志 `长捉规避：d0d1 会让我方追捉对方棋子并把局面走回出现过的局面，换一招`，Pikafish 重搜仍给 `d0d1`，程序改走 `e2c0`（相五退七，d24+避长捉）。黑方随即 `b0c0` 车吃相，盘面变 `.../C2R5/4A4/2rK1AB2 w`，我方红相被吃，引擎评分从 0 跌到 -206（约两子），与用户反馈吻合。
+- **根因**：`engine/src/main/kotlin/xq/Repetition.kt` 旧 `chases(pos,mine)` 只要 `pos.attacked(sq,mine)` 为真就认为我方在捉对方某个非兵非帅棋子；`wouldPerpetualChase` 只检查「走后局面回到历史」且循环里每个我方走完后的局面 `chases` 都为真。它把**一直存在的静态攻击**当成追捉：红车 d7 本来就沿着 d 线瞄着黑士 d0，红帅应将、红炮平移都没有制造任何新的吃子威胁，却每步都被算作「捉」。同时它不区分谁在将军：第二次是黑车连续将军、红帅被迫应将，长将方是黑方，旧算法却把红方防守当成长捉并强迫变招。
+- **修法（`Repetition.kt`，`wouldPerpetualChase` 重写；`wouldPerpetualCheck` 与 `AutoDriver` 调用接口不变）**：
+  1. 新增 `captureTargets(pos,by,legal)`：枚举 [by] 方的吃子着法，只统计「攻击者和目标都不是帅/将/兵/卒、目标是对方棋子」的目标格；`legal=false` 用 `generateMoves` 只看攻击几何（被钉住也算），`legal=true` 用 `generateLegal` 确认吃完不被将军。`chases(pos,mine)` 保留为 `captureTargets(...,legal=true).isNotEmpty()` 的诊断查询，不再参与长捉判定。
+  2. 新增 `newChaseTargets(before,after,mine)`：走子前若 `before.inCheck(mine)`（我方正被将军，这一步是应将/逃帅）直接返回空，不算追捉；否则取 `走前几何威胁` 与 `走后几何威胁` 的差集，再与 `走后合法吃子目标` 求交集——只保留**本步新制造且真能兑现**的威胁，原本就存在的静态攻击、被钉住的假威胁都不算。
+  3. `wouldPerpetualChase` 额外要求：循环里历史上每个我方走完的局面，对应「我方上一步走前（对手刚走完，偏移奇数）→走后（偏移偶数）」都产生新捉子威胁；循环中我方每一步新捉的目标兵种要有交集（被追的子会逃到别的格，所以按兵种跟踪，不按格）；我方循环步数 ≥2。若循环里对手每一着走完我方都被将军（`oppMoves>0 && oppChecks==oppMoves`），直接判为对方长将、我方不是长捉。
+  4. 真长将 `wouldPerpetualCheck` 原逻辑保持：走后将军且循环里我方每步都在将军，仍会换招。
+- **离线验证**：新增 `engine/src/main/kotlin/xq/RepetitionCheck.kt`（纯 JVM 回归，不依赖 kotlin-test；本机离线缓存缺 `kotlin-test:2.0.21`，`:engine:test` 仍跑不起来，所以用与 `JjVerify` 同类的 main 校验器）。运行 `java -cp "engine/build/classes/kotlin/main;<kotlin-stdlib-2.0.21.jar>" xq.RepetitionCheck` 输出 7/7 通过、`REPETITION ALL PASS`：
+  - `PASS 真长捉-红车连续追黑马：实际=true 期望=true`（红车 i4→a4→c4→a4 连续追黑马 a6→c5→a6，每步都新产生对马的合法吃子威胁）
+  - `PASS 追马过程不将军：实际=false 期望=false`
+  - `PASS 静态攻击不算新捉子-b2c2：实际=false 期望=false`（15:02:56 原盘面、原着法；旧算法在同样历史下会报 true）
+  - `PASS 前提-红方正被黑车将军：实际=true 期望=true`
+  - `PASS 应将不算追捉-d0d1：实际=false 期望=false`（15:03:48 原盘面、原着法；旧算法会报 true）
+  - `PASS 真长将-红车连续将军：实际=true 期望=true`
+  - `PASS 长将步不按长捉算：实际=false 期望=false`
+- **构建与装机**：`app/build.gradle.kts` versionCode 47 / versionName 0.3.44；`:app:assembleDebug --offline --no-daemon` BUILD SUCCESSFUL（33s），APK 73,099,830 B，SHA-256 `0130C1579F1F79A409F983210DB6A0ECA161C371EE0CFD7DC5A7B1D56F02C625`。`adb install -r` Success，`dumpsys package com.xq.assist`：versionCode=47 / versionName=0.3.44 / lastUpdateTime 2026-12-19 15:23:35；重开无障碍后 `am start -n com.xq.assist/.MainActivity`，pid 3139 存活，Watchdog 日志正常，截图确认主界面与浮窗「帮我下/思3s/自动/算分/标定✓」正常显示。
+- **验证边界**：两次误判局面与原着法已用离线回归复现并证明修复；真机上没有复刻出同样的长将局面再打一局，实机只确认了 0.3.44 安装、启动和浮窗正常。下次对局中遇到对手连续将军，应看到引擎正常走应将（如帅六进一），不再出现 `长捉规避` 改走垫子送吃。
