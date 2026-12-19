@@ -157,14 +157,15 @@ object Adviser {
             gc.pos.side = pos.side
             val grid = shot.grid
             LogFile.w(TAG, "开始算招，我方=${if (mine == Pc.RED) "红" else "黑"}（算完会替你走这一手）")
-            gc.compute(AppCore.scope, playInternally = false) { h ->
-                if (gen == askGen) afterCompute(c, gen, grid, finalFen, h)
+            gc.compute(AppCore.scope, playInternally = false) { pick ->
+                if (gen == askGen) afterCompute(c, gen, grid, finalFen, pick)
             }
         }
     }
 
     /** 引擎算完：校验着法合法后，用无障碍点棋盘起点和落点，只走这一手 */
-    private fun afterCompute(c: Context, gen: Int, grid: xq.vision.BoardGrid, fen: String, h: Reason.Hint?) {
+    private fun afterCompute(c: Context, gen: Int, grid: xq.vision.BoardGrid, fen: String, pick: EnginePick) {
+        val h = pick.hint
         if (h == null || h.move == 0) {
             busy = false
             LogFile.w(TAG, "没算出着法，不动棋子")
@@ -201,7 +202,11 @@ object Adviser {
         val expected = after.toFen().substringBefore(' ')
         val base = fen.substringBefore(' ')
         busyAt = System.currentTimeMillis()
-        LogFile.w(TAG, "代走一步：${h.chinese} ${h.ucci} 起点=$from 落点=$to 深度=${h.depth} 评分=${h.scoreText}")
+        LogFile.w(
+            TAG,
+            "代走一步：${h.chinese} ${h.ucci} 起点=$from 落点=$to 深度=${h.depth} 评分=${h.scoreText} " +
+                "来源=${pick.source} 红方视角=${pick.redCp} 杀=${pick.mateRed}"
+        )
         HintBus.plain("正在落子：${h.chinese}…")
         AutoPlayer.playMoveNow(grid, from, to) { sent ->
             if (gen != askGen) return@playMoveNow

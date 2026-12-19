@@ -31,13 +31,16 @@ object Explain {
         val cp = info.scoreCp ?: return "评估未知"
         val pawn = cp / 100.0
         val abs = kotlin.math.abs(pawn)
-        val verb = if (pawn >= 0) "我方领先" else "我方落后"
-        return when {
-            abs >= 8 -> "$verb ${"%.1f".format(abs)} 分（大势已定）"
-            abs >= 3 -> "$verb ${"%.1f".format(abs)} 分（明显优势）"
-            abs >= 1 -> "$verb ${"%.1f".format(abs)} 分（略占上风）"
-            else -> "双方均势（${"%.1f".format(abs)} 分内）"
+        val lead = cp >= 0
+        if (abs < 1) return "双方均势（差距 ${"%.1f".format(abs)} 分内）"
+        // 以前落后时也拼「明显优势/略占上风」，会出现「我方落后 4.2 分（明显优势）」这种自相矛盾的话
+        val verb = if (lead) "我方领先" else "我方落后"
+        val tier = when {
+            abs >= 8 -> if (lead) "胜势已定" else "大势已去"
+            abs >= 3 -> if (lead) "优势明显" else "劣势明显"
+            else -> if (lead) "略占上风" else "略处下风"
         }
+        return "$verb ${"%.1f".format(abs)} 分（$tier）"
     }
 
     /** 主变翻成中文着法，例如 ["红 车六进七", "黑 将5平4", "红 炮八进五"] */

@@ -115,6 +115,15 @@ data class EvalInfo(
 /** 胜率 / 定性词 / 分数换算统一走 [xq.EvalText] —— 全工程只此一处实现，别再在这里抄一份 */
 private fun winRate(redCp: Int): Double = xq.EvalText.winRate(redCp)
 
+/** 一次引擎计算的完整结果：界面提示 + 红方视角评分 + 来源（Pikafish / 自研引擎） */
+data class EnginePick(
+    val hint: Reason.Hint?,
+    val redCp: Int,
+    val mateRed: Int?,
+    val depth: Int,
+    val source: String
+)
+
 class GameController {
     var pos by mutableStateOf(Position())
     var hint by mutableStateOf<Reason.Hint?>(null)
@@ -281,40 +290,63 @@ class GameController {
     fun compute(
         scope: CoroutineScope,
         playInternally: Boolean = true,
-        onDone: ((Reason.Hint?) -> Unit)? = null
+        onDone: ((EnginePick) -> Unit)? = null
     ) {
         val ctx = appCtx
         if (thinking) {
-            onDone?.invoke(null)
+            onDone?.invoke(EnginePick(null, 0, null, 0, ""))
             return
         }
         val snapshot = pos.clone()
+        val snapshotSide = snapshot.side
         thinking = true
         scope.launch {
-            val h = withContext(Dispatchers.Default) {
+            val pick = withContext(Dispatchers.Default) {
                 val fen = snapshot.toFen()
                 // 先用 Pikafish（真·最优解），拿不到再退回自研引擎
                 val pik = if (ctx != null) PikafishHost.analyze(ctx, fen, thinkMs.toLong()) else null
                 val byPik = if (pik != null) Explain.toHint(fen, pik) else null
-                byPik ?: run {
+                val pk = pik
+                if (byPik != null && pk != null) {
+                    val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
+                    EnginePick(
+                        hint = byPik,
+                        redCp = (pk.scoreCp ?: 0) * sgn,
+                        mateRed = pk.mateIn?.let { it * sgn },
+                        depth = pk.depth,
+                        source = "Pikafish"
+                    )
+                } else {
                     val eng = Engine(snapshot, ttBits = 16)
                     val r = eng.think(64, thinkMs.toLong())
-                    Reason.explain(snapshot, r)
+                    val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
+                    EnginePick(
+                        hint = Reason.explain(snapshot, r),
+                        redCp = r.score * sgn,
+                        mateRed = if (r.isMate) r.mateInMoves * sgn else null,
+                        depth = r.depth,
+                        source = "自研引擎"
+                    )
                 }
             }
+            val h = pick.hint
             hint = h
             thinking = false
-            HintBus.publish(h)
+            if (h != null) HintBus.publish(h)
+            // 「帮我下」算的这一步顺便把评分写到浮窗标题：红优/黑优多少分、深度、来源一目了然
+            if (!playInternally && h != null) {
+                EvalBus.put(pick.redCp, pick.mateRed, pick.depth, pick.source)
+            }
             if (playInternally && auto && AutoPlayer.available && CaptureService.lastGrid != null) {
                 val g = CaptureService.lastGrid!!
-                if (h.ucci.length >= 4) {
+                if (h != null && h.ucci.length >= 4) {
                     val from = (9 - (h.ucci[1] - '0')) * 9 + (h.ucci[0] - 'a')
                     val to = (9 - (h.ucci[3] - '0')) * 9 + (h.ucci[2] - 'a')
                     AutoPlayer.toggle(true)
                     AutoPlayer.playMove(g, from, to) { ok -> if (!ok) message = "自动落子失败（检查无障碍权限）" }
                 }
             }
-            onDone?.invoke(h)
+            onDone?.invoke(pick)
         }
     }
 }
