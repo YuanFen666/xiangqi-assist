@@ -46,6 +46,7 @@ object LogExport {
             try {
                 sb.append("标定: hasCorners=").append(JjVision.hasCorners())
                     .append(" flipped=").append(JjVision.flipped())
+                    .append(" corners=").append(JjVision.corners()?.joinToString(",") ?: "")
                     .append(" ").append(Calib.status(c)).append('\n')
             } catch (t: Throwable) {
                 sb.append("标定: 读取失败 ").append(t).append('\n')
@@ -70,21 +71,41 @@ object LogExport {
     }
 
     /**
-     * 每局诊断包：报告文本 + 最近 8 张失败帧 + 最近 4 张原始抓屏诊断帧，压成一个 zip。
+     * 诊断包：报告文本 + 本机学习模板 + 标定元数据 + 最近 8 张失败帧 + 最近 4 张原始抓屏诊断帧。
      * 报告本身只带日志尾部 1.2MB，避免整包过大；原始帧按修改时间取最新。
      */
     fun buildBundle(ctx: Context): File? {
         return try {
             val c = ctx.applicationContext
-            val report = build(c) ?: return null
             val dir = File(c.cacheDir, "updates").apply { mkdirs() }
             dir.listFiles { f -> f.name.startsWith("xq-diag-") && f.name.endsWith(".zip") }?.forEach { it.delete() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val out = File(dir, "xq-diag-$stamp.zip")
-            // 注意：AutoReader 把失败帧/原始诊断帧写在 filesDir（内部私有目录）下，
-            // 不是 getExternalFilesDir。之前这里用外部目录，真机点导出只打进 report.txt，
-            // 一张帧都没有；2026-12-22 真机实测抓包后改为 filesDir。
+            if (!writeBundle(c, out)) { out.delete(); null } else out
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "buildBundle 失败：$t")
+            null
+        }
+    }
+
+    /**
+     * 把一局的离线复算材料压成 zip。帧/Templates 都在 filesDir（内部私有目录），
+     * 报告在 cacheDir；所有元数据都在 zip 内写齐，单靠导出的这条文件就能复算。
+     */
+    private fun writeBundle(c: Context, out: File): Boolean {
+        return try {
+            val report = build(c) ?: return false
             val base = c.filesDir
+            val corners = JjVision.corners()?.joinToString(",") ?: ""
+            val meta = buildString {
+                append("format=1\n")
+                append("version=").append(UpdateChecker.currentVersion(c)).append(" (").append(versionCode(c)).append(")\n")
+                append("exportedAt=").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())).append('\n')
+                append("hasCorners=").append(JjVision.hasCorners()).append('\n')
+                append("flipped=").append(JjVision.flipped()).append('\n')
+                append("corners=").append(corners).append('\n')
+                append("calib=").append(Calib.status(c)).append('\n')
+            }
             java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
                 fun add(name: String, f: File) {
                     if (!f.isFile) return
@@ -92,16 +113,68 @@ object LogExport {
                     f.inputStream().use { it.copyTo(z) }
                     z.closeEntry()
                 }
+                fun addText(name: String, text: String) {
+                    z.putNextEntry(java.util.zip.ZipEntry(name))
+                    z.write(text.toByteArray(Charsets.UTF_8))
+                    z.closeEntry()
+                }
                 add("report.txt", report)
+                addText("calibration.txt", meta)
+                addText(
+                    "manifest.txt",
+                    "象棋助手诊断包 format=1\n" +
+                        "report.txt：版本/设备/标定与最近日志\n" +
+                        "calibration.txt：本次导出时的四角（TL,TR,BR,BL 屏幕像素）与翻转/我方颜色\n" +
+                        "config/jj_templates.bin：本机学习模板（若存在；离线复算请加载）\n" +
+                        "jj_raw_diag/：原始抓屏帧（无损 PNG，最多 4 张）\n" +
+                        "jj_fail_frames/：识别失败帧（最多 8 张）\n" +
+                        "离线复算见 tools/verify/README.md；复算时必须加载本包模板并带入 calibration.txt 的四角，不依赖临时目录\n"
+                )
+                // 学习模板决定同一帧的分类结果，必须随诊断包走，不能只留在开发机 tools/tmp。
+                add("config/jj_templates.bin", File(base, "jj_templates.bin"))
                 val groups = listOf("jj_fail_frames" to 8, "jj_raw_diag" to 4)
                 for ((dn, keep) in groups) {
                     val d = File(base, dn)
-                    d.listFiles()?.sortedByDescending { it.lastModified() }?.take(keep)?.forEach { add("$dn/${it.name}", it) }
+                    d.listFiles()?.filter { it.isFile && it.name.endsWith(".png") }?.sortedByDescending { it.lastModified() }
+                        ?.take(keep)?.forEach { add("$dn/${it.name}", it) }
                 }
             }
+            true
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "writeBundle 失败：$t")
+            false
+        }
+    }
+
+    /**
+     * 每局结束自动归档，最近 5 局。写盘在后台线程做，不阻塞对局收尾主线程；
+     * 先等 700ms 让异步日志队列把「本局结束/自动已关」落盘，再组装 zip。
+     */
+    fun archiveGameAsync(ctx: Context) {
+        val app = ctx.applicationContext
+        Thread({
+            try {
+                Thread.sleep(700L)
+                archiveGame(app)
+            } catch (t: Throwable) {
+                LogFile.w(TAG, "每局归档失败：$t")
+            }
+        }, "xq-game-archive").apply { isDaemon = true }.start()
+    }
+
+    fun archiveGame(ctx: Context): File? {
+        return try {
+            val c = ctx.applicationContext
+            val dir = File(c.getExternalFilesDir(null) ?: c.filesDir, "diag_games").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val out = File(dir, "xq-game-$stamp.zip")
+            if (!writeBundle(c, out)) { out.delete(); return null }
+            dir.listFiles { f -> f.name.startsWith("xq-game-") && f.name.endsWith(".zip") }
+                ?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
+            LogFile.w(TAG, "本局诊断包已归档：${out.name} ${out.length()} 字节（${dir.absolutePath}）")
             out
         } catch (t: Throwable) {
-            LogFile.w(TAG, "buildBundle 失败：$t")
+            LogFile.w(TAG, "archiveGame 失败：$t")
             null
         }
     }
@@ -121,7 +194,7 @@ object LogExport {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "象棋助手诊断包 " + UpdateChecker.currentVersion(c))
-                putExtra(Intent.EXTRA_TEXT, "象棋助手诊断包 ${f.name}（${f.length()} 字节）：含日志报告、最近失败帧与原始抓屏诊断帧，请用文件方式保存/发送。")
+                putExtra(Intent.EXTRA_TEXT, "象棋助手诊断包 ${f.name}（${f.length()} 字节）：含日志报告、四角标定/学习模板与失败帧/原始诊断帧，请用文件方式保存/发送。")
                 clipData = ClipData.newUri(c.contentResolver, "xq-log", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }

@@ -225,11 +225,10 @@ class AutoTapService : AccessibilityService() {
             }
         } catch (e: Throwable) {}
         if (roots.isEmpty()) return false
-        // 2026-12-08 23:41 真机取证（fail-1796743844036.png）：ColorOS 这个按钮在倒计时期间
-        // 文案是「保持开启 (4)」，倒计时走完才变成「保持开启」。原来用 `wanted.contains(label)`
-        // 精确匹配，倒计时那 4 秒里一次都找不到，而倒计时期间点它也没用 —— 于是提示窗
-        // 整轮都盖在棋盘上（v13 phone1 帧3/帧4 连续超时）。改成包含匹配，
-        // 250ms 的轮询会一直点，点到倒计时结束真正生效为止。
+        // 2026-12-08 真机取证：ColorOS 按钮在倒计时期间文案是「保持开启 (4)」，用包含匹配才找得到。
+        // 2026-12-22 22:08 用 uiautomator 核对：倒计时中的按钮 bounds=[140,2304][1100,2478]，
+        // 但 enabled="false"；倒计时走完才 enabled="true"。此前不看 enabled 就 dispatchGesture，
+        // 白点在禁用按钮上不算确认，ColorOS 随后仍会关闭无障碍。必须等节点真正可用再点。
         val wanted = listOf("保持开启", "Keep enabled")
         for (rootNode in roots) {
             val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
@@ -248,7 +247,7 @@ class AutoTapService : AccessibilityService() {
                     val dm = resources.displayMetrics
                     val onScreen = r.width() > 0 && r.height() > 0 &&
                         r.centerX() in 0..dm.widthPixels && r.centerY() in 0..dm.heightPixels
-                    if (onScreen) {
+                    if (onScreen && n.isEnabled) {
                         dispatchTap(r.centerX().toFloat(), r.centerY().toFloat())
                         LogFile.w("AutoTap", "按坐标点「保持开启」 ${r.centerX()},${r.centerY()}")
                         return true

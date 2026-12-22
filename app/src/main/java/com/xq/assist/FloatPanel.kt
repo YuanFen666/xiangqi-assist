@@ -1462,6 +1462,8 @@ object Calib {
         card.addView(btn("手动标定（取 4 点）") { startPick(c) })
         card.addView(btn("清除标定") { clear(c) })
         card.addView(btn("导出诊断包") { LogExport.share(c) })
+        // 局中也能先留一份现场；正常收尾时仍会自动归档并滚动保留最近 5 局。
+        card.addView(btn("归档本局诊断包") { LogExport.archiveGameAsync(c) })
         card.addView(btn("取消") { notifyChanged() })
         val cw = (c.resources.displayMetrics.widthPixels - dp(32)).coerceAtMost(dp(320)).coerceAtLeast(dp(200))
         val root = FrameLayout(c).apply {

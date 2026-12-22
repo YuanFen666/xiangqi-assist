@@ -532,6 +532,15 @@ fun App() {
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
                 Text(
+                    "归档",
+                    color = Link,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
+                    modifier = Modifier
+                        .clickable { LogExport.archiveGameAsync(ctx) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Text(
                     "更新",
                     color = Link,
                     fontSize = 12.sp,

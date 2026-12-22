@@ -413,6 +413,13 @@ private fun syncManualBase(fen: String) {
             return
         }
         ctxRef = ctx.applicationContext
+        // 启动前读一次最新电池状态，别沿用上一轮最多 5 秒前的缓存。
+        PowerGuard.invalidate()
+        PowerGuard.blockReason(ctx.applicationContext)?.let { why ->
+            status("省电保护：$why")
+            HintBus.plain(why)
+            return
+        }
         AutoReader.resetCache()
         AutoReader.loadSkin(ctx)
         ThinkTuning.load(ctx)
@@ -1603,6 +1610,7 @@ private fun syncManualBase(fen: String) {
         stop()
         status("本局结束，已停自动。自己开下一局后再点「自动」")
         HintBus.plain("本局结束，已停自动")
+        ctxRef?.let { LogExport.archiveGameAsync(it) }
     }
 
     private fun rematch() {
