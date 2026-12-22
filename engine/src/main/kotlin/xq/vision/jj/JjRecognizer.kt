@@ -43,6 +43,9 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
     // 调试/内部状态
     var lastRefined = 0
     var lastRecentered = 0
+    /** 每格黑车复核结论（诊断用）：为什么保留/改成车 */
+    var lastDarkDiag: Array<String?> = arrayOfNulls(90)
+        private set
     /** 黑子内圈亮面复核结果：该格重采样后是否明确匹配到车模板。只改最终兵/卒代码，不回写原始样本。 */
     private val faceRook = BooleanArray(90)
     var lastPts: FloatArray? = null
@@ -64,6 +67,10 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
     /** 内置模板（从 JjTemplates 来），本机学到的模板只追加不改它 */
     private val builtinTemplates: LinkedHashMap<String, List<JjTpl>>
     private var learnedTplCount = 0
+    // 只有从磁盘读回过本机学习模板（真机标定/学习过开局）才放开 0~2 行的内圈改判。
+    // JjVerify 的旧七图是现场 learnBoard 后立刻分类，learnedTplCount 也会 >0，但它们
+    // 是卡通/合成棋子，内圈复核误报多；用「是否持久化模板」区分真机与旧离线样本。
+    private var persistedLearned = false
 
     init {
         val pw = JjTemplates.PW
@@ -202,6 +209,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             if (groups.isEmpty()) return 0
             learnedGroups = groups
             applyLearned(groups)
+            persistedLearned = true
             learnedGroups.values.sumOf { it.size }
         } catch (_: Throwable) {
             0
@@ -484,6 +492,7 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
     /** 全盘采样，返回 90 个格子的特征 */
     fun sampleAll(px: IntArray, w: Int, h: Int, wantPatch: Boolean): Array<JjSample> {
         java.util.Arrays.fill(faceRook, false)
+        java.util.Arrays.fill(lastDarkDiag, null)
         lastRecentered = 0
         val pts = gridPoints()
         val cellD = cellSizeD(pts)
@@ -542,20 +551,22 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             if (s0.darkInkRD() < 0.08 || s0.redInkRD() > 0.03) continue
             val m0 = matchCell(s0)
             if (m0.key != "14" && m0.key != "7") continue      // 首猜是兵/卒
-            if (m0.score >= 0.62) continue                      // 高置信兵/卒不动
+            if (m0.score >= 0.62) { lastDarkDiag[sq] = "hi:${m0.key}:${m0.score}"; continue } // 高置信兵/卒不动
             val cx0 = pts[sq * 2].toDouble(); val cy0 = pts[sq * 2 + 1].toDouble()
-            val ctr = JjAutoGrid.pieceCenter(px, w, h, cx0, cy0, cellD, true) ?: continue
+            val ctr0 = JjAutoGrid.pieceCenter(px, w, h, cx0, cy0, cellD, true)
+            if (ctr0 == null) { lastDarkDiag[sq] = "noCtr:${m0.key}:${m0.score}"; continue }
+            val ctr = ctr0
             val ddx = ctr[0] - cx0; val ddy = ctr[1] - cy0
-            if (abs(ddx) < 1.0 && abs(ddy) < 1.0) continue       // 字面中心没偏，不折腾
-            if (abs(ddx) > 0.5 * cellD || abs(ddy) > 0.5 * cellD) continue
+            if (abs(ddx) < 1.0 && abs(ddy) < 1.0) { lastDarkDiag[sq] = "noShift:${m0.key}:${m0.score}"; continue }       // 字面中心没偏，不折腾
+            if (abs(ddx) > 0.5 * cellD || abs(ddy) > 0.5 * cellD) { lastDarkDiag[sq] = "far:${m0.key}:${m0.score}:$ddx:$ddy"; continue }
             // 真机黑车的内圈中心几乎正对格心竖轴（|ddx| 0.1~1.1px，只有竖直方向偏上 5~6px）；
             // 旧皮肤 2D 棋子的「卒」被棋子中心检测拉到旁边笔画后 |ddx| 达 4.8~6.2px，
             // 复核会误命中车模板。用横向偏移 2.5px 把两类分开，避免把真卒改成车。
-            if (abs(ddx) > 2.5) continue
+            if (abs(ddx) > 2.5) { lastDarkDiag[sq] = "ddx:${m0.key}:${m0.score}:$ddx:$ddy"; continue }
             val alt = sampleCellD(px, w, h, ctr[0], ctr[1], radiusD, true, gainD)
-            if (alt.darkInkRD() < 0.08 || alt.redInkRD() > 0.03) continue
+            if (alt.darkInkRD() < 0.08 || alt.redInkRD() > 0.03) { lastDarkDiag[sq] = "altInk:${m0.key}:${m0.score}:$ddx:$ddy"; continue }
             val m1 = matchCell(alt)
-            if (m1.key != "5" && m1.key != "12") continue       // 复核后必须明确是车
+            if (m1.key != "5" && m1.key != "12") { lastDarkDiag[sq] = "m1:${m0.key}:${m0.score}:$ddx:$ddy:${m1.key}:${m1.score}"; continue }       // 复核后必须明确是车
             val alts1 = m1.alts ?: continue
             var second = 0.0
             // 红车(5)和黑车(12)字面都是「車」，黑车字面在暖光下常同时命中红车模板；
@@ -566,12 +577,13 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
                 if (a.score > second) second = a.score.toDouble()
             }
             val ms = m1.score.toDouble()
-            if (ms < 0.40) continue
+            if (ms < 0.40) { lastDarkDiag[sq] = "low:${m0.key}:${m0.score}:$ddx:$ddy:${m1.key}:${ms}"; continue }
             // 2026-12-19 第二局真机原始帧：黑车退到第 5 行、内圈复核后车 0.4344 / 最佳非车 0.3952，
             // 分差 0.0392，被旧的 0.05 门槛挡掉，结果仍当卒且判成非法兵位，连续重读 9 次后自停。
             // 真车帧的分差分布：0.0392~0.0843；动画残影帧只有 0.0082。门槛取 0.03 留出区分余量。
-            if (ms - second < 0.03) continue                    // 至少领先最佳非车模板 0.03
+            if (ms - second < 0.03) { lastDarkDiag[sq] = "margin:${m0.key}:${m0.score}:$ddx:$ddy:${m1.key}:${ms}:$second"; continue }                    // 至少领先最佳非车模板 0.03
             faceRook[sq] = true
+            lastDarkDiag[sq] = "ok:${m0.key}:${m0.score}:$ddx:$ddy:${m1.key}:${ms}:$second"
         }
     }
 
@@ -1180,7 +1192,10 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
             val r = matchCell(s)
             conf[sq] = r.score.toFloat()
             val strongInk = (inkR >= max(0.18, inkTh * 1.5))
-            if (r.score < 0.10 && !strongInk) {
+            // 零/极低置信的模板匹配不能因为「墨迹多」就当成棋子：高亮/光晕/动画残影的
+            // 空格会得到 score=0.000、alts 只有 E 的结果，旧逻辑放行后凭空造出红车等幻影子。
+            // 只对加载了持久化本机模板的真机启用；旧七图金标准是内置卡通模板，保留原行为。
+            if (r.score < 0.10 && (!strongInk || persistedLearned)) {
                 grid[sq] = 0
                 codes[sq] = 0
                 tplFail++
@@ -1321,15 +1336,18 @@ class JjRecognizer(corners: FloatArray, enableLowConfRefine: Boolean = true) {
 
         // ---- 黑车被认成黑卒的复核修正 ----
         // 黑子最外层木色倒角把字面采样拖低约 5px，黑「車」在低置信时会输给卒模板。
-        // 只修最终判成黑卒(code14)的格子。FEN 固定红在下、黑在上，黑卒从第 3 行出发、
-        // 过河后一路向下走到第 9 行，所以合法位置是第 3~9 行；0~2 行才不可能是黑卒。
-        // 2026-12-19 真机原始帧实测：黑车被误读成卒的格子全在第 7 行（r7c7/r7c8），
-        // 旧条件 `row > 6` 恰好把它们全部跳过，导致 faceRook 已判定为车却不改判。
+        // 只修最终判成黑卒(code14)且内圈亮面复核明确指向车的格子（faceRook）。
+        // 2026-12-19 真机实测黑车误读全在第 7 行，旧条件 `row > 6` 把它们全部跳过；
+        // 2026-12-22 真机实测执黑（flipped）时内部 r2c5 被误读成卒，输出翻成 r7c3，
+        // 当时补的 `row < 3` 又把它跳过（诊断 face=ok 却仍保留 code14）。真机已有
+        // 本机学习模板时，0~2 行同样必须改判；只有纯内置模板的旧离线样本保留原行为，
+        // 因为那批卡通/合成棋子在内圈复核上本来就有误报（改判后兵种数量超限）。
+        // 2026-12-19 的 `row > 6` 旧限制已废弃：真机黑车可能落在任意行。
         // 不改 out 样本本身：样本数值、置信度、超编修复的输入全部保持原样，避免连带把别的格子修坏。
         var recentered = 0
         for (sq in 0 until 90) {
             if (codes[sq] != 14 || !faceRook[sq]) continue
-            if (sq / 9 < 3) continue
+            if (sq / 9 < 3 && !persistedLearned) continue
             codes[sq] = 12
             grid[sq] = 2
             repairedSquares.add(sq)

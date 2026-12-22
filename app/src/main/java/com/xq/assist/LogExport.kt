@@ -69,31 +69,65 @@ object LogExport {
         }
     }
 
+    /**
+     * 每局诊断包：报告文本 + 最近 8 张失败帧 + 最近 4 张原始抓屏诊断帧，压成一个 zip。
+     * 报告本身只带日志尾部 1.2MB，避免整包过大；原始帧按修改时间取最新。
+     */
+    fun buildBundle(ctx: Context): File? {
+        return try {
+            val c = ctx.applicationContext
+            val report = build(c) ?: return null
+            val dir = File(c.cacheDir, "updates").apply { mkdirs() }
+            dir.listFiles { f -> f.name.startsWith("xq-diag-") && f.name.endsWith(".zip") }?.forEach { it.delete() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val out = File(dir, "xq-diag-$stamp.zip")
+            val base = c.getExternalFilesDir(null)
+            java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
+                fun add(name: String, f: File) {
+                    if (!f.isFile) return
+                    z.putNextEntry(java.util.zip.ZipEntry(name))
+                    f.inputStream().use { it.copyTo(z) }
+                    z.closeEntry()
+                }
+                add("report.txt", report)
+                val groups = listOf("jj_fail_frames" to 8, "jj_raw_diag" to 4)
+                for ((dn, keep) in groups) {
+                    val d = File(base, dn)
+                    d.listFiles()?.sortedByDescending { it.lastModified() }?.take(keep)?.forEach { add("$dn/${it.name}", it) }
+                }
+            }
+            out
+        } catch (t: Throwable) {
+            LogFile.w(TAG, "buildBundle 失败：$t")
+            null
+        }
+    }
+
     /** 拉起系统分享面板。正文同时塞进 EXTRA_TEXT（有的接收方只读文本，拿不到文件附件），并另存一份到「下载」目录。 */
     fun share(ctx: Context) {
         val c = ctx.applicationContext
-        val f = build(c)
+        val f = buildBundle(c)
         if (f == null) {
             Toast.makeText(c, "导出失败：读不到日志", Toast.LENGTH_LONG).show()
             return
         }
-        val saved = saveToDownloads(c, f)
+        val saved = saveToDownloads(c, f, "application/zip")
         try {
             val uri = FileProvider.getUriForFile(c, "${c.packageName}.updates", f)
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
+                type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "象棋助手日志 " + UpdateChecker.currentVersion(c))
-                putExtra(Intent.EXTRA_TEXT, shareText(f))
+                putExtra(Intent.EXTRA_SUBJECT, "象棋助手诊断包 " + UpdateChecker.currentVersion(c))
+                putExtra(Intent.EXTRA_TEXT, "象棋助手诊断包 ${f.name}（${f.length()} 字节）：含日志报告、最近失败帧与原始抓屏诊断帧，请用文件方式保存/发送。")
                 clipData = ClipData.newUri(c.contentResolver, "xq-log", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(send, "导出日志").apply {
+            val chooser = Intent.createChooser(send, "导出诊断包").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             c.startActivity(chooser)
-            LogFile.w(TAG, "导出日志：${f.name} ${f.length()} 字节" + (if (saved != null) "，已存 $saved" else ""))
-            if (saved != null) Toast.makeText(c, "日志已存到 $saved（分享文本里也带了一份）", Toast.LENGTH_LONG).show()
+            LogFile.w(TAG, "导出诊断包：${f.name} ${f.length()} 字节" + (if (saved != null) "，已存 $saved" else ""))
+            if (saved != null) Toast.makeText(c, "诊断包已存到 $saved", Toast.LENGTH_LONG).show()
         } catch (t: Throwable) {
             LogFile.w(TAG, "分享失败：$t")
             Toast.makeText(c, "导出失败：" + t.message, Toast.LENGTH_LONG).show()
@@ -112,12 +146,12 @@ object LogExport {
     }
 
     /** 另存一份到公共「下载」目录（Android 10+ 走 MediaStore，不需要存储权限）；失败返回 null。 */
-    private fun saveToDownloads(ctx: Context, f: File): String? {
+    private fun saveToDownloads(ctx: Context, f: File, mime: String): String? {
         if (Build.VERSION.SDK_INT < 29) return null
         return try {
             val cv = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
                 put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
             }

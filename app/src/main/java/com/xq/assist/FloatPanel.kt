@@ -1436,7 +1436,7 @@ object Calib {
         card.addView(btn("自动定位棋盘（按当前画面）") { autoCalibrate(c, false) })
         card.addView(btn("手动标定（取 4 点）") { startPick(c) })
         card.addView(btn("清除标定") { clear(c) })
-        card.addView(btn("导出日志") { LogExport.share(c) })
+        card.addView(btn("导出诊断包") { LogExport.share(c) })
         card.addView(btn("取消") { notifyChanged() })
         val cw = (c.resources.displayMetrics.widthPixels - dp(32)).coerceAtMost(dp(320)).coerceAtLeast(dp(200))
         val root = FrameLayout(c).apply {

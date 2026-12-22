@@ -39,6 +39,8 @@ object AutoReader {
 
     private var appCtx: Context? = null
     private var dumpDir: java.io.File? = null
+    private var rawDiagDir: java.io.File? = null
+    @Volatile private var lastRawDiagAt = 0L
     private var lastReadMs: Long = 0L
 
     private val recExec = Executors.newSingleThreadExecutor { r ->
@@ -102,6 +104,7 @@ object AutoReader {
     fun loadSkin(ctx: Context) {
         appCtx = ctx.applicationContext ?: ctx
         dumpDir = java.io.File(appCtx!!.filesDir, "jj_fail_frames")
+        rawDiagDir = java.io.File(appCtx!!.filesDir, "jj_raw_diag")
         JjVision.attach(appCtx!!)
     }
 
@@ -189,6 +192,42 @@ object AutoReader {
         }
         val mean = if (n > 0) sum / n else 0
         return max < 8 || (mean < 6 && max < 20)
+    }
+
+    /**
+     * 无损原始诊断帧：黑卒格复核结论可疑时，把 AutoTap 拿到的原始像素存 PNG（不降采样、不 JPEG）。
+     * 用于离线逐像素复现「黑车被认成黑卒」。8 秒最多一张、后台线程、只留最近 12 张。
+     */
+    private fun dumpRawDiag(px: IntArray, w: Int, h: Int, why: String) {
+        val dir = rawDiagDir ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastRawDiagAt < 8000L) return
+        if (!dumpBusy.compareAndSet(false, true)) return
+        lastRawDiagAt = now
+        try {
+            dumpExec.execute {
+                try {
+                    dir.mkdirs()
+                    val files = (dir.listFiles() ?: emptyArray()).filter { it.name.endsWith(".png") }.sortedBy { it.lastModified() }
+                    var keep = files.size
+                    for (f0 in files) {
+                        if (keep < 12) break
+                        if (f0.delete()) keep-- else break
+                    }
+                    val full = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                    val f = java.io.File(dir, "raw-$now.png")
+                    java.io.FileOutputStream(f).use { out -> full.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                    full.recycle()
+                    LogFile.w(TAG, "原始诊断帧已存 ${f.name} 原因=$why")
+                } catch (e: Throwable) {
+                    android.util.Log.w(TAG, "dumpRawDiag failed: ${e.message}")
+                } finally {
+                    dumpBusy.set(false)
+                }
+            }
+        } catch (_: Throwable) {
+            dumpBusy.set(false)
+        }
     }
 
     private fun retryGap(attempt: Int): Long = BLACK_GAP_MS shl attempt.coerceIn(0, 2)
@@ -343,11 +382,13 @@ object AutoReader {
                         var shot: Shot? = null
                         var detail = "没找到棋盘"
                         var dbg = ""
+                        var diag = ""
                         try {
                             val res = JjVision.read(appCtx, px, w, hh, false)
                             val fen = res.engineFen
                             val sf = res.fen
                             dbg = res.dbg
+                            diag = res.diag
                             // 非法帧的 engineFen 只在引擎判非法时才会被填写（见 JjEngine.process），
                             // 所以「有 engineFen 但不是 recognized」= 可交给上层试修复的候选盘面。
                             if ((res.recognized || (allowProvisional && !res.recognized)) && fen.isNotBlank()) {
@@ -375,6 +416,16 @@ object AutoReader {
                         if (dbg.isNotEmpty()) {
                             try { LogFile.w(TAG, "识别诊断($detail) $dbg") } catch (_: Throwable) {}
                         }
+                        // 只在复核结果可疑或这一帧本身没读稳时落日志：正常对局里每个黑卒每帧都打一遍
+                        // 会把日志刷爆（实测 2 分钟 80 多行）。face=ok 却仍是卒，说明内圈已指向车但
+                        // 改判没生效，是最关键的诊断样本，必须留日志并抓原始帧。
+                        val suspect = diag.contains("face=margin:") || diag.contains("face=low:") || diag.contains("face=m1:") ||
+                            diag.contains("face=noCtr:") || diag.contains("face=noShift:") || diag.contains("face=altInk:") ||
+                            diag.contains("face=far:") || diag.contains("face=ddx:") || diag.contains("face=ok:") ||
+                            diag.contains("recenter=1")
+                        if (diag.isNotEmpty() && (suspect || detail != "ok")) {
+                            try { LogFile.w(TAG, "卒位复核($detail) $diag") } catch (_: Throwable) {}
+                        }
                         val elapsed = System.currentTimeMillis() - readStart
                         h.post {
                             if (finished) return@post
@@ -384,6 +435,7 @@ object AutoReader {
                             }
                             lastPx = px; lastW = w; lastH = hh
                             if (shot == null || dbg.isNotEmpty()) dumpFailFrame(px, w, hh, if (dbg.isNotEmpty()) "$detail/非法码" else detail)
+                            if (suspect) dumpRawDiag(px, w, hh, "可疑卒位")
                             finish(shot, detail)
                         }
                     }

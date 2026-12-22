@@ -40,6 +40,8 @@ class JjProcess {
     var sideToMove: String = ""
     /** 非法帧诊断（识别器原始编码/置信度/候选排名），只给日志用，正常帧为空 */
     var dbg: String = ""
+    /** 常规帧的卒/车复核诊断（只给日志用，不参与识别结果） */
+    var diag: String = ""
 }
 
 /**
@@ -304,6 +306,26 @@ class JjEngine {
                 cls = rec.classify(stats)
             }
         }
+        var diagText = ""
+        try {
+            // 诊断：所有最终仍判为黑卒的格子，记录置信度、候选、内圈亮面复核走到了哪一步。
+            // 只在开发版/自动模式下由 AutoReader 记日志，用来定位「黑车被认成黑卒」。
+            val dsb = StringBuilder()
+            val rkD = rec.lastRanked
+            val fd = rec.lastDarkDiag
+            for (sq in 0 until 90) {
+                if (cls.codes[sq] != 14) continue
+                val st = stats[sq]
+                dsb.append(" [r").append(sq / 9).append("c").append(sq % 9)
+                dsb.append(" c=").append(String.format("%.3f", cls.conf[sq]))
+                dsb.append(" rk=").append(rkD?.get(sq)?.joinToString("/") ?: "")
+                dsb.append(" face=").append(fd?.get(sq) ?: "-")
+                dsb.append(" warm=").append(String.format("%.2f", st.warmRD()))
+                dsb.append(" dark=").append(String.format("%.2f", st.darkInkRD()))
+                dsb.append("]")
+            }
+            if (dsb.isNotEmpty()) diagText = "recenter=${rec.lastRecentered}$dsb"
+        } catch (_: Throwable) {}
 
         // ★ 逐格置信度 + 保留上一稳定值
         val LOWCONF = 0.55f
@@ -388,6 +410,7 @@ class JjEngine {
         val isStable = gridStable >= 1
 
         val out = JjProcess()
+        out.diag = diagText
         out.grid = grid.copyOf()
         out.fen = tr.fen
         out.moveDetected = false

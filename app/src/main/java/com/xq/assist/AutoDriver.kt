@@ -245,6 +245,14 @@ object AutoDriver {
         }, delay)
     }
 
+    /** 等对手时按已等时长逐步降频抓屏：前 4 秒仍 150ms 跟手，之后 300→600→1000ms，省电又不拖慢我方应招。 */
+    private fun idleDelay(waited: Long): Long = when {
+        waited < 4000L -> pollMs
+        waited < 12000L -> maxOf(pollMs, 300L)
+        waited < 30000L -> maxOf(pollMs, 600L)
+        else -> maxOf(pollMs, 1000L)
+    }
+
     fun start(ctx: Context) {
         if (running) return
         // 无障碍没连着就别起循环了：截屏全靠它，起了也只会读屏失败。
@@ -385,6 +393,13 @@ object AutoDriver {
     private fun step() {
         if (!running) return
         val ctxNow = ctxRef ?: return
+        // 省电/温控闸门：低电且未充电、或电池过烫时主动停手，别把手机跑关机。
+        PowerGuard.blockReason(ctxNow)?.let { why ->
+            LogFile.w(TAG, "省电保护：$why")
+            HintBus.plain(why)
+            stop()
+            return
+        }
         // 前台守卫：只挡「我们自己的界面」（主界面里也画了棋盘，会被当成对局）。
         // 其它包名一律放行——JJ 对局时顶层窗口可能是 com.oplus.games（游戏助手浮层），
         // 按「必须是 JJ」判会把正常对局也挡掉（实测卡了整整一局）。
@@ -615,7 +630,7 @@ object AutoDriver {
                         checkSettlementOrStop(hardStop = false)   // 等太久了：只查结算页，不轻易停
                         return@post
                     }
-                    later(pollMs) { step() }
+                    later(idleDelay(now - waitSince)) { step() }
                     return@post
                 }
                 var pos = Position(shot.fen)
@@ -918,7 +933,7 @@ object AutoDriver {
                                     "${FloatHost.overlapInfo()}"
                             )
                         }
-                        later(pollMs) { step() }
+                        later(idleDelay(waitedN)) { step() }
                         return@post
                     }
                 }
@@ -963,7 +978,7 @@ object AutoDriver {
                                 "${FloatHost.overlapInfo()}"
                         )
                     }
-                    later(pollMs) { step() }
+                    later(idleDelay(waitedT)) { step() }
                     return@post
                     }
                 }

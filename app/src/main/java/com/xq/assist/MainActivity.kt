@@ -776,7 +776,7 @@ fun App() {
                                 )
                                 // 2026-12-19：主列改成 JJ 风格的「红优31分 / 黑优31分」，胜率缩到后面灰字。
                                 Text(
-                                    xq.EvalText.advantageText(t.redCp),
+            xq.EvalText.scoreLabel(t.redCp, t.mateRed),
                                     color = TextMain, fontSize = 13.sp,
                                     fontFamily = XqFont, modifier = Modifier.width(82.dp)
                                 )

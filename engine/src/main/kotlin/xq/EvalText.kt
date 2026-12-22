@@ -32,6 +32,25 @@ object EvalText {
     }
 
     /**
+     * 把 Pikafish 的「厘兵」原始分换算成接近 JJ 官方局势分的口径（红方视角，正=红优）。
+     *
+     * 2026-12-22 逐帧对照用户提供的官方软件录屏（官方上方评分栏 vs 旧版浮窗的 Pikafish 分）：
+     *   9→9、49→29、89→31、200→76、218→87、235→101、236→92、249→107、268→117、299→124、577→194。
+     * 官方不是线性等于引擎厘兵：中盘同样局面引擎给两三百，官方只给七十到一百多。
+     * 用单调饱和曲线 520·|cp|/(1000+|cp|) 最小二乘拟合，上述样本均方根误差约 6.5 分，
+     * 最大偏差约 11 分（官方自身还含子力位置修正，无法从引擎分精确反推）。
+     * 普通分先按 ±9999 封顶再换算，换算后同样夹到 ±9999；杀棋不经过这里，
+     * 由 [normalizeScore]/[scoreLabel] 固定给胜方 9999（绝杀最高）。
+     */
+    fun officialScore(redCp: Int): Int {
+        val raw = redCp.coerceIn(-MAX_SCORE, MAX_SCORE)
+        if (raw == 0) return 0
+        val a = abs(raw).toDouble()
+        val mag = Math.round(520.0 * a / (1000.0 + a)).toInt().coerceIn(0, MAX_SCORE)
+        return if (raw > 0) mag else -mag
+    }
+
+    /**
      * 红方胜率 0~100，**带小数**。
      *
      * 以前返回整数百分比，均势附近完全看不出差别：+0.20 和 +0.60 都显示 51%，
@@ -63,12 +82,12 @@ object EvalText {
     }
 
     /**
-     * 简洁的优劣分：和 JJ 分析面板同一口径，直接把引擎红方视角的厘兵分写成
-     * 「红优31分 / 黑优31分」。正数红方好，负数黑方好，0 说均势。
-     * 显示前统一夹到 ±[MAX_SCORE]；杀棋的 9999 分由 [scoreLabel] 加上步数。
+     * 简洁的优劣分：输入是引擎红方视角的原始厘兵分，先经 [officialScore] 换算成
+     * 接近 JJ 官方口径的「红优31分 / 黑优31分」。正数红方好，负数黑方好，0 说均势。
+     * 杀棋的 9999 分由 [scoreLabel] 按 mateRed 固定给出，不要用本函数显示杀棋。
      */
     fun advantageText(redCp: Int): String {
-        val v = redCp.coerceIn(-MAX_SCORE, MAX_SCORE)
+        val v = officialScore(redCp)
         return when {
             v > 0 -> "红优${v}分"
             v < 0 -> "黑优${-v}分"
