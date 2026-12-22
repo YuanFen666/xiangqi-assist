@@ -153,6 +153,11 @@ class GameController {
         lastMove = 0
         undoStack.clear()
         message = "读屏成功（低置信 $low），点「求招」"
+        // 读屏/免授权读/算分拿到的这一帧也要登记为「原样识别盘面」：
+        // 否则主界面虽画出预览，BoardPreview.rawBoard 却是空的，用户随后点
+        // 「盘面纠错」时算不出改了哪格（保存成覆盖 0 格，纠正层不生效）。
+        // 自动/帮我下稍后会用自己的来源再 publish 一次，这里先登记原始识别结果。
+        BoardPreview.publish(fen, "读屏")
     }
 
     fun reset() {
@@ -426,6 +431,7 @@ fun App() {
     val gc = AppCore.gc
     // 盘面预览/纠错：自动或帮我下每确认一帧就同步到主棋盘；纠错模式下点格子循环切换棋子。
     var correcting by remember { mutableStateOf(false) }
+    var autoStoppedForEdit by remember { mutableStateOf(false) }
     val liveFen = BoardPreview.fen
     val liveRev = BoardPreview.revision
     LaunchedEffect(liveFen, liveRev) {
@@ -455,6 +461,9 @@ fun App() {
     }
     gc.appCtx = ctx.applicationContext
     gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
+    ThinkTuning.load(ctx)
+    var adaptiveOn by remember { mutableStateOf(ThinkTuning.adaptive) }
+    var bookOn by remember { mutableStateOf(ThinkTuning.openingBook) }
     // 浮窗开关：初值取 FloatHost 里记住的选择（ensure() 会先把它从 prefs 读出来）。
     var floatOn by remember { mutableStateOf(!FloatHost.userHidden) }
     var bgAlphaPct by remember {
@@ -581,10 +590,28 @@ fun App() {
                     modifier = Modifier.weight(1f)
                 )
                 Ctrl(if (correcting) "完成纠错" else "盘面纠错", on = correcting, modifier = Modifier.weight(0.42f)) {
-                    correcting = !correcting
-                    gc.message = if (correcting) "纠错模式：点格子切换棋子，改完点「完成纠错」"
-                        else "已退出纠错；可点「求招」或「算分」用校正后的盘面"
-                    LogFile.w("BoardEdit", if (correcting) "进入盘面纠错" else "退出盘面纠错")
+                    if (!correcting) {
+                        // 自动还在读屏/落子时改盘面会被下一帧识别覆盖，也容易被自动当成新着法：
+                        // 进纠错先停自动，改完回注基准，再由用户点「自动」继续。
+                        autoStoppedForEdit = AutoDriver.running
+                        if (autoStoppedForEdit) {
+                            AutoDriver.stop()
+                            LogFile.w("BoardEdit", "进入盘面纠错：已暂停自动，避免下一帧覆盖手动修改")
+                        }
+                        correcting = true
+                        gc.message = "纠错模式：点格子切换棋子，改完点「完成纠错」回注自动基准"
+                        LogFile.w("BoardEdit", "进入盘面纠错")
+                    } else {
+                        val err = AutoDriver.adoptManualBoard(BoardPreview.fen, BoardPreview.rawBoard)
+                        if (err == null) {
+                            correcting = false
+                            gc.message = "已回注自动基准" + (if (autoStoppedForEdit) "（自动已暂停，点「自动」按校正盘面继续）" else "；点自动即可按校正盘面走")
+                            LogFile.w("BoardEdit", "退出盘面纠错并回注自动基准")
+                        } else {
+                            gc.message = "回注失败：$err（盘面保留，可继续修改）"
+                            LogFile.w("BoardEdit", "回注失败：$err")
+                        }
+                    }
                 }
             }
 
@@ -721,6 +748,39 @@ fun App() {
                         LogFile.w("MainActivity", "用电脑算棋 = " + v)
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("自适应思考", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(4.dp))
+                Switch(
+                    checked = adaptiveOn,
+                    onCheckedChange = { v ->
+                        adaptiveOn = v
+                        ThinkTuning.setAdaptive(ctx, v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("开局库", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(4.dp))
+                Switch(
+                    checked = bookOn,
+                    onCheckedChange = { v ->
+                        bookOn = v
+                        ThinkTuning.setOpeningBook(ctx, v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (adaptiveOn || bookOn) "简单局面省时 · 库招直出" else "已关 · 严格按滑杆档位搜索",
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    fontFamily = XqFont,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

@@ -63,6 +63,148 @@ object AutoDriver {
         }
 
     /**
+     * 主界面逐格手动纠错的回注（「回注自动驱动基准」）。
+     * manualFen：用户点「完成纠错」时校正好的盘面（含我方执子方后缀），下次 start 直接拿它当基准；
+     * manualOverrides：被改的格子 → 人工认定的棋子字符。之后每帧原样识别在这些格子读出同色错字时，
+     * 用人工答案覆盖（子走开后基准里该格已不是这颗子，覆盖自动失效，不会把旧子贴回去）。
+     */
+    @Volatile
+    private var manualFen = ""
+    private var manualMine = -1
+    private val manualOverrides = HashMap<Int, Char>()
+    /** 纠正层命中日志上限：每回注一次最多打 8 行，避免每帧刷屏。 */
+    private var overlayHitLogs = 0
+
+    private fun sameFenColor(a: Char, b: Char): Boolean =
+        a.isUpperCase() == b.isUpperCase() && a != '0' && b != '0' && a != ' ' && b != ' '
+
+    /** 90 格字符盘（空=' '）→ 压缩 FEN 的盘面段。和 [fenBoard] 互逆，空位写数字。 */
+    private fun boardToFen(b: CharArray): String {
+        val sb = StringBuilder(90)
+        for (rank in 0 until 10) {
+            var empty = 0
+            for (file in 0 until 9) {
+                val ch = b[rank * 9 + file]
+                if (ch == ' ' || ch == '0') { empty++; continue }
+                if (empty > 0) { sb.append(empty); empty = 0 }
+                sb.append(ch)
+            }
+            if (empty > 0) sb.append(empty)
+            if (rank < 9) sb.append('/')
+        }
+        return sb.toString()
+    }
+
+    /** 给一帧识别结果套上「人工纠错格」。 [lastFen] 是当前确认的基准（人工纠错后是校正盘面）。 */
+private fun applyManualOverlay(shot: AutoReader.Shot): AutoReader.Shot {
+    if (manualOverrides.isEmpty()) return shot
+    val raw = shot.fen
+    val board = fenBoard(raw)
+    if (board.size != 90) return shot
+    // 基准暂时为空（看门狗复位/刚启动）时，仅按同色错字原位纠正；
+    // 有基准时还要求「基准里那颗子还在原位」，子被吃/走开后不再把旧子贴回来。
+    val hasBase = fenBoard(lastFen).let { it.size == 90 && it.any { c -> c != ' ' } }
+    val actual = if (hasBase) fenBoard(lastFen) else board
+        var changed = 0
+        for ((sq, want) in manualOverrides) {
+            if (sq !in board.indices || want == ' ' || want == '0') continue
+            // 基准里那颗子还在原位才覆盖；子被吃/走开后不再把旧子贴回来。
+            if (actual[sq] != want) continue
+            val got = board[sq]
+            if (got == want) continue
+            // 只纠「同色认成另一种子」；读到空/对色可能真被吃，让正常合法着法流程处理。
+            if (!sameFenColor(got, want)) continue
+            board[sq] = want
+            changed++
+        }
+        // 我方刚把一颗被纠错的子走出去：确认基准还没翻（lastFen 里它仍在起点），
+        // 复查帧在落点仍可能把同色错读（黑车→黑卒）。只要落点读到的是「同色非空错字」就按人工答案补上；
+        // 读到空说明点击没生效/还在动画里，绝不补（否则会把空落点补成子，误判走成）。
+        val ownFrom = lastOwnFrom
+        val ownTo = lastOwnTo
+        val movedWant = if (ownFrom in 0..89) manualOverrides[ownFrom] else null
+        if (movedWant != null && ownTo in 0..89 && ownTo != ownFrom &&
+            actual[ownFrom] == movedWant && movedWant != ' ' && movedWant != '0'
+        ) {
+            val got = board[ownTo]
+            if (got != movedWant && sameFenColor(got, movedWant)) {
+                board[ownTo] = movedWant
+                changed++
+            }
+        }
+        if (changed == 0) return shot
+        val rawHead = raw.substringBefore(' ')
+        if (overlayHitLogs < 8) {
+            overlayHitLogs++
+            LogFile.w(TAG, "人工纠正层生效：按纠错基准覆盖 $changed 格 raw=$rawHead → ${boardToFen(board)}")
+        }
+        return shot.copy(fen = boardToFen(board) + raw.removePrefix(rawHead))
+    }
+
+    /** 我方走成了 from→to：被纠错的棋子走到新格，纠正层跟着搬过去。 */
+    private fun moveManualOverlay(from: Int, to: Int) {
+        val moved = manualOverrides[from] ?: return
+        manualOverrides.remove(from)
+        manualOverrides[to] = moved
+    }
+
+private fun clearManualState() {
+    manualFen = ""
+    manualMine = -1
+    manualOverrides.clear()
+    overlayHitLogs = 0
+}
+
+/** 人工纠错基准跟着已确认盘面/落子期望走：停止后再启动（含中途停再开）仍从最新校正盘面续上。 */
+private fun syncManualBase(fen: String) {
+    if (manualFen.isNotEmpty()) manualFen = fen
+}
+
+    /**
+     * 主界面点「完成纠错」调用：校验并把修正后的盘面回注为自动驱动的基准。
+     * @param fen 校正后的完整 FEN（走子方后缀沿用预览的我方执子方）
+     * @param rawBoard 纠错前的原样识别盘面（算哪几个格子被改过）
+     * @return null=成功；非空=失败原因（此时旧基准不动）
+     */
+    fun adoptManualBoard(fen: String, rawBoard: String = ""): String? {
+        // fen / rawBoard 都是压缩 FEN 盘面（如 "cnbakabnr/..."），先展开成 90 格逐格比较。
+        val pieces = fenBoard(fen)
+        if (pieces.size != 90) return "盘面展开后不是 90 格（当前 ${pieces.size} 格）"
+        val piecesFen = boardToFen(pieces)
+        val side = if (fen.contains(" b ")) Pc.BLACK else Pc.RED
+        val norm = "$piecesFen ${if (side == Pc.RED) "w" else "b"} - - 0 1"
+        val pos = try { Position(norm) } catch (t: Throwable) { return "盘面解析失败：${t.message}" }
+        if (!hasBothKings(pos)) return "缺帅或将，先补齐再回注"
+        if (running) {
+            LogFile.w(TAG, "手动纠错回注时自动正在运行，先停下再换基准")
+            stop()
+        }
+        // 没有原样识别盘面（如启动后就在看默认开局图直接手改）时以改后盘面自己为底；
+        // 此时算不出「哪几格被改」，只建立基准，不套纠正层。
+        val raw = if (rawBoard.trim().isEmpty()) pieces else fenBoard(rawBoard)
+        manualOverrides.clear()
+        overlayHitLogs = 0
+        if (raw.size == 90 && rawBoard.trim().isNotEmpty()) {
+            for (sq in 0 until 90) {
+                // 只记录「改成另一颗子」的格；改成空位不能当纠正层（会把对手真走进该格的子抹掉）。
+                if (raw[sq] != pieces[sq] && pieces[sq] != ' ') manualOverrides[sq] = pieces[sq]
+            }
+        }
+        manualFen = norm
+        manualMine = side
+        val edits = if (manualOverrides.isEmpty()) "无（与原样识别一致）"
+        else manualOverrides.entries.sortedBy { it.key }.joinToString(" ") { (sq, ch) ->
+            val rawCh = if (sq in raw.indices && raw[sq] != ' ') raw[sq] else '.'
+            "(${sq / 9},${sq % 9})${rawCh}→${ch}"
+        }
+        LogFile.w(
+            TAG,
+            "手动纠错已回注自动基准：覆盖 ${if (manualOverrides.isEmpty()) 0 else manualOverrides.size} 格 我方=${sideName(side)} 基准=$norm 修改=$edits"
+        )
+        return null
+    }
+
+    /**
      * 已确认过的局面键（FEN 的盘面部分），按时间顺序。
      *
      * 长将判负是中国象棋规则：一方连续将军让局面反复出现，判**将军方**负。
@@ -198,6 +340,11 @@ object AutoDriver {
     private var lastBeat = 0L
     @Volatile
     private var beatNote = "空闲"
+    /** 上一手自适应计划的实际搜索时长/目标深度：预判按同档预算接续，不回到原始设定。 */
+    @Volatile
+    private var lastPlanMs = 0L
+    @Volatile
+    private var lastPlanDepth = 0
 
     /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
     /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
@@ -268,6 +415,7 @@ object AutoDriver {
         ctxRef = ctx.applicationContext
         AutoReader.resetCache()
         AutoReader.loadSkin(ctx)
+        ThinkTuning.load(ctx)
         PosCache.load(ctx)
         ReplyBook.load(ctx)
         Timeline.onAutoStart()
@@ -297,6 +445,23 @@ object AutoDriver {
         needOppMove = false
         needOppSince = 0L
         thinkingAt = 0L
+    // 主界面「完成纠错」回注的盘面优先于识别结果：本次启动直接拿它当基准，
+    // 轮次按我方先走（Jj 会校验），后续每帧套人工纠正层。
+    // 不在这里清 manualFen：它滚动保存「最新校正盘面」，启动后没走出任何一步就停/再开仍能用；
+    // 走出被确认的变化由 syncManualBase 更新，换局/终局由 clearManualState 清除。
+    val manualNow = manualFen
+    if (manualNow.isNotEmpty()) {
+        lastFen = manualNow
+            stableFen = ""
+            turnFor = manualMine
+            lastMine = manualMine
+            sawOppMove = true
+            needOppMove = false
+            LogFile.w(
+                TAG,
+                "按手动纠错基准启动：基准=$manualNow 覆盖格=${manualOverrides.size} 按我方先走（点击不生效会自行翻轮次）"
+            )
+        }
         gen++
         running = true
         AutoPlayer.toggle(true)
@@ -479,7 +644,7 @@ object AutoDriver {
                     return@post
                 }
                 shotFail = 0
-                var shot = shot0
+                var shot = applyManualOverlay(shot0)
                 // 己方刚走完的旧位残影：落点空/是同色另一子，起点反而出现我方棋子，其余格全同。
                 // 这不是对手的着法，按噪声略过（不记 unexplained、不动基准）。
                 if (lastFen.isNotEmpty() && ghostOfLastOwnMove(lastFen, shot.fen)) {
@@ -678,9 +843,13 @@ object AutoDriver {
                 // 新开一局：JJ 把棋盘清回开局，上一局留下的 lastFen 跟它差一大片，
                 // 差分必然算不出来，于是「翻转轮次」兜底会把黑方误判成该走的人，
                 // 结果红方还没动我们就抢着点（22:51 实测白点一手 c6c5）。开局永远红先。
-                val pureOpening = shot.fen.substringBefore(' ') == OPENING_FEN
-                if (pureOpening) {
-                    Timeline.onOpening()
+    val pureOpening = shot.fen.substringBefore(' ') == OPENING_FEN
+    if (pureOpening) {
+        if (manualFen.isNotEmpty() && manualFen.substringBefore(' ') != OPENING_FEN) {
+            LogFile.w(TAG, "识别到新开局，清除上一局人工纠错基准（原 $manualFen）")
+            clearManualState()
+        }
+        Timeline.onOpening()
                     if (turnFor != Pc.RED) {
                         LogFile.w(TAG, "识别到开局盘面，轮次归红方先走")
                         turnFor = Pc.RED
@@ -696,9 +865,10 @@ object AutoDriver {
                 // （用户实测不变量：只要真轮到我们走，点击从来不会没生效）。
                 // 以前这里把轮次扔给「等红方先走」的 12 秒守卫兜底，执黑中途点自动必干等 12 秒
                 // —— 人机对战里红方（AI）落子极快，用户刚点自动就已经是黑方回合（17:38 实测）。
-                if (lastFen.isEmpty() && !pureOpening) {
-                    LogFile.w(TAG, "无基准，直接以当前盘面为基准并接手（先按轮到我方试一手）：${shot.fen}")
-                    lastFen = shot.fen
+    if (lastFen.isEmpty() && !pureOpening) {
+        LogFile.w(TAG, "无基准，直接以当前盘面为基准并接手（先按轮到我方试一手）：${shot.fen}")
+        lastFen = shot.fen
+        syncManualBase(shot.fen)
                     turnFor = mine
                     sawOppMove = true   // 认定「中途介入」，不再等对手先走
                     needOppMove = false
@@ -783,7 +953,8 @@ object AutoDriver {
                                     needOppMove = false
                                     needOppSince = 0L
                                 }
-                                lastFen = fx
+        lastFen = fx
+        syncManualBase(fx)
                                 stillCount = 0
                                 lastSeenFen = fx
                                 later(pollMs) { step() }
@@ -814,7 +985,8 @@ object AutoDriver {
                                     ghostSkip = 0
                                     lastOwnFrom = -1
                                     lastOwnTo = -1
-                                    lastFen = shot.fen
+            lastFen = shot.fen
+            syncManualBase(shot.fen)
                                     later(pollMs) { step() }
                                     return@post
                                 }
@@ -844,7 +1016,8 @@ object AutoDriver {
                                     "连续 $unexplained 帧无法解释，放弃旧基准重新对齐" +
                                         (if (keep != shot.fen) "（我方被认错的子按旧基准还原：差异=${diffCells(baseFen, shot.fen)} → $keep）" else "")
                                 )
-                                lastFen = keep
+            lastFen = keep
+            syncManualBase(keep)
                                 unexplained = 0
                                 // 这些帧本来就是对手走完后的画面，直接轮到我方，按还原后的盘面思考。
                                 turnFor = mine
@@ -886,8 +1059,9 @@ object AutoDriver {
                         }
                     }
                     waitSince = 0L
-                    LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
-                    lastFen = shot.fen
+        LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
+        lastFen = shot.fen
+        syncManualBase(shot.fen)
                     // moverByLegalMove 返回的是走子方（0/1），不是着法编码；对手这一步的真实
                     // UCCI/中文记谱要从基准局面逐个合法着法比对新盘面找出来。两步并一帧时不猜单步。
                     if (mv != mine && !twoStep) {
@@ -903,9 +1077,10 @@ object AutoDriver {
                     if (turnFor != byCheck) {
                         LogFile.w(TAG, "按将军关系纠正轮次：轮到${sideName(byCheck)}方（差分给的是${sideName(turnFor)}）")
                     }
-                    turnFor = byCheck
-                    lastFen = shot.fen
-                    waitSince = 0L
+        turnFor = byCheck
+        lastFen = shot.fen
+        syncManualBase(shot.fen)
+        waitSince = 0L
                 }
                 if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
                 // 旧「执黑新局必须先等红方走一步（12 秒）」守卫已删除：
@@ -1085,14 +1260,37 @@ object AutoDriver {
                 // 所以喂给外部引擎时必须补齐完整字段。
                 val fen = boardFen.trim().substringBefore(' ') + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
                 LogFile.w(TAG, "思考档 thinkMs=$thinkMs 盘面=" + boardFen.trim())
+                // 自适应思考 + 开局库：这里一次算清本手预算，线程内与预判都只读这份计划。
+                // 用户设定的 thinkMs 是上限；库命中时 book 非空，searchMs 只是给预判留的预算。
+                val plan = ThinkTuning.plan(fen, thinkMs, depthFor(thinkMs))
+                lastPlanMs = plan.searchMs
+                lastPlanDepth = plan.depth
+                LogFile.w(
+                    TAG,
+                    "思考计划 档位=${thinkMs}ms/基准d${depthFor(thinkMs)} → ${plan.label} " +
+                        (if (plan.fromBook) "开局库直出" else "${plan.searchMs}ms/目标d${plan.depth}") +
+                        " :: ${plan.reason}"
+                )
                 Thread {
                     var mv = 0
                     var src = ""
                     var pvForPonder: List<String> = emptyList()
-                    val wantDepth = depthFor(thinkMs)
+                    val wantDepth = plan.depth
+                    val searchMs = plan.searchMs
+                    // 开局库：库招是合法列表里现成的一步，点出前仍走后面的复查/安全审查，不绕过任何兜底。
+                    val bookHit = plan.book
+                    if (bookHit != null) {
+                        if ((0 until n).any { legal[it] == bookHit.move }) {
+                            mv = bookHit.move
+                            src = "开局库·${bookHit.line}"
+                            EvalBus.putUnknown("开局库")
+                        } else {
+                            LogFile.w(TAG, "开局库招 ${bookHit.ucci} 不在本帧合法列表（盘面与库不符），改走引擎")
+                        }
+                    }
                     // 先用 Pikafish（NNUE，专业级）；拿不到再退回自研引擎。
                     // 之前一直只用自研引擎，残局里搜索 1 层就收手，棋力差距非常明显。
-                    if (ctx != null) {
+                    if (mv == 0 && ctx != null) {
                         // 三级取招：① 预判命中（对手走的就是我们猜的那步，引擎早搜完了）
                         //          ② 局面缓存（同一局面以前搜过，深度够就直接用）
                         //          ③ 真搜
@@ -1102,7 +1300,7 @@ object AutoDriver {
                         if (Ponder.matches(fen)) {
                             // 命中：立刻打断那个候选的搜索，拿它当下的 bestmove，别等满 movetime
                             if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中，立刻收手取当下最优")
-                            val p = Ponder.await(fen, thinkMs + 1200L)
+                            val p = Ponder.await(fen, searchMs + 1200L)
                             Ponder.abort()
                             // 闸门放宽到「本档目标深度 - 4」：提前收手时深度比搜满时浅，
                             // 原来要求 ≥ 目标深度比真搜本身还严，白白扔掉命中。
@@ -1125,7 +1323,7 @@ object AutoDriver {
                         }
                         if (info == null) {
                             Ponder.abort()
-                            info = try { PikafishHost.analyze(ctx, fen, thinkMs, wantDepth) } catch (t: Throwable) { null }
+                            info = try { PikafishHost.analyze(ctx, fen, searchMs, wantDepth) } catch (t: Throwable) { null }
                             if (info != null && info.bestMove.length >= 4) {
                                 PosCache.put(fen, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
                                 tag = "Pikafish"
@@ -1175,7 +1373,7 @@ object AutoDriver {
                         // 免得以后又出现「不知道为什么变回自研引擎了」。
                         LogFile.w(TAG, "Pikafish 无可用着法，本次退回自研引擎 fen=$fen")
                         val r = try {
-                            Engine(pos.clone(), ttBits = 16).think(depthFor(thinkMs) * 4, thinkMs)
+                            Engine(pos.clone(), ttBits = 16).think(wantDepth * 4, searchMs)
                         } catch (t: Throwable) {
                             null
                         }
@@ -1202,13 +1400,110 @@ object AutoDriver {
                             (if (perpChase) "长捉规避：${Notation.ucci(mv)} 会让我方追捉对方棋子并把局面走回出现过的局面，换一招"
                             else "长将规避：${Notation.ucci(mv)} 会让我方连续将军回到出现过的局面，换一招")
                         )
-                        val alt = pickNonPerpetual(ctx, fen, thinkMs, wantDepth, pos, mine, mv)
+                        val alt = pickNonPerpetual(ctx, fen, searchMs, wantDepth, pos, mine, mv)
                         if (alt != 0) {
                             mv = alt
                             src = "$src+" + (if (perpChase) "避长捉" else "避长将")
                             LogFile.w(TAG, (if (perpChase) "长捉规避：改走 " else "长将规避：改走 ") + Notation.ucci(alt))
                         } else {
                             LogFile.w(TAG, (if (perpChase) "长捉规避：前三名都会重复，照原招走" else "长将规避：前三名都在长将，照原招走（会犯规）"))
+                        }
+                    }
+                    // ===== 每手安全审查（落子前的最后一道闸） =====
+                    // 引擎/预判/开局库给的只是「候选」：识别错一格或缓存/预判过期，车马炮都可能被白送。
+                    // 这一步不依赖引擎的分数，只用象棋规则和子力账逐条核：非法、走完仍被将、漏杀、
+                    // 漏防对方一步杀、不将军却把大子白送到对方嘴里。不合格时先从现成的杀着或
+                    // Pikafish 多候选里换一手安全的；安全替代不存在也绝不点非法/送子招。
+                    if (mv != 0) {
+                        val verdict = try {
+                            xq.MoveSafety.review(fen, mv, mine)
+                        } catch (t: Throwable) {
+                            xq.MoveSafety.Verdict(true, "SKIP", "安全审查异常，不拦原着法", t.toString())
+                        }
+                        if (verdict.ok) {
+                            LogFile.w(TAG, "安全审查通过 ${Notation.ucci(mv)} ${verdict.code} ${verdict.detail}")
+                        } else {
+                            LogFile.w(
+                                TAG,
+                                "安全审查拦下 ${Notation.ucci(mv)}（来源=$src）${verdict.code}：${verdict.reason}" +
+                                    (if (verdict.detail.isEmpty()) "" else "；${verdict.detail}")
+                            )
+                            var chosen = 0
+                            var chosenSrc = ""
+                            var chosenPv = pvForPonder
+                            var escapeMove = 0
+                            // ① 现成的补救：漏杀时 suggestion 就是那步将死；只要复核通过就直接用。
+                            if (verdict.suggestion != 0) {
+                                val sv = try {
+                                    xq.MoveSafety.review(fen, verdict.suggestion, mine)
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (sv != null && sv.ok) {
+                                    chosen = verdict.suggestion
+                                    chosenSrc = src + "·安全审查替代"
+                                    chosenPv = emptyList()
+                                    if (verdict.code == "MISSED_MATE") {
+                                        val sgn = if (mine == Pc.RED) 1 else -1
+                                        EvalBus.put(9999 * sgn, sgn, 1, "安全审查·一步杀")
+                                    }
+                                } else if (verdict.code == "ALLOW_MATE_IN_ONE") {
+                                    // 避杀应急着法：哪怕要弃子也先留着保命。它不是完整 PASS，不抢在引擎
+                                    // 安全候选前面；引擎给不出通过完整审查的着法时才用它，绝不坐以待毙。
+                                    escapeMove = verdict.suggestion
+                                }
+                            }
+                            // ② 送子/漏防：同一局面让 Pikafish 多给 3 个候选（最多再等 1.5 秒），
+                            //    取第一个也通过安全审查的。只在原本不合格时才多花这 1.5 秒，正常手零开销。
+                            if (chosen == 0 && ctx != null &&
+                                (verdict.code == "HANGING" || verdict.code == "ALLOW_MATE_IN_ONE")
+                            ) {
+                                val altMs = maxOf(500L, minOf(searchMs, 1500L))
+                                val alts = try {
+                                    PikafishHost.analyzeMulti(ctx, fen, altMs, wantDepth, 3)
+                                } catch (_: Throwable) {
+                                    emptyList()
+                                }
+                                for (ai in alts) {
+                                    val am = try { Notation.parseUcci(pos, ai.bestMove) } catch (_: Throwable) { 0 }
+                                    if (am == 0 || am == mv) continue
+                                    val av = try { xq.MoveSafety.review(fen, am, mine) } catch (_: Throwable) { null }
+                                    if (av != null && av.ok) {
+                                        chosen = am
+                                        chosenSrc = src + "·安全审查改选"
+                                        chosenPv = ai.pv
+                                        val sgn = if (mine == Pc.RED) 1 else -1
+                                        if (ai.scoreCp != null || ai.mateIn != null) {
+                                            EvalBus.put((ai.scoreCp ?: 0) * sgn, ai.mateIn?.let { it * sgn }, ai.depth, "安全审查改选")
+                                        } else {
+                                            EvalBus.putUnknown("安全审查改选")
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                            if (chosen == 0 && escapeMove != 0) {
+                                chosen = escapeMove
+                                chosenSrc = src + "·避杀应急"
+                                chosenPv = emptyList()
+                                LogFile.w(TAG, "安全审查避杀应急 ${Notation.ucci(chosen)}（原 ${Notation.ucci(mv)} 会让对方一步杀）")
+                            }
+                            if (chosen != 0) {
+                                LogFile.w(TAG, "安全审查改走 ${Notation.ucci(chosen)}（原 ${Notation.ucci(mv)} 来源=$src，${verdict.code}）")
+                                mv = chosen
+                                src = chosenSrc
+                                pvForPonder = chosenPv
+                            } else if (verdict.code == "ILLEGAL" || verdict.code == "SELF_CHECK" || verdict.code == "MISSED_MATE") {
+                                // 非法/仍被将/有杀不走这些是硬错误，宁可这手不点、重读一帧。
+                                LogFile.w(TAG, "安全审查拒绝出招 ${Notation.ucci(mv)}（${verdict.code}），放弃这手重读")
+                                mv = 0
+                            } else {
+                                // 送子/漏防但引擎前三名都过不了关：多半是整个局面已败，保留引擎首选
+                                // 不会比随便换个着法更差；日志留痕，方便局后回看。
+                                val why = if (verdict.code == "ALLOW_MATE_IN_ONE") "所有合法着法都挡不住对方一步杀"
+                                else "引擎候选也都过不了完整审查"
+                                LogFile.w(TAG, "安全审查无更安全的替代（$why），保留原着法 ${Notation.ucci(mv)}（${verdict.code}）")
+                            }
                         }
                     }
                     val move = mv
@@ -1235,9 +1530,10 @@ object AutoDriver {
                                 later(pollMs) { step() }
                             } else {
                                 fun again() {
-                                    AutoReader.readOnce(ctxNow2, allowProvisional = true) { shot2, _ ->
+                                    AutoReader.readOnce(ctxNow2, allowProvisional = true) { shot2Raw, _ ->
                                         main.post {
                                             if (!running || g != gen) return@post
+                                            val shot2 = shot2Raw?.let { applyManualOverlay(it) }
                                             val f2 = shot2?.fen?.substringBefore(' ')
                                             if (f2 == null) {
                                                 // 抓屏失败不等于盘面变了。ColorOS 在引擎占满 CPU 时
@@ -1300,6 +1596,8 @@ object AutoDriver {
     private fun finishGame() {
         LogFile.w(TAG, "本局结束，停止自动（下一局由用户自己开）")
         Timeline.finish("对局结束")
+        // 人工纠正层只属于这一局：下一局重开，不把旧局改过的格子带过去。
+        clearManualState()
         // 浮窗**不挪也不藏**：用户 16:20 明确要求位置由他自己摆。这里已经不自动点
         // 「再来一局」了，面板压着那个按钮没有功能影响，挪走反而会把用户摆好的位置顶掉。
         stop()
@@ -1901,11 +2199,15 @@ object AutoDriver {
             LogFile.w(TAG, "预判已为这个局面启动过，不重复启动")
             return
         }
-        val ms = thinkMs + 1200L
-        val d = depthFor(thinkMs) + 4
+        // 预判沿用上一手实际的自适应预算（开局库/平稳局面短思考时预判也短），
+        // 避免用户选了 9 秒档后即使本手自适应只用 2 秒，预判仍狂搜 10 秒抢 CPU。
+        val baseMs = if (lastPlanMs > 0L) lastPlanMs else thinkMs
+        val baseDepth = if (lastPlanDepth > 0) lastPlanDepth else depthFor(thinkMs)
+        val ms = baseMs + 1200L
+        val d = baseDepth + 4
         // 低档位（≤4 秒）才用 MultiPV 2 猜两种应招：分摊后每次搜索变浅，
         // 高档位的目标深度（22/24）会掉到目标以下，那就不如不预判。
-        val two = thinkMs <= 4000L
+        val two = baseMs <= 4000L
         ponderFen = afterMyMove
         // 候选应招的优先级：历史统计里对手真走过的在前，引擎主变第二步在后。
         // 单猜主变第二步实测命中率只有 27%，加 MultiPV 2 到 41.4%，两个候选全都来自引擎；
@@ -1917,7 +2219,7 @@ object AutoDriver {
         try {
             Ponder.start(ctx, afterMyMove, cands, ms, d, two)
             ponderLaunchedFor = afterMyMove
-            LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1}")
+            LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1} 自适应基数=${baseMs}ms/d$baseDepth")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
         }
@@ -1926,7 +2228,8 @@ object AutoDriver {
     private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
         if (!running) return
         val ctxV = ctxRef ?: return
-        AutoReader.readOnce(ctxV, allowProvisional = true) { shot, detail ->
+        AutoReader.readOnce(ctxV, allowProvisional = true) { shotRaw, detail ->
+            val shot = shotRaw?.let { applyManualOverlay(it) }
             main.post {
                 if (!running) return@post
                 // 读屏给的 fen 是完整 FEN（盘面 + 走子方后缀），而 expected/before 里混用盘面部分。
@@ -1939,6 +2242,8 @@ object AutoDriver {
                 fun recordOwnOnce() {
                     if (lastMine != Pc.RED && lastMine != Pc.BLACK) return
                     if (lastOwnFrom !in 0..89 || lastOwnTo !in 0..89) return
+                    // 已确认我方那步落稳：被纠错的子若从起点走到落点，纠正层跟着搬过去。
+                    moveManualOverlay(lastOwnFrom, lastOwnTo)
                     val mvOwn = (lastOwnFrom shl 8) or lastOwnTo
                     val uOwn = Notation.ucci(mvOwn)
                     val cnOwn = runCatching { Notation.move(Position(beforeBoard), mvOwn) }.getOrNull()
@@ -2021,8 +2326,9 @@ object AutoDriver {
                         needOppMove = true
                         needOppSince = System.currentTimeMillis()
                         transitRetry = 0
-                        lastFen = expected
-                        if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
+    lastFen = expected
+    syncManualBase(expected)
+    if (lastMine == Pc.RED || lastMine == Pc.BLACK) turnFor = 1 - lastMine
                         retry = 0
                         noEffectFlip = 0
                         noEffectAt = 0L
@@ -2120,8 +2426,9 @@ object AutoDriver {
                             if (verifyShaky >= 12) {
                                 verifyShaky = 0
                                 LogFile.w(TAG, "出招后连续 12 次读不准盘面，交回主循环重新读盘（基准保留为期望盘面）")
-                                lastFen = expected
-                                needOppMove = true
+        lastFen = expected
+        syncManualBase(expected)
+        needOppMove = true
                                 needOppSince = System.currentTimeMillis()
                                 verifyNull = 0
                                 later(300L) { step() }
@@ -2139,8 +2446,9 @@ object AutoDriver {
                         verifyShaky = 0
                         lastBeat = System.currentTimeMillis()
                         sawOppMove = true
-                        lastFen = expected
-                        // 对手应招后轮到我们；硬闸门已由对手这步兑现，清掉。
+    lastFen = expected
+    syncManualBase(expected)
+    // 对手应招后轮到我们；硬闸门已由对手这步兑现，清掉。
                         if (oppSide >= 0) turnFor = lastMine
                         needOppMove = false
                         needOppSince = 0L

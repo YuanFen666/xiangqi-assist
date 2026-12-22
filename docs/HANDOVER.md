@@ -1730,3 +1730,37 @@ if (w > hh) {
   - 踩坑：ColorOS 列表页/确认框坐标必须按当前截图换算（`430×961` 缩略图 ×2.8837 到 1240×2772），用旧 dump 坐标会点到空白；`uiautomator dump` 运行时无障碍服务可能瞬时显示未开启，以截图和 `settings get` 为准。
 - 版本 `app/build.gradle.kts` versionCode 54→55、versionName 0.3.51→0.3.52。APK `app/build/outputs/apk/debug/app-debug.apk` 73,406,565 字节，SHA-256 `99103C5A4DC5CA4B13BA68AB3DECD1AE33606D66FFE0F294DB9AC29A42CC3B4E`。
 - 剩余改进清单：自适应思考与开局库、每手安全审查加强、手动纠错回注自动驱动基准。
+
+## 4.26 2026-12-22（0.3.53）：自适应思考 + 轻量开局库
+
+- 新增 `engine/src/main/kotlin/xq/AdaptiveThink.kt`：按盘面子力阶段（开局/中局/残局）与复杂度在用户所选思考档内分配用时与深度；`plan(fen, baseMs, baseDepth)` 返回 `ThinkPlan`，开局探索 60% 用时/深度−1、简洁残局 65%、复杂残局与中局 90%/深度+1；被将/多战术着法不降档。新增 `engine/src/main/kotlin/xq/OpeningBook.kt`：常见开局前 5–6 回合主流着法，按含走子方的盘面精确命中，命中即免搜索，仅供参考，落子前仍过 AutoDriver 合法性/复核/安全审查。新增 `app/src/main/java/com/xq/assist/ThinkTuning.kt`：偏好 `think_tuning` 的 adaptive/openingBook 两开关（默认开），主界面加「自适应思考」「开局库」开关。
+- `AutoDriver.kt` 接入思考计划：日志「思考计划 档位…→…」，引擎/Ponder/ThinkingBudget 使用计划内用时与深度；`OpeningBookCheck` 校验开局库线合法、无冲突、计划不越用户档位；`xq.OpeningBookCheck` 最终 `SUMMARY pass=34 fail=0`。
+- **真机探针（0.3.53，versionCode 56，APK 73,148,070 B，SHA-256 `F52AB1DD1E7725F14B6F6DA9D62F8F0B8E49525BCF5D35F705DA8040033FF28C`）**：开局命中计划 2400ms/目标 d20，残局自适应 2600ms（用户档 4000ms）均与日志一致；手机主界面截图确认两个开关已显示并默认开启。
+- 剩余改进清单：每手安全审查加强、手动纠错回注自动驱动基准。
+
+## 4.27 2026-12-22（0.3.54 → 0.3.55）：主界面手动纠错回注自动驱动基准
+
+- 问题：主界面「实时盘面」内逐格手动纠错后，自动驱动仍用读屏原基准；现象是 `人工纠正层生效 覆盖0格`。排查见 `BoardPreview.rawBoard`/`loadFen`：手动覆盖层写入了，但读屏刷新 `rawBoard` 被清空/压缩，自动驱动拿不到底稿，导致手工纠正的格子未参与 `manual baseline`。
+- 修法：`BoardPreview.kt` 与 `MainActivity.kt` 保持手动覆盖层与读屏底稿（`rawBoard`）分离，`loadFen` 末尾发布底稿；`AutoDriver.kt` 读取已应用手动纠错的基线，并在日志打印人工纠正层生效格数；FEN 压缩/展开保持一致。`0.3.54` 用于排查链路，`0.3.55` 为修正版。
+- **真机验证（0.3.55）**：同一残局在主界面手动改一格 → 日志 `人工纠正层生效 覆盖1格` → 自动驱动基于纠正后的盘面（含 `3k1n3` 等）走 `卒8平7(h1g1)` → 安全审查通过 → 点击棋盘成功，证明纠错回注链路闭环。版本 `versionCode 58 / 0.3.55`。
+
+## 4.28 2026-12-22 21:09–21:22（0.3.56）：每手安全审查加强 + 离线断言 + 装机
+
+- `engine/src/main/kotlin/xq/MoveSafety.kt`（原 149 行，`HANGING_LOSS=300`）审计出四个缺口并修复：
+  1. 吃回收益按被吃子价值而非吃回者价值估算；低值子吃到高价车会被误报「送车」。改为 `bestRecapture = atkVal`，新增 `worstImmediateGain(pos0, by, exclude)` 按「对方吃我方子所得 − 我方立即吃回攻击子所得」计算每枚可被白吃子的净亏，排除已走子自身后比较走子前后暴露出的其他子。这样「拆保护/让线后另一枚大子被白吃」也会报 `HANGING`（如 `a5b5` 兵让开让黑车吃到白车，`a5a6` 仍挡线则 PASS）；将军着法对刚走之子的直接被吃仍豁免，但让线暴露其他子也查。
+  2. 检查顺序：先查 `MISSED_MATE`（自己有一步将死却没走），再查 `ALLOW_MATE_IN_ONE`（对方下一步将死）。`ALLOW` 附带 `escapeFromMate` 找到的合法避杀着法作为建议。
+  3. `AutoDriver.kt` 安全审查调用点：对引擎候选逐个完整审查并优先全部 PASS 的候选；若首选被拦，`MISSED_MATE` 可把预判/引擎候选改为审查建议的绝杀；若全部候选都挡不住对方一步杀，日志保留对应原因，不把不能防杀的招当正常招。新增 `安全审查替代` 来源标记并透传到底层出招日志。
+  4. 新增 `MoveSafetyCheck.kt` 从 8 条断言扩到 12 条：覆盖`ALLOW_MATE_IN_ONE`避杀建议、等价交换不再误报 HANGING、让线暴露他子报 HANGING、仍挡住线不误报等。最终 `xq.MoveSafetyCheckKt` 输出 `SUMMARY pass=12 fail=0`。
+- 版本 `versionCode 59 / versionName 0.3.56`；`:app:assembleDebug --offline` 27s BUILD SUCCESSFUL，APK 73,162,618 字节，SHA-256 `A20B6592A1090609A9ED11F23A7131A598FE49E3EEF51C0DDB33C66345D5E8F0`。`adb install -r` Success，恢复无障碍服务后启动主界面；`mCurrentFocus` 为 `com.xq.assist/.MainActivity`。
+
+## 4.29 2026-12-22 21:26–21:29（0.3.56）：真机残局整局验证（安全审查替代 + 绝杀）
+
+- 21:22 装机后先点浮窗「读屏」：`c.loadFen→c.compute` 正常，Pikafish 输入 `3k1a3/9/3P5/9/9/9/9/3pBK3/6p2/9 b - - 0 1`、输出 bestmove `f9e8`，证明视觉/引擎链路可用。21:26 左右点浮窗「自动」接管该残局；同一次安装的日志窗口 21:22:26–21:29:03 内：
+  - 安全审查通过 28 次（日志 `AutoDriver 安全审查通过 … PASS 合法、不送子、不漏杀、不让对方一步杀`）。
+  - 21:28:23 预判命中候选 `f2e2` 被安全审查拦下：`MISSED_MATE：盘面有一步将死的着法，却走了别的；应走 f2f1 绝杀`；改走 `f2f1`（卒6进1，来源「预判命中·安全审查替代」），日志后续 `Timeline 第57手 黑 卒6进1 … 黑优9999分·1步杀 [自动]`。
+  - 对方 `g4e2` 后我方检查残留局面，实际已形成杀势；`21:28:39` 驱动做结算检查时没找到绿色按钮并自停；`21:29` 截取的 `tools/tmp/t_2129_s.jpg` 已是 JJ「胜」结算画面（红方头像上方“胜”，最终棋形黑方三子困杀红帅），属预期终止。
+- 补充回归（最终提交前实跑）：
+  - `xq.MoveSafetyCheckKt`：`SUMMARY pass=12 fail=0`；`xq.RepetitionCheck`：`REPETITION ALL PASS`；`xq.OpeningBookCheck`：`SUMMARY pass=34 fail=0`；`OfficialScoreCheck`：`ALL PASS`。
+  - `xq.vision.jj.JjAutoGridCheckKt`：自动定位 7/7、逐格 630/630（4490ms）。
+  - `xq.vision.jj.JjVerifyKt`：当前 HEAD 可见 2/7 图、30/84 项通过（已知基线：`tools/tmp/emu/jj_golden.txt` 为旧格式，5 张含 `engineFen` 期望为空的 PHOTO/SEQ 旧断言失败；本轮未改视觉识别代码，失败项是既有 golden 过期，不是本次审查/评分回归）。真机运行中视觉识别与残局走子均正常。
+- 手机状态：0.3.56 已装（package com.xq.assist, versionCode 59），停在 JJ 对局结算「胜」页，无障碍服务与浮窗正常；日志已拉回本地 `tools/tmp/xq_safety_live.log`（最后 Watchdog 21:29:03）。
