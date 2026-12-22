@@ -165,6 +165,50 @@ class GameController {
         message = "点你的棋子选中，再点落点"
     }
 
+    /** 把自动/帮我下确认过的盘面同步到主界面棋盘（不覆盖当前提示文字）。 */
+    fun adoptFen(fen: String) {
+        val board = fen.substringBefore(' ').trim()
+        if (board.isEmpty() || board == pos.toFen().substringBefore(' ')) return
+        pos = Position(fen)
+        hint = null
+        selected = -1
+        targets = emptySet()
+        lastMove = 0
+        undoStack.clear()
+    }
+
+    /**
+     * 盘面纠错：点一格按「空 → 红帅仕相马车炮兵 → 黑将士象马车炮卒 → 空」循环切换棋子。
+     * 改完的盘面交给 gc.pos 用于显示与手动求招/算分，并登记到 BoardPreview。
+     */
+    fun cycleSquare(sq: Int) {
+        if (sq !in 0..89) return
+        val order = intArrayOf(
+            0,
+            xq.Pc.of(xq.Pc.RED, xq.Pc.K), xq.Pc.of(xq.Pc.RED, xq.Pc.A), xq.Pc.of(xq.Pc.RED, xq.Pc.B),
+            xq.Pc.of(xq.Pc.RED, xq.Pc.N), xq.Pc.of(xq.Pc.RED, xq.Pc.R), xq.Pc.of(xq.Pc.RED, xq.Pc.C),
+            xq.Pc.of(xq.Pc.RED, xq.Pc.P),
+            xq.Pc.of(xq.Pc.BLACK, xq.Pc.K), xq.Pc.of(xq.Pc.BLACK, xq.Pc.A), xq.Pc.of(xq.Pc.BLACK, xq.Pc.B),
+            xq.Pc.of(xq.Pc.BLACK, xq.Pc.N), xq.Pc.of(xq.Pc.BLACK, xq.Pc.R), xq.Pc.of(xq.Pc.BLACK, xq.Pc.C),
+            xq.Pc.of(xq.Pc.BLACK, xq.Pc.P)
+        )
+        val cur = pos.b[sq]
+        var idx = 0
+        for (i in order.indices) if (order[i] == cur) { idx = i; break }
+        val next = order[(idx + 1) % order.size]
+        val oldName = xq.Pc.name(cur)
+        pos.b[sq] = next
+        val side = if (pos.side == xq.Pc.RED) "w" else "b"
+        val newFen = "${pos.toFen().substringBefore(' ')} $side - - 0 1"
+        pos = Position(newFen)
+        hint = null
+        selected = -1
+        targets = emptySet()
+        BoardPreview.markCorrected(newFen)
+        message = "盘面纠错：第 ${sq / 9 + 1} 行第 ${sq % 9 + 1} 列 $oldName → ${xq.Pc.name(next)}（点「完成纠错」退出）"
+        LogFile.w("BoardEdit", "逐格纠错 sq=$sq $oldName→${xq.Pc.name(next)} board=${newFen.substringBefore(' ')}")
+    }
+
     fun tap(sq: Int, scope: CoroutineScope) {
         val p = pos.b[sq]
         if (selected < 0) {
@@ -380,6 +424,13 @@ fun App() {
     val ctx = LocalContext.current
     val scope = AppCore.scope
     val gc = AppCore.gc
+    // 盘面预览/纠错：自动或帮我下每确认一帧就同步到主棋盘；纠错模式下点格子循环切换棋子。
+    var correcting by remember { mutableStateOf(false) }
+    val liveFen = BoardPreview.fen
+    val liveRev = BoardPreview.revision
+    LaunchedEffect(liveFen, liveRev) {
+        if (!correcting && liveFen.isNotEmpty()) gc.adoptFen(liveFen)
+    }
     val mpLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val d = res.data
         if (res.resultCode == android.app.Activity.RESULT_OK && d != null) {
@@ -425,6 +476,7 @@ fun App() {
                 .background(Bg)
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             // 标题栏
@@ -493,19 +545,41 @@ fun App() {
             Spacer(Modifier.height(6.dp))
 
             // 棋盘
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            Box(Modifier.fillMaxWidth().height(300.dp)) {
                 BoardCanvas(
                     pos = gc.pos,
                     selected = gc.selected,
                     targets = gc.targets,
                     lastMove = gc.lastMove,
                     hintMove = h?.move,
-                    onTap = { gc.tap(it, scope) },
+                    onTap = { if (correcting) gc.cycleSquare(it) else gc.tap(it, scope) },
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            // 盘面预览状态行：来源、走子方、是否已纠错；按钮切换纠错模式。
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val previewText = when {
+                    liveFen.isEmpty() -> "盘面预览：还没有识别结果"
+                    correcting -> "纠错模式：点格子切换 空→红方→黑方"
+                    BoardPreview.corrected -> "盘面预览：已手动纠错（${BoardPreview.source}）"
+                    else -> "盘面预览：${BoardPreview.source}确认的盘面 · 轮到" +
+                        (if (liveFen.contains(" w ")) "红方" else "黑方")
+                }
+                Text(
+                    previewText, color = if (correcting) Accent else TextDim, fontSize = 11.sp,
+                    fontFamily = XqFont, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Ctrl(if (correcting) "完成纠错" else "盘面纠错", on = correcting, modifier = Modifier.weight(0.42f)) {
+                    correcting = !correcting
+                    gc.message = if (correcting) "纠错模式：点格子切换棋子，改完点「完成纠错」"
+                        else "已退出纠错；可点「求招」或「算分」用校正后的盘面"
+                    LogFile.w("BoardEdit", if (correcting) "进入盘面纠错" else "退出盘面纠错")
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
 
             // 控制区：两行等宽按钮，视觉一致
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

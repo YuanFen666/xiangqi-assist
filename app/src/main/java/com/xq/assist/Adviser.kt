@@ -160,6 +160,7 @@ object Adviser {
             pos.side = mine
             gc.loadFen(finalFen, shot.low)
             gc.pos.side = pos.side
+            BoardPreview.publish(finalFen, "帮我下")
             val grid = shot.grid
             LogFile.w(
                 TAG,

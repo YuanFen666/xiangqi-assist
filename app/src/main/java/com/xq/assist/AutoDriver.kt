@@ -994,6 +994,7 @@ object AutoDriver {
                 }
                 pos.side = mine
                 LogFile.w(TAG, "盘面 ${shot.fen} 我方=${if (mine == Pc.RED) "红" else "黑"}")
+                BoardPreview.publish(shot.fen, "自动")
                 val legal = IntArray(192)
                 val n = pos.generateLegal(legal)
                 if (n <= 0) {
