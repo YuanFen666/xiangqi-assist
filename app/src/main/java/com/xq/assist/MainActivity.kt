@@ -462,8 +462,11 @@ fun App() {
     gc.appCtx = ctx.applicationContext
     gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
     ThinkTuning.load(ctx)
+    PowerGuard.load(ctx)
     var adaptiveOn by remember { mutableStateOf(ThinkTuning.adaptive) }
     var bookOn by remember { mutableStateOf(ThinkTuning.openingBook) }
+    var lowGuardOn by remember { mutableStateOf(PowerGuard.lowBattery) }
+    var hotGuardOn by remember { mutableStateOf(PowerGuard.highTemp) }
     // 浮窗开关：初值取 FloatHost 里记住的选择（ensure() 会先把它从 prefs 读出来）。
     var floatOn by remember { mutableStateOf(!FloatHost.userHidden) }
     var bgAlphaPct by remember {
@@ -789,6 +792,52 @@ fun App() {
                     fontSize = 11.sp,
                     fontFamily = XqFont,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("低电保护", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(4.dp))
+                Switch(
+                    checked = lowGuardOn,
+                    onCheckedChange = { v ->
+                        lowGuardOn = v
+                        PowerGuard.setLowBattery(ctx, v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (lowGuardOn) "电量≤14%且未充电时先停自动" else "已关闭 · 低电时不拦自动",
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    fontFamily = XqFont,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("高温保护", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Spacer(Modifier.width(4.dp))
+                Switch(
+                    checked = hotGuardOn,
+                    onCheckedChange = { v ->
+                        hotGuardOn = v
+                        PowerGuard.setHighTemp(ctx, v)
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (hotGuardOn) "电池≥48°C时先停自动" else "已关闭 · 高温时不拦自动",
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    fontFamily = XqFont,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

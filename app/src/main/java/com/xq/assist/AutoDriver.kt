@@ -414,6 +414,7 @@ private fun syncManualBase(fen: String) {
         }
         ctxRef = ctx.applicationContext
         // 启动前读一次最新电池状态，别沿用上一轮最多 5 秒前的缓存。
+        PowerGuard.load(ctx.applicationContext)
         PowerGuard.invalidate()
         PowerGuard.blockReason(ctx.applicationContext)?.let { why ->
             status("省电保护：$why")
