@@ -1717,3 +1717,16 @@ if (w > hh) {
   - `tap 1109 1990` → 93%；`tap 1086 1990` → 日志 `AutoTap 浮窗背景不透明度：90%`，`run-as com.xq.assist cat shared_prefs/float_panel.xml` 确认 `<float name="bgAlpha" value="0.9" />`（用户偏好已落盘）。最终把滑杆调回默认 90%，手机留在主界面 0.3.51。
 - 版本 `app/build.gradle.kts` versionCode 53→54、versionName 0.3.50→0.3.51。改动提交见下一条 commit。
 - 剩余改进清单（goal 继续）：自适应思考与开局库、首次权限向导、每手安全审查加强、手动纠错回注自动驱动基准。
+
+## 4.25 2026-12-22 19:09–19:26 0.3.52：首次使用 / 权限掉了时的三步自检卡（真机验证）
+
+- 新增 `app/src/main/java/com/xq/assist/PermissionGuide.kt`：`PermissionState.read(ctx)` 同时检查三项——无障碍（`AutoTapService.current() != null`）、悬浮窗（`Settings.canDrawOverlays`）、忽略电池优化（`PowerManager.isIgnoringBatteryOptimizations`）。主界面标题下显示一张深色卡，只列出**缺的**项目；缺项有黄色按钮，齐全时整张卡不占位置。
+- 主界面 `MainActivity.kt` 标题栏下方调用 `PermissionGuide()`。卡片每 1.2 秒重读一次状态（界面不重建也能在用户从系统设置返回后自动更新）。
+- 按钮动作：无障碍 → `ACTION_ACCESSIBILITY_SETTINGS`；悬浮窗 → `ACTION_MANAGE_OVERLAY_PERMISSION`（带本包 URI）；电池 → 清单新增 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 后用 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 直接弹系统确认框（系统无此页时退回 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`）。每次点击写日志 `PermGuide 点「去开启」：…`。
+- **真机实测（0.3.52，versionCode 55）**：
+  - 重装后无障碍被系统关闭时，卡片显示「无障碍服务：未开启 / 去开启」「悬浮窗：已开启」「忽略电池优化：未开启 / 去设置」；无障碍重新开启后卡片状态变为两项 ✓，只剩「还差一项：忽略电池优化…」（截图 `tools/tmp/t_1924_s.jpg`）。
+  - `uiautomator dump` 读到「忽略电池优化：未开启」和「去设置」按钮；按当前画面真实像素点按钮（缩略图坐标 ×2.8837，约 `(1050,1120)`）→ 日志 `PermGuide 点「去开启」：电池优化（系统确认框）`，`mCurrentFocus` 变为 `com.android.settings/.fuelgauge.RequestIgnoreBatteryOptimizations`，截图 `tools/tmp/t_1927_s.jpg` 显示系统弹窗「要允许应用一直在后台运行吗？… 拒绝 / 允许」。
+  - 点「允许」后 `dumpsys deviceidle whitelist` 出现 `user,com.xq.assist,10440`；3 秒后截图 `tools/tmp/t_1928_s.jpg` 权限卡已整张消失、棋盘与控件恢复完整显示，证明三项齐全后自动收起不需重启。
+  - 踩坑：ColorOS 列表页/确认框坐标必须按当前截图换算（`430×961` 缩略图 ×2.8837 到 1240×2772），用旧 dump 坐标会点到空白；`uiautomator dump` 运行时无障碍服务可能瞬时显示未开启，以截图和 `settings get` 为准。
+- 版本 `app/build.gradle.kts` versionCode 54→55、versionName 0.3.51→0.3.52。APK `app/build/outputs/apk/debug/app-debug.apk` 73,406,565 字节，SHA-256 `99103C5A4DC5CA4B13BA68AB3DECD1AE33606D66FFE0F294DB9AC29A42CC3B4E`。
+- 剩余改进清单：自适应思考与开局库、每手安全审查加强、手动纠错回注自动驱动基准。

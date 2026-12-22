@@ -548,6 +548,9 @@ fun App() {
                 )
             }
 
+            // 首次使用 / 权限掉了：缺哪项显示哪项，点按钮直接去系统设置；齐全时不占位置。
+            PermissionGuide()
+
             Spacer(Modifier.height(6.dp))
 
             // 棋盘
