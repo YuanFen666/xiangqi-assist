@@ -75,6 +75,12 @@ object FloatHost {
             "用户开关浮窗：显示=" + visible + (if (p == null) "（浮窗还没创建，可能没给悬浮窗权限）" else "")
         )
     }
+    fun setBgAlpha(ctx: Context, alpha: Float) {
+        val a = alpha.coerceIn(0.35f, 1f)
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putFloat("bgAlpha", a).apply()
+        p?.applyBgAlpha(a)
+        LogFile.w("AutoTap", "浮窗背景不透明度：" + (a * 100).toInt() + "%")
+    }
 
     /** 上一次识别到的棋盘范围（屏幕坐标），由 AutoReader 每次读盘成功后写入 */
     @Volatile var boardRect: android.graphics.Rect? = null
@@ -293,7 +299,8 @@ class FloatPanel(private val ctx: Context) {
             setPadding(dp(8), dp(4), dp(8), dp(4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#E6181A20"))      // 半透明深色
+                val bgA = prefs.getFloat("bgAlpha", 0.90f).coerceIn(0.35f, 1f)
+                setColor(Color.argb((bgA * 255).toInt(), 0x18, 0x1A, 0x20))      // 半透明深色，可在主界面调不透明度
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
         }
@@ -936,6 +943,16 @@ class FloatPanel(private val ctx: Context) {
         try { wm.removeView(r) } catch (e: Exception) {}
         root = null
         HintBus.listener = null
+    }
+
+    /** 主界面滑杆实时调浮窗卡片背景不透明度；按钮、文字和边框保持清晰。 */
+    fun applyBgAlpha(alpha: Float) {
+        val a = alpha.coerceIn(0.35f, 1f)
+        val r = root ?: return
+        val bg = r.background as? GradientDrawable ?: return
+        bg.setColor(Color.argb((a * 255).toInt(), 0x18, 0x1A, 0x20))
+        bg.setStroke(dpOut(1), Color.parseColor("#33FFFFFF"))
+        r.invalidate()
     }
 
     /** 展开/收起正文。收起后去掉正文那行（50dp），只剩标题+评分+按钮，挡棋盘的面积最小。

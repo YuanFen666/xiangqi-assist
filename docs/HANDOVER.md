@@ -1706,3 +1706,14 @@ if (w > hh) {
   - **边界**：手动纠错只影响主界面显示与主界面「求招/算分」的手动分析，**不反向改写自动驱动（AutoDriver）的识别结果与兜底逻辑**；自动下棋仍用自身读盘、复核与修盘。若要在自动模式下强行纠正识别，需先停自动、纠错后用「求招」看校正盘面，或等后续把纠错注入自动基准。
 - 构建日志 `tools/tmp/build-1222-1527.log`、`build-1222-1538.log`，两次 BUILD SUCCESSFUL。APK `app/build/outputs/apk/debug/app-debug.apk` 大小 73,120,786 字节，SHA-256 `D27BF5BB24E1C01F3523FE5016E3E87EA2D555B4E762352546FDC1F3EDC1A631`。
 - **剩余改进项**：自适应思考与开局库、首次权限向导、每手安全审查继续加强、把纠错结果回注自动驱动基准。
+
+## 4.24 2026-12-22 19:09–19:16 0.3.51：浮窗背景不透明度可调（主界面滑杆，真机验证）
+
+- `FloatPanel.kt`：`FloatHost.setBgAlpha(ctx, alpha)` 把 `bgAlpha`（0.35–1.0）存入 `SharedPreferences("float_panel")`、立即调用 `FloatPanel.applyBgAlpha(a)` 并写日志「浮窗背景不透明度：N%」；`FloatPanel.show()` 建卡片时从偏好读入 `bgAlpha`（默认 0.90）用 `Color.argb((a*255), 0x18,0x1A,0x20)` 作为圆角背景色；`applyBgAlpha` 取 `root.background as GradientDrawable` 就地 `setColor` + `setStroke` + `invalidate`，只改卡片背景，按钮/文字/边框保持清晰。
+- `MainActivity.kt`：主界面「显示悬浮窗」开关下方新增「浮窗背景不透明度 N%」滑杆（`bgAlphaPct`，范围 35–100，初值读 prefs）；拖动时同步调用 `FloatHost.setBgAlpha(ctx, pct/100f)`。滑杆是普通 Compose Slider，真机上滑到主界面下半部即可看到。
+- **真机实测（0.3.51，versionCode 54，包名 com.xq.assist）**：19:11 构建成功（BUILD SUCCESSFUL 1m32s，APK 73,122,334 字节，SHA-256 `1A1E145D6F90A9DD7F07710A382DE8AFDBD076697D03B5F1E40448F15060B79B`），`adb install -r` Success；`settings put secure enabled_accessibility_services …` 重开无障碍（首次启动系统弹「检测到获取无障碍权限」点「保持开启」）。
+  - 主界面截图确认新滑杆显示「浮窗背景不透明度 90%」，底部浮窗同步显示。
+  - `adb shell input tap 900 1990`（滑杆轨道，经 `uiautomator dump` 确认 SeekBar bounds `[620,1915][1198,2069]`，之前误用 y=2105 点不到）→ 日志 `AutoTap 浮窗背景不透明度：66%`，截图 `tools/tmp/t_1917_s.jpg` 中浮窗背景变淡、按钮和文字仍清晰（读屏/帮我下/思4s/自动/算分/标定）。
+  - `tap 1109 1990` → 93%；`tap 1086 1990` → 日志 `AutoTap 浮窗背景不透明度：90%`，`run-as com.xq.assist cat shared_prefs/float_panel.xml` 确认 `<float name="bgAlpha" value="0.9" />`（用户偏好已落盘）。最终把滑杆调回默认 90%，手机留在主界面 0.3.51。
+- 版本 `app/build.gradle.kts` versionCode 53→54、versionName 0.3.50→0.3.51。改动提交见下一条 commit。
+- 剩余改进清单（goal 继续）：自适应思考与开局库、首次权限向导、每手安全审查加强、手动纠错回注自动驱动基准。

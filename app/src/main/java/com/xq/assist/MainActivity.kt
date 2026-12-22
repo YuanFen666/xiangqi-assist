@@ -457,6 +457,12 @@ fun App() {
     gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
     // 浮窗开关：初值取 FloatHost 里记住的选择（ensure() 会先把它从 prefs 读出来）。
     var floatOn by remember { mutableStateOf(!FloatHost.userHidden) }
+    var bgAlphaPct by remember {
+        mutableIntStateOf(
+            (ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getFloat("bgAlpha", 0.90f) * 100)
+                .toInt().coerceIn(35, 100)
+        )
+    }
     // 浮窗只要「显示在其他应用上层」权限，和无障碍无关：一进来就挂上
     LaunchedEffect(Unit) {
         JjVision.attach(ctx.applicationContext)
@@ -732,6 +738,18 @@ fun App() {
                     color = TextDim,
                     fontSize = 11.sp,
                     fontFamily = XqFont
+                )
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("浮窗背景不透明度 ${bgAlphaPct}%", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
+                Slider(
+                    value = bgAlphaPct.toFloat(),
+                    onValueChange = { v ->
+                        bgAlphaPct = v.toInt().coerceIn(35, 100)
+                        FloatHost.setBgAlpha(ctx, bgAlphaPct / 100f)
+                    },
+                    valueRange = 35f..100f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
             }
 
