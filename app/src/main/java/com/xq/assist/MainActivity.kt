@@ -456,7 +456,7 @@ fun App() {
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
                 Text(
-                    "日志",
+                    "诊断包",
                     color = Link,
                     fontSize = 12.sp,
                     fontFamily = XqFont,

@@ -81,7 +81,10 @@ object LogExport {
             dir.listFiles { f -> f.name.startsWith("xq-diag-") && f.name.endsWith(".zip") }?.forEach { it.delete() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val out = File(dir, "xq-diag-$stamp.zip")
-            val base = c.getExternalFilesDir(null)
+            // 注意：AutoReader 把失败帧/原始诊断帧写在 filesDir（内部私有目录）下，
+            // 不是 getExternalFilesDir。之前这里用外部目录，真机点导出只打进 report.txt，
+            // 一张帧都没有；2026-12-22 真机实测抓包后改为 filesDir。
+            val base = c.filesDir
             java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
                 fun add(name: String, f: File) {
                     if (!f.isFile) return

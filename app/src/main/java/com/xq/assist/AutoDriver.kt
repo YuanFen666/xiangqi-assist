@@ -1098,7 +1098,7 @@ object AutoDriver {
                             val gate = maxOf(12, wantDepth - 4)
                             if (p != null && p.depth >= gate) {
                                 info = p
-                                tag = "预判命中 d${p.depth}"
+                                tag = "预判命中"
                             } else if (p != null) {
                                 LogFile.w(TAG, "预判命中但深度 ${p.depth} 不够闸门 $gate（本档目标 $wantDepth），照常真搜")
                             }
@@ -1109,7 +1109,7 @@ object AutoDriver {
                             val e = PosCache.get(fen, wantDepth)
                             if (e != null) {
                                 info = xq.UciEngine.Info(e.ucci, e.cp, e.mate, e.depth, e.pv, 0L)
-                                tag = "局面缓存 d${e.depth}"
+                                tag = "局面缓存"
                             }
                         }
                         if (info == null) {
@@ -1117,7 +1117,7 @@ object AutoDriver {
                             info = try { PikafishHost.analyze(ctx, fen, thinkMs, wantDepth) } catch (t: Throwable) { null }
                             if (info != null && info.bestMove.length >= 4) {
                                 PosCache.put(fen, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
-                                tag = "Pikafish d${info.depth}"
+                                tag = "Pikafish"
                             }
                         }
                         if (info != null && info.bestMove.length >= 4) {
