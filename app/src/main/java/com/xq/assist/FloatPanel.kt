@@ -445,8 +445,16 @@ class FloatPanel(private val ctx: Context) {
                 }
             }
         }
-        // 支招：一键读当前真机盘面 + 引擎算一手，结果直接进浮窗正文（不点棋盘）
-        val btnHint = smallBtn("帮我下") { expand(); Adviser.ask(ctx) }
+        // 「帮我下」：点一下 = 读当前真机盘面、算一手并替你落子；
+        // 长按 = 纯支招，只把建议走法和评分写进浮窗正文，绝不点棋盘。
+        val btnHint = smallBtn("帮我下") { expand(); Adviser.ask(ctx) }.apply {
+            contentDescription = "点一下帮我下，长按只支招不出手"
+            setOnLongClickListener {
+                expand()
+                Adviser.ask(ctx, place = false)
+                true
+            }
+        }
         // 思考时长档位：点一下往下走一档，转圈。时间越长搜得越深，但每步也更慢。
         // 1.5s≈d16 3s≈d20 5s≈d25 8s≈d27 12s≈d29（真机实测，8 核 6 线程 128MB 哈希）
         fun thinkLabel(): String {

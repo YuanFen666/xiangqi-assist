@@ -270,6 +270,7 @@ object AutoDriver {
         AutoReader.loadSkin(ctx)
         PosCache.load(ctx)
         ReplyBook.load(ctx)
+        Timeline.onAutoStart()
         // 预判专用的 1 号引擎实例提前在后台拉起来（首次要加载 50MB NNUE，1~3 秒），
         // 不然第一手预判会白等这段时间。
         Thread {
@@ -679,6 +680,7 @@ object AutoDriver {
                 // 结果红方还没动我们就抢着点（22:51 实测白点一手 c6c5）。开局永远红先。
                 val pureOpening = shot.fen.substringBefore(' ') == OPENING_FEN
                 if (pureOpening) {
+                    Timeline.onOpening()
                     if (turnFor != Pc.RED) {
                         LogFile.w(TAG, "识别到开局盘面，轮次归红方先走")
                         turnFor = Pc.RED
@@ -886,6 +888,14 @@ object AutoDriver {
                     waitSince = 0L
                     LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
                     lastFen = shot.fen
+                    // moverByLegalMove 返回的是走子方（0/1），不是着法编码；对手这一步的真实
+                    // UCCI/中文记谱要从基准局面逐个合法着法比对新盘面找出来。两步并一帧时不猜单步。
+                    if (mv != mine && !twoStep) {
+                        val found = findOpponentMove(baseFen, shot.fen, mv)
+                        if (found != null) {
+                            Timeline.record(mv, found.first, found.second, "", "对手", shot.fen.substringBefore(' '))
+                        }
+                    }
                     }
                 }
                 if (chkMine != chkOpp) {
@@ -1288,6 +1298,7 @@ object AutoDriver {
      */
     private fun finishGame() {
         LogFile.w(TAG, "本局结束，停止自动（下一局由用户自己开）")
+        Timeline.finish("对局结束")
         // 浮窗**不挪也不藏**：用户 16:20 明确要求位置由他自己摆。这里已经不自动点
         // 「再来一局」了，面板压着那个按钮没有功能影响，挪走反而会把用户摆好的位置顶掉。
         stop()
@@ -1924,6 +1935,18 @@ object AutoDriver {
                 val rawBoard0 = shot?.fen?.substringBefore(' ')
                 val beforeBoard = before.substringBefore(' ')
                 val oppSide0 = if (lastMine == Pc.RED || lastMine == Pc.BLACK) 1 - lastMine else -1
+                fun recordOwnOnce() {
+                    if (lastMine != Pc.RED && lastMine != Pc.BLACK) return
+                    if (lastOwnFrom !in 0..89 || lastOwnTo !in 0..89) return
+                    val mvOwn = (lastOwnFrom shl 8) or lastOwnTo
+                    val uOwn = Notation.ucci(mvOwn)
+                    val cnOwn = runCatching { Notation.move(Position(beforeBoard), mvOwn) }.getOrNull()
+                    val scoreOwn = if (EvalBus.has) xq.EvalText.scoreLabel(EvalBus.redCp, EvalBus.mateRed) else ""
+                    Timeline.record(
+                        lastMine, if (cnOwn.isNullOrEmpty() || cnOwn == "??") uOwn else cnOwn, uOwn,
+                        scoreOwn, "自动", expected.substringBefore(' ')
+                    )
+                }
                 // 对手落点上的子被认成同色另一种子（实际黑车吃兵落 g5 被认成黑卒）：先从 expected
                 // 出发把对手每个合法着法走一遍，唯一一格同色认错的结果才是真实盘面。
                 val noisyOpp = if (rawBoard0 != null && expected.isNotEmpty() && oppSide0 >= 0)
@@ -1986,6 +2009,7 @@ object AutoDriver {
                         }
                     }
                     fen == expected || noiseClose -> {
+                        recordOwnOnce()
                         applied++
                         noEffectPending = 0
                         verifyNull = 0
@@ -2108,6 +2132,7 @@ object AutoDriver {
                         }
                         // 对手已经应招了：基准留在 expected，下一轮读到新盘面自然会接着走。
                         // applied 必须加：对手能应招就说明我方那步已经落稳了。
+                        recordOwnOnce()
                         applied++
                         verifyNull = 0
                         verifyShaky = 0
@@ -2394,6 +2419,26 @@ object AutoDriver {
      * @return 一步能解释时返回走子方（Pc.RED / Pc.BLACK）；两步能解释时返回 10 + 对手方
      *         （调用方按 turnFor = 1 - (返回值-10) = 我方 算下一手）；解释不了返回 -1
      */
+    /** 在 prevFen 里找走子方 side 走出的一步合法着法，使其结果恰好等于 curFen；返回（中文记谱, UCCI）。 */
+    private fun findOpponentMove(prevFen: String, curFen: String, side: Int): Pair<String, String>? {
+        val target = fenBoard(curFen.substringBefore(' '))
+        if (target.size != 90) return null
+        val fen = sideFen(prevFen.substringBefore(' '), side)
+        val probe = try { Position(fen) } catch (_: Throwable) { return null }
+        val out = IntArray(192)
+        val n = try { probe.generateLegal(out) } catch (_: Throwable) { return null }
+        for (i in 0 until n) {
+            val m = out[i]
+            val pos = try { Position(fen) } catch (_: Throwable) { continue }
+            try { pos.doMove(m) } catch (_: Throwable) { continue }
+            if (!sameBoard(pos.b, target)) continue
+            val u = try { Notation.ucci(m) } catch (_: Throwable) { continue }
+            val cn = try { Notation.move(Position(fen), m) } catch (_: Throwable) { "" }
+            return Pair(if (cn.isEmpty() || cn == "??") u else cn, u)
+        }
+        return null
+    }
+
     private fun moverByLegalMove(prevFen: String, curFen: String, mine: Int): Int {
         val prev = prevFen.substringBefore(' ')
         val cur = curFen.substringBefore(' ')

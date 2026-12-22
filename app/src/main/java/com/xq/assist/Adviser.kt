@@ -45,7 +45,11 @@ object Adviser {
         return if (rk > bk) Pc.RED else Pc.BLACK
     }
 
-    fun ask(ctx: Context?) {
+    /**
+     * @param place true = 算完自动替你落子一手（「帮我下」）；
+     *              false = 纯支招，只把建议走法、评分和来源写进浮窗，绝不点棋盘。
+     */
+    fun ask(ctx: Context?, place: Boolean = true) {
         val now = System.currentTimeMillis()
         if (busy && now - busyAt < 12000L) {
             HintBus.plain("上一手还在想，稍等一下")
@@ -70,7 +74,7 @@ object Adviser {
         busyAt = now
         val gen = ++askGen
         HintBus.plain("正在读盘…")
-        readLoop(c, gc, gen, now, 0, "", 0, "")
+        readLoop(c, gc, gen, now, 0, "", 0, "", place)
     }
 
     /**
@@ -88,7 +92,8 @@ object Adviser {
         tries: Int,
         lastCandidate: String,
         hits: Int,
-        lastNote: String
+        lastNote: String,
+        place: Boolean
     ) {
         if (gen != askGen) return
         val elapsed = System.currentTimeMillis() - startedAt
@@ -116,7 +121,7 @@ object Adviser {
                     else -> 160L
                 }
                 main.postDelayed({
-                    readLoop(c, gc, gen, startedAt, tries + 1, lastCandidate, hits, detail.ifEmpty { "没找到棋盘" })
+                    readLoop(c, gc, gen, startedAt, tries + 1, lastCandidate, hits, detail.ifEmpty { "没找到棋盘" }, place)
                 }, delay)
                 return@readOnce
             }
@@ -126,7 +131,7 @@ object Adviser {
                 val why = AutoDriver.strictIllegalFen(shot.fen) ?: "盘面不合理"
                 if (tries == 0 || why != lastNote) LogFile.w(TAG, "候选盘面没修好（$why）：${shot.fen}")
                 main.postDelayed({
-                    readLoop(c, gc, gen, startedAt, tries + 1, "", 0, why)
+                    readLoop(c, gc, gen, startedAt, tries + 1, "", 0, why, place)
                 }, 140L)
                 return@readOnce
             }
@@ -136,7 +141,7 @@ object Adviser {
             if (!stableNow && nextHits < 2) {
                 val note = if (fix.how.isEmpty()) "盘面还没稳定" else fix.how
                 main.postDelayed({
-                    readLoop(c, gc, gen, startedAt, tries + 1, board, nextHits, note)
+                    readLoop(c, gc, gen, startedAt, tries + 1, board, nextHits, note, place)
                 }, 130L)
                 return@readOnce
             }
@@ -156,15 +161,18 @@ object Adviser {
             gc.loadFen(finalFen, shot.low)
             gc.pos.side = pos.side
             val grid = shot.grid
-            LogFile.w(TAG, "开始算招，我方=${if (mine == Pc.RED) "红" else "黑"}（算完会替你走这一手）")
+            LogFile.w(
+                TAG,
+                "开始算招，我方=${if (mine == Pc.RED) "红" else "黑"}（${if (place) "算完会替你走这一手" else "只支招，不点棋盘"}）"
+            )
             gc.compute(AppCore.scope, playInternally = false) { pick ->
-                if (gen == askGen) afterCompute(c, gen, grid, finalFen, pick)
+                if (gen == askGen) afterCompute(c, gen, grid, finalFen, pick, place)
             }
         }
     }
 
     /** 引擎算完：校验着法合法后，用无障碍点棋盘起点和落点，只走这一手 */
-    private fun afterCompute(c: Context, gen: Int, grid: xq.vision.BoardGrid, fen: String, pick: EnginePick) {
+    private fun afterCompute(c: Context, gen: Int, grid: xq.vision.BoardGrid, fen: String, pick: EnginePick, place: Boolean) {
         val h = pick.hint
         if (h == null || h.move == 0) {
             busy = false
@@ -197,6 +205,17 @@ object Adviser {
             HintBus.plain("算出的着法不合法，没动棋子")
             return
         }
+        val scoreText = xq.EvalText.scoreLabel(pick.redCp, pick.mateRed)
+        if (!place) {
+            // 纯支招：走到这里只完成了合法着法校验，下面绝不调用 AutoPlayer.playMoveNow。
+            busy = false
+            LogFile.w(
+                TAG,
+                "只支招不出手：建议 ${h.chinese} ${h.ucci} 评分=$scoreText 深度=${h.depth} 来源=${pick.source} 红方视角=${pick.redCp} 杀=${pick.mateRed}"
+            )
+            HintBus.plain("建议走：${h.chinese}（${h.ucci}）　$scoreText　${pick.source} d${pick.depth}（只支招，没动棋子）")
+            return
+        }
         val after = Position(fen)
         after.doMove(h.move)
         val expected = after.toFen().substringBefore(' ')
@@ -204,7 +223,7 @@ object Adviser {
         busyAt = System.currentTimeMillis()
         LogFile.w(
             TAG,
-            "代走一步：${h.chinese} ${h.ucci} 起点=$from 落点=$to 深度=${h.depth} 评分=${h.scoreText} " +
+            "代走一步：${h.chinese} ${h.ucci} 起点=$from 落点=$to 深度=${h.depth} 评分=$scoreText " +
                 "来源=${pick.source} 红方视角=${pick.redCp} 杀=${pick.mateRed}"
         )
         HintBus.plain("正在落子：${h.chinese}…")
@@ -216,13 +235,13 @@ object Adviser {
                 HintBus.plain("落子失败：无障碍服务可能断开了")
             } else {
                 LogFile.w(TAG, "已发出落子点击 ${h.ucci}，等待复查盘面")
-                verifyMove(c, gen, base, expected, h, 0)
+                verifyMove(c, gen, base, expected, h, 0, pick)
             }
         }
     }
 
     /** 落子后复查几帧：读到预期盘面 = 走成；一直是原盘面 = 没走成（多半还没轮到我方或点击被吞） */
-    private fun verifyMove(c: Context, gen: Int, baseBoard: String, expectedBoard: String, h: Reason.Hint, attempt: Int) {
+    private fun verifyMove(c: Context, gen: Int, baseBoard: String, expectedBoard: String, h: Reason.Hint, attempt: Int, pick: EnginePick) {
         if (gen != askGen) return
         busyAt = System.currentTimeMillis()
         if (attempt >= VERIFY_TRIES) {
@@ -243,6 +262,16 @@ object Adviser {
                 }
                 if (board == expectedBoard) {
                     busy = false
+                    // 落子方 = 着法起点上的棋子颜色；用实际走的着法判断，不靠界面朝向猜。
+                    val moverSide = runCatching {
+                        val p = Position("$baseBoard w - - 0 1")
+                        val piece = p.b[h.move shr 8]
+                        if (piece != 0) xq.Pc.side(piece) else xq.Pc.RED
+                    }.getOrDefault(xq.Pc.RED)
+                    Timeline.record(
+                        moverSide, h.chinese, h.ucci,
+                        xq.EvalText.scoreLabel(pick.redCp, pick.mateRed), "帮我下", expectedBoard
+                    )
                     LogFile.w(TAG, "落子成功：${h.chinese} ${h.ucci} 复查盘面=$board（第${attempt + 1}次读到）")
                     HintBus.plain("已帮你走：${h.chinese}（${h.ucci}）")
                     return@readOnce
@@ -250,12 +279,21 @@ object Adviser {
                 if (board.isNotEmpty() && board != baseBoard) {
                     // 对方应得很快（或个别子被误读）：盘面已经离开原局面，不再重重点击，按已落子处理并留日志
                     busy = false
+                    val moverSide2 = runCatching {
+                        val p = Position("$baseBoard w - - 0 1")
+                        val piece = p.b[h.move shr 8]
+                        if (piece != 0) xq.Pc.side(piece) else xq.Pc.RED
+                    }.getOrDefault(xq.Pc.RED)
+                    Timeline.record(
+                        moverSide2, h.chinese, h.ucci,
+                        xq.EvalText.scoreLabel(pick.redCp, pick.mateRed), "帮我下", expectedBoard
+                    )
                     LogFile.w(TAG, "落子后盘面已变化（不是精确的预期盘面）：实际=$board 预期=$expectedBoard 着法=${h.ucci}")
                     HintBus.plain("已帮你走：${h.chinese}（${h.ucci}）")
                     return@readOnce
                 }
                 if (attempt == 0) LogFile.w(TAG, "落子后复查第1帧：detail=$detail 盘面=${board.ifEmpty { "(空)" }} 期望=$expectedBoard")
-                verifyMove(c, gen, baseBoard, expectedBoard, h, attempt + 1)
+                verifyMove(c, gen, baseBoard, expectedBoard, h, attempt + 1, pick)
             }
         }, if (attempt == 0) 650L else 330L)
     }

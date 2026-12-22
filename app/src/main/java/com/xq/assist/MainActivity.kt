@@ -674,7 +674,7 @@ fun App() {
             ) {
                 if (h == null) {
                     Text(
-                        if (gc.thinking) "引擎正在计算…" else "点「求招」或直接走棋，这里会显示下一步该怎么走、为什么。",
+                        if (gc.thinking) "引擎正在计算…" else "点「求招」或直接走棋，这里会显示下一步该怎么走、为什么。浮窗「帮我下」点一下代走一手，长按只支招不出手。",
                         color = TextDim, fontSize = 13.sp, fontFamily = XqFont
                     )
                 } else {
@@ -707,6 +707,53 @@ fun App() {
                             "预计：" + h.pvChinese.joinToString("  "),
                             color = Color(0xFF90CAF9), fontSize = 12.sp, fontFamily = XqFont
                         )
+                    }
+                }
+            }
+
+            // 本局时间线：自动下棋 / 帮我下确认落下的每一手（含对手应招），只存在内存里。
+            val tlMoves = Timeline.moves
+            if (tlMoves.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp, max = 150.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .border(1.dp, Line, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("本局时间线", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = XqFont)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (Timeline.result.isNotEmpty()) Timeline.result else "共 ${tlMoves.size} 手",
+                            color = TextDim, fontSize = 11.sp, fontFamily = XqFont
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    tlMoves.forEach { m ->
+                        val isRed = m.side == Pc.RED
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${m.n}.", color = TextDim, fontSize = 11.sp, fontFamily = XqFont, modifier = Modifier.width(24.dp))
+                            Text(
+                                if (isRed) "红" else "黑",
+                                color = if (isRed) Color(0xFFE57373) else Color(0xFF90CAF9),
+                                fontSize = 12.sp, fontFamily = XqFont, modifier = Modifier.width(20.dp)
+                            )
+                            Text(
+                                m.cn, color = TextMain, fontSize = 13.sp, fontFamily = XqFont,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (m.score.isNotEmpty()) {
+                                Text(m.score, color = TextDim, fontSize = 10.sp, fontFamily = XqFont, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
