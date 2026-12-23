@@ -88,6 +88,7 @@ const checks = [
   ['每手安全审查', 'xq.MoveSafetyCheckKt'],
   ['开局库', 'xq.OpeningBookCheck'],
   ['重复/长将长捉规则', 'xq.RepetitionCheck'],
+  ['连续将军复审规则（真搜/预判/缓存统一适用）', 'xq.CheckCadenceCheck'],
   ['官方评分口径', 'OfficialScoreCheck'],
   ['识别网格金标准', 'xq.vision.jj.JjAutoGridCheckKt'],
   ['出招复查语义快路（占用/字形防误放行）', 'xq.vision.jj.JjRecheckCheckKt'],

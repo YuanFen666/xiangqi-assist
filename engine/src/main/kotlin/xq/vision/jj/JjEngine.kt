@@ -132,9 +132,28 @@ class JjEngine {
         illegalStreak = 0
         orientVote = null
         orientCount = 0
+        // 朝向也必须由新的一帧重新判；否则先遇到一张动画误读帧会把 flipped 锁错，
+        // 后续清晰帧只得到 1 票又沿用错误朝向（离线 FreshReadCheck 实测过）。
+        orientSeen = false
         lastBoardFen = ""
         lastRawFen = ""
         return tr.fen
+    }
+
+    /**
+     * 独立完整读屏：每次都从无历史状态识别这一帧。
+     * process 内部的 stableCodes 合并会把一帧高置信误读永久锁进 prevCodes；
+     * 落子动画/巨大高亮棋子只错一帧，后续正确帧也会被旧值拖住（2026-12-23 真机整局污染）。
+     * 上层 AutoDriver 已有合法着法、稳定帧和重读校验，不需要这里跨帧背书。
+     */
+    fun processFresh(
+        px: IntArray, w: Int, h: Int,
+        live: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        exposeProvisional: Boolean = false
+    ): JjProcess {
+        reset(null)
+        return process(px, w, h, live, nowMs, exposeProvisional)
     }
 
     /** 在开局局面状态下学习棋盘背景 */

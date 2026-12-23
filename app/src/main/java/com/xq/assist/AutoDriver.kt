@@ -59,7 +59,7 @@ object AutoDriver {
             field = v
             // 基准丢了（换局 / 重读 / 认不出）就意味着局面历史对不上了，清空重来，
             // 否则上一局残留的键会让这一局误判成「长将」。
-            if (v.isEmpty()) fenHist.clear()
+            if (v.isEmpty()) { fenHist.clear(); ownCheckRun = 0 }
         }
 
     /**
@@ -213,6 +213,10 @@ private fun syncManualBase(fen: String) {
      * 「已确认」= 通过了 [plausible] / 合法着法解释 / 非法盘面体检的那些帧。
      */
     private val fenHist = ArrayList<String>(512)
+    /** 我方连续主动将军的已确认手数。第三将起对任何来源的首选都做复审。 */
+    private var ownCheckRun = 0
+    /** 最近一次实际点下并确认走成的我方着法是否将军。 */
+    private var lastOwnGaveCheck = false
 
     /** 把一个已确认的局面记进历史（连续重复的同一局面只记一条）。 */
     private fun notePosition(fen: String) = xq.Repetition.note(fenHist, fen)
@@ -243,6 +247,57 @@ private fun syncManualBase(fen: String) {
             return m
         }
         return 0
+    }
+
+    /** 走这步后是否将军、是否直接将死（不修改调用方局面）。 */
+    private fun checkAndMate(pos: Position, move: Int, mine: Int): Pair<Boolean, Boolean> {
+        return try {
+            val p = pos.clone()
+            p.side = mine
+            p.doMove(move)
+            val gives = p.inCheck(1 - mine)
+            Pair(gives, gives && !p.hasLegalMove())
+        } catch (_: Throwable) { Pair(false, false) }
+    }
+
+    /**
+     * 预判/局面缓存/真搜给的首选都只代表「单次搜索的第一名」，没有当前对局完整历史。
+     * 我方已经连续将军两手时，第三手若仍只是将军而非绝杀，先用当前局面多候选复审：
+     * 只接受不继续将军、通过完整安全审查且不构成重复长将/长捉、评分接近首选的最高排名备选。
+     */
+    private fun auditReusedChoice(
+        ctx: Context?, fen: String, searchMs: Long, wantDepth: Int,
+        pos: Position, mine: Int, chosen: Int, source: String
+    ): Int {
+        if (ctx == null || chosen == 0) return chosen
+        val (gives, mate) = checkAndMate(pos, chosen, mine)
+        if (!xq.CheckCadence.needsAlternative(ownCheckRun, gives, mate)) return chosen
+        // 2026-12-23 真机：限制只查预判/缓存的旧条件让真搜反复炮8进1/退1 连将 6 手，
+        // 每次都是 Pikafish 真搜首选，所以复审根本没跑。单次搜索同样没有连续将军历史，必须一视同仁。
+        LogFile.w(TAG, "连续将军复审：$source 的 ${Notation.ucci(chosen)} 将是我方连续第 ${ownCheckRun + 1} 手将军（非绝杀），查当前局面多候选")
+        val ranked = try {
+            PikafishHost.analyzeMulti(ctx, fen, searchMs, wantDepth, 4)
+        } catch (_: Throwable) { emptyList() }
+        val top = ranked.firstOrNull()
+        if (ranked.isEmpty() || top == null) {
+            LogFile.w(TAG, "连续将军复审：拿不到多候选，保留 ${Notation.ucci(chosen)}")
+            return chosen
+        }
+        for (ai in ranked) {
+            val am = try { Notation.parseUcci(pos, ai.bestMove) } catch (_: Throwable) { 0 }
+            if (am == 0 || am == chosen) continue
+            val (aCheck, aMate) = checkAndMate(pos, am, mine)
+            if (aCheck && !aMate) continue
+            if (wouldPerpetualCheck(pos, am, mine)) continue
+            if (xq.Repetition.wouldPerpetualChase(pos, am, mine, fenHist)) continue
+            if (!xq.CheckCadence.allowsAlternative(top.scoreCp, top.mateIn, ai.scoreCp, ai.mateIn)) continue
+            val verdict = try { xq.MoveSafety.review(fen, am, mine) } catch (_: Throwable) { null }
+            if (verdict?.ok != true) continue
+            LogFile.w(TAG, "连续将军复审换招：${Notation.ucci(chosen)} → ${Notation.ucci(am)}（首选评${top.scoreCp ?: "?"}/杀${top.mateIn ?: "?"}，备选评${ai.scoreCp ?: "?"}/杀${ai.mateIn ?: "?"}，非连续将军且安全）")
+            return am
+        }
+        LogFile.w(TAG, "连续将军复审：没有评分接近且安全的非将备选，保留 ${Notation.ucci(chosen)}")
+        return chosen
     }
     /** 现在轮到谁：0=不知道，Pc.RED / Pc.BLACK。只在盘面真的变了时才重算 */
     private var applied = 0
@@ -435,6 +490,8 @@ private fun syncManualBase(fen: String) {
         Ponder.abort()
         ponderLaunchedFor = ""
         lastFen = ""
+        ownCheckRun = 0
+        lastOwnGaveCheck = false
         retry = 0
         applied = 0
         noEffectPending = 0
@@ -925,9 +982,8 @@ private fun syncManualBase(fen: String) {
                         val rb = if (nd in 1..6) restoreToBase(baseFen, shot.fen) else null
                         var adoptNoise = false
                         if (rb != null) {
-                            // 这一帧能还原成干净基准：把语义快路的基准也换成还原后的盘面。
-                            // 否则之后每次 150ms 快路都返回同一个带幻影的 raw，再让主线程重复还原/刷日志。
-                            AutoReader.rememberReusable(shot.copy(fen = rb))
+                            // 还原后的盘面是规则合成的，不是这一帧的真实识别结果，绝不能登记成语义快路基准。
+                            // 13:43 卡死根因：这里登记 raw 像素 + 合成 rb，快路一直回放带幻影的旧盘面。
                             LogFile.w(
                                 TAG,
                                 "识别错还原后与基准一致（对手没走）：读到=${shot.fen} " +
@@ -1027,33 +1083,16 @@ private fun syncManualBase(fen: String) {
                             // 两张对照就能看出是动画残影、换界面、结算页还是网格定位飘了。
                             if (unexplained == 1 || unexplained >= 5) AutoReader.dumpLastFrame("无法解释$unexplained 读到=${shot.fen}")
                             if (unexplained >= 5) {
-                                // 连着 5 帧都解释不了：不是单帧噪声，多半是我们漏看了对手连走（快棋/悔棋），
-                                // 或者旧基准本身是错的。丢掉旧基准重新对齐，轮次改由「将军关系」和下面的兜底判。
-                                //
-                                // 但「重新对齐」不能把 raw 里的同色降级照单全收：20:24 真机对手走子那几帧
-                                // 同时把黑车 g6 认成黑卒 p，旧代码直接 lastFen=raw，模型里凭空少一车，
-                                // 评分 +329 → -342 → -906。先用旧基准把同格同色的子还原（只修我方被认错的子），
-                                // 宁可暂时少算对手一颗子，也不能把自己的车当成卒去下。
-                                val fixedBase = try { repairTypeSwap(baseFen, shot.fen) } catch (_: Throwable) { null }
-                                val fixedBoard = fixedBase?.substringBefore(' ')
-                                val rawBoardX = shot.fen.substringBefore(' ')
-                                val keep = if (fixedBoard != null && fixedBoard != rawBoardX) fixedBase!! else shot.fen
-                                LogFile.w(
-                                    TAG,
-                                    "连续 $unexplained 帧无法解释，放弃旧基准重新对齐" +
-                                        (if (keep != shot.fen) "（我方被认错的子按旧基准还原：差异=${diffCells(baseFen, shot.fen)} → $keep）" else "")
-                                )
-            lastFen = keep
-            syncManualBase(keep)
-                                unexplained = 0
-                                // 这些帧本来就是对手走完后的画面，直接轮到我方，按还原后的盘面思考。
-                                turnFor = mine
-                                needOppMove = false
-                                needOppSince = 0L
-                                waitSince = 0L
-                                ghostSkip = 0
-                                lastOwnFrom = -1
-                                lastOwnTo = -1
+                                // 连续 5 帧都解释不了，说明识别/画面已经不可信。以前这里直接把 raw 当新基准
+                                // 「重新对齐」：2026-12-23 真机一帧高亮动画把识别状态污染后，连续多帧同一垃圾盘
+                                // 被当成真的，旧基准被丢掉，自动接着按错盘乱走送子。多帧一致并不能证明垃圾盘正确
+                                // （状态污染恰好让每帧都吐同一个错值），所以这里必须停机，不能吞下并继续。
+                                // 用户重新点自动时 start() 会清空旧基准，再以当帧真实盘面开始。
+                                AutoReader.dumpLastFrame("无法解释${unexplained} 停自动 读到=${shot.fen} 基准=${baseFen}")
+                                status("连续 $unexplained 帧盘面无法解释，为避免按错盘乱走已停自动")
+                                LogFile.w(TAG, "连续 $unexplained 帧无法解释，停止自动，不把疑似错盘当新基准")
+                                stop()
+                                return@post
                             }
                             stillCount = 0
                             lastSeenFen = shot.fen
@@ -1329,9 +1368,10 @@ private fun syncManualBase(fen: String) {
                             if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中，立刻收手取当下最优")
                             val p = Ponder.await(fen, searchMs + 1200L)
                             Ponder.abort()
-                            // 闸门放宽到「本档目标深度 - 4」：提前收手时深度比搜满时浅，
-                            // 原来要求 ≥ 目标深度比真搜本身还严，白白扔掉命中。
-                            val gate = maxOf(12, wantDepth - 4)
+                            // 只容忍比目标浅 1 层：此前放宽到 -4，日志里多次拿 d15/d16 的浅预判
+                            // 直接替代 d20/d21 的实战搜索，省了时间却可能选到次优着法。
+                            // 不够深就照常真搜，质量优先；足够深的命中仍直接采用。
+                            val gate = maxOf(12, wantDepth - 1)
                             if (p != null && p.depth >= gate) {
                                 info = p
                                 tag = "预判命中"
@@ -1390,6 +1430,12 @@ private fun syncManualBase(fen: String) {
                                     EvalBus.putUnknown(tag)
                                 } else {
                                     EvalBus.put((info.scoreCp ?: 0) * sgn, info.mateIn?.let { it * sgn }, info.depth, tag)
+                                }
+                                val audited = auditReusedChoice(ctx, fen, searchMs, wantDepth, pos, mine, mv, tag)
+                                if (audited != mv) {
+                                    mv = audited
+                                    src = "$tag·连续将军复审"
+                                    pvForPonder = emptyList()
                                 }
                             }
                         }
@@ -2191,6 +2237,7 @@ private fun syncManualBase(fen: String) {
             ""
         }
         val expected = afterMyMove.substringBefore(' ')
+        lastOwnGaveCheck = checkAndMate(Position(before), mv, sideOf(shot.grid)).first
         lastMine = sideOf(shot.grid)
         lastOwnFrom = from
         lastOwnTo = to
@@ -2292,6 +2339,8 @@ private fun syncManualBase(fen: String) {
                     val uOwn = Notation.ucci(mvOwn)
                     val cnOwn = runCatching { Notation.move(Position(beforeBoard), mvOwn) }.getOrNull()
                     val scoreOwn = if (EvalBus.has) xq.EvalText.scoreLabel(EvalBus.redCp, EvalBus.mateRed) else ""
+                    if (lastOwnGaveCheck) ownCheckRun++ else ownCheckRun = 0
+                    LogFile.w(TAG, "连续将军计数：我方已连续 $ownCheckRun 手将军（本手=${if (lastOwnGaveCheck) "将军" else "非将军"}）")
                     Timeline.record(
                         lastMine, if (cnOwn.isNullOrEmpty() || cnOwn == "??") uOwn else cnOwn, uOwn,
                         scoreOwn, "自动", expected.substringBefore(' ')

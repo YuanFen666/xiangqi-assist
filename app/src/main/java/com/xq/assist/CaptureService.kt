@@ -68,12 +68,29 @@ class CaptureService : Service() {
         if (data == null) { stopSelf(); return START_NOT_STICKY }
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = mpm.getMediaProjection(code, data)
+        val mp = projection
+        if (mp == null) {
+            LogFile.w("Capture", "读屏授权失败：系统未返回 MediaProjection")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Android 14+ 强制要求：先注册回调，才能 createVirtualDisplay；
+        // 否则抛 IllegalStateException("Must register a callback before starting capture…")，
+        // 整个进程崩溃（真机 14:25:10 装 0.3.66 后重授读屏即复现）。
+        // 同时把系统结束投屏（通知栏停止/切用户等）接回来，主动释放并停止服务，避免悬挂。
+        mp.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                LogFile.w("Capture", "系统结束读屏投屏")
+                cleanup()
+                stopSelf()
+            }
+        }, Handler(Looper.getMainLooper()))
         val dm = resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
         val dpi = dm.densityDpi
         reader = ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2)
-        vd = projection?.createVirtualDisplay("xq", w, h, dpi,
+        vd = mp.createVirtualDisplay("xq", w, h, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
         reader!!.setOnImageAvailableListener({ r -> onFrame(r) }, Handler(Looper.getMainLooper()))
         return START_NOT_STICKY
@@ -141,10 +158,13 @@ class CaptureService : Service() {
     }
 
     private fun cleanup() {
-        try { vd?.release() } catch (_: Exception) {}
-        try { reader?.close() } catch (_: Exception) {}
-        try { projection?.stop() } catch (_: Exception) {}
-        vd = null; reader = null; projection = null
+        // 先摘掉引用再 stop：stop() 可能同步回调 onStop()→cleanup()，避免重入。
+        val v = vd; vd = null
+        val r = reader; reader = null
+        val p = projection; projection = null
+        try { v?.release() } catch (_: Exception) {}
+        try { r?.close() } catch (_: Exception) {}
+        try { p?.stop() } catch (_: Exception) {}
     }
 
     private fun buildNotification(): Notification {

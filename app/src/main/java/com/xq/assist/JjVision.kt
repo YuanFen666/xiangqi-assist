@@ -169,7 +169,9 @@ object JjVision {
         if (!hasCorners()) return JjProcess()
         if (w <= 0 || h <= 0 || px.size < w * h) return JjProcess()
         return try {
-            synchronized(engineLock) { engine.process(px, w, h, live, System.currentTimeMillis(), true) }
+            // 每次完整读屏都从干净状态识别。共享 JjEngine 的帧间低置信合并会被一帧动画误读污染，
+            // 之后即使画面清楚也持续吐出旧错盘；上层自动驱动自己做跨帧确认。
+            synchronized(engineLock) { engine.processFresh(px, w, h, live, System.currentTimeMillis(), true) }
         } catch (e: Throwable) {
             android.util.Log.w(TAG, "read failed: ${e.message}")
             JjProcess()

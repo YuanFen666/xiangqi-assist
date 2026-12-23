@@ -74,11 +74,19 @@ object AutoReader {
      * 语义快路命中时故意不覆盖 lastPx：固定基准可避免连续动画逐帧漂移把真变化当成没变。
      */
     @Volatile private var lastRecognizedShot: Shot? = null
+    /** 最近一次完整识别器的原始成功结果；绝不再把它和上层修正后的盘面混为一谈。 */
+    @Volatile private var lastFullShot: Shot? = null
 
     fun reusableShot(): Shot? = lastRecognizedShot
-    /** 只登记 AutoDriver 已确认棋盘合法、可用于本轮等待期比较的 Shot；原始 FEN 非法或存疑的一律不登记。 */
+    /**
+     * 只登记 AutoDriver 刚确认过的「原始完整识别」帧；必须与完整识别器吐出的 FEN 完全一致。
+     * 合成/还原后的盘面（如 restoreToBase）没有对应的真实像素，禁止拿它污染快路基准。
+     */
     fun rememberReusable(shot: Shot) {
-        if (shot.frameId > 0L && shot.frameId == lastFrameId) lastRecognizedShot = shot
+        val full = lastFullShot ?: return
+        if (shot.recognized && shot.frameId > 0L && shot.frameId == lastFrameId &&
+            shot.frameId == full.frameId && shot.fen == full.fen
+        ) lastRecognizedShot = shot
     }
 
     /**
@@ -129,8 +137,8 @@ object AutoReader {
         JjVision.attach(appCtx!!)
     }
 
-    fun resetCache() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null }
-    fun resetTracker() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null }
+    fun resetCache() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null; lastFullShot = null }
+    fun resetTracker() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null; lastFullShot = null }
 
     fun isBusy(): Boolean = busy
     fun stuckMs(): Long = if (busy) System.currentTimeMillis() - busyAt else 0L
@@ -485,6 +493,7 @@ object AutoReader {
                                 return@post
                             }
                             if (shot != null) {
+                                lastFullShot = shot
                                 lastPx = px; lastW = w; lastH = hh
                                 if (shot.frameId > 0L) lastFrameId = shot.frameId
                             }

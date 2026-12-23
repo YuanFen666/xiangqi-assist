@@ -99,7 +99,9 @@ object PosCache {
 
     fun get(fen: String, minDepth: Int): Entry? {
         val k = key(fen)
-        return synchronized(map) { map[k]?.takeIf { it.depth >= minDepth } }
+        return synchronized(map) {
+            map[k]?.takeIf { it.depth >= minDepth && !it.fromBook }
+        }
     }
 
     fun put(fen: String, e: Entry) {
