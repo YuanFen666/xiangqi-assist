@@ -90,6 +90,7 @@ const checks = [
   ['重复/长将长捉规则', 'xq.RepetitionCheck'],
   ['官方评分口径', 'OfficialScoreCheck'],
   ['识别网格金标准', 'xq.vision.jj.JjAutoGridCheckKt'],
+  ['出招复查语义快路（占用/字形防误放行）', 'xq.vision.jj.JjRecheckCheckKt'],
 ];
 let pass = 0;
 for (const [title, main] of checks) {

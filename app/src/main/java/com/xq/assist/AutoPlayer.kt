@@ -505,10 +505,10 @@ object AutoPlayer {
      *
      * 压短有风险（个别机型/模式下第二次点击会被吞），所以做成自适应的：
      * 复查发现「点了没生效」就 [widenTapGap] 逐级加长（最多 4 级，约 850~1000ms），
-     * 一旦走成一次就 [resetTapGap] 回到最快的档位。这样正常情况下是 300ms，
+     * 一旦走成一次就 [resetTapGap] 回到最快的档位。这样正常情况下是 220ms 起，
      * 遇到会吞点击的模式会自己退回去，不用人管。
      */
-    var tapGapMs: LongRange = 300L..420L
+    var tapGapMs: LongRange = 220L..300L
 
     private const val GAP_STEPS = 4
     private var gapBoost = 0
@@ -537,7 +537,7 @@ object AutoPlayer {
     }
 
     /** 单次按住的时长，太短（<40ms）部分机型会判成滑动而不是点击 */
-    var holdMs: Long = 80L
+    var holdMs: Long = 64L
 
     /** 走完一步后，留多久再抓帧复查（等动画彻底停） */
     var settleMs: Long = 600L
@@ -579,9 +579,11 @@ object AutoPlayer {
         // 所以落子这两下先把浮窗藏起来，点完再放回来
         FloatHost.pause()
         LogFile.w("AutoTap", "点击 (" + p1.x.toInt() + "," + p1.y.toInt() + ") → (" + p2.x.toInt() + "," + p2.y.toInt() + ") 间隔 ${gap.first}~${gap.last}ms")
+        val gestureStart = System.currentTimeMillis()
         s.tap(p1.x, p1.y, holdMs) {
             main.postDelayed({
                 s.tap(p2.x, p2.y, holdMs) {
+                    LogFile.w("AutoTap", "点击手势完成 耗时=${System.currentTimeMillis() - gestureStart}ms（按住=${holdMs}ms，间隔档位=${gap.first}~${gap.last}ms，加长档=${gapBoost}）")
                     FloatHost.resume()
                     onDone(true)
                 }

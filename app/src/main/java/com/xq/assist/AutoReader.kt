@@ -6,7 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import xq.vision.BoardGrid
+import xq.vision.jj.BoardRecheck
 
 /**
  * D1: 抓屏/读盘入口。识别核心已换成 JjVision（xq.vision.jj.JjEngine）。
@@ -34,7 +36,11 @@ object AutoReader {
         val stable: Boolean = false,
         val moveDetected: Boolean = false,
         val move: String = "",
-        val detail: String = ""
+        val detail: String = "",
+        /** 产生这帧的截图序号；只在 AutoReader 内部用于确认像素快路对应的是同一张底图。 */
+        val frameId: Long = 0L,
+        /** 系统截图回调的时间（毫秒），用于区分「刚看到」与「想了几秒后才拿来点」。 */
+        val capturedAt: Long = 0L
     )
 
     private var appCtx: Context? = null
@@ -56,9 +62,24 @@ object AutoReader {
 
     private var busy = false
     private var busyAt = 0L
-    private var lastPx: IntArray? = null
+    @Volatile private var lastPx: IntArray? = null
     private var lastW = 0
     private var lastH = 0
+    /** 抓屏复用缓冲：语义快路命中时不再每 150ms 新分配 14MB IntArray，减少等待期的 GC/内存带宽干扰。 */
+    private var recheckBuf: IntArray? = null
+    private val frameSeq = AtomicLong(0L)
+    @Volatile private var lastFrameId = -1L
+    /**
+     * 最近一次「完整识别成功」的盘面。只有它对应的原始像素 lastPx 才能当等待期语义比较的基准。
+     * 语义快路命中时故意不覆盖 lastPx：固定基准可避免连续动画逐帧漂移把真变化当成没变。
+     */
+    @Volatile private var lastRecognizedShot: Shot? = null
+
+    fun reusableShot(): Shot? = lastRecognizedShot
+    /** 只登记 AutoDriver 已确认棋盘合法、可用于本轮等待期比较的 Shot；原始 FEN 非法或存疑的一律不登记。 */
+    fun rememberReusable(shot: Shot) {
+        if (shot.frameId > 0L && shot.frameId == lastFrameId) lastRecognizedShot = shot
+    }
 
     /**
      * verify 已经把「对手应招后的盘面」读出来、并用合法着法验证过了。
@@ -108,8 +129,8 @@ object AutoReader {
         JjVision.attach(appCtx!!)
     }
 
-    fun resetCache() { injectedShot = null /* JjEngine 自带稳定/history；旧缓存已删 */ }
-    fun resetTracker() { injectedShot = null /* 旧 Tracker 已删 */ }
+    fun resetCache() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null }
+    fun resetTracker() { injectedShot = null; lastFrameId = -1L; lastRecognizedShot = null }
 
     fun isBusy(): Boolean = busy
     fun stuckMs(): Long = if (busy) System.currentTimeMillis() - busyAt else 0L
@@ -239,14 +260,19 @@ object AutoReader {
      * 成功时 shot.fen 是 engineFen（红在下），shot.grid 是屏幕坐标 + flipped。
      */
     /** 无 ctx 版本（用最近的 loadSkin/attach 的 context，适配 FloatPanel 里 `AutoReader.readOnce { shot, detail -> }`）。 */
-    fun readOnce(onResult: (Shot?, String) -> Unit) = readOnce(null, false, onResult)
+    fun readOnce(onResult: (Shot?, String) -> Unit) = readOnce(null, false, null, onResult)
 
     /**
      * @param allowProvisional 自动下棋专用：引擎判定「超编/位置非法」而不算 recognized 的帧，
      *   仍把它的候选盘面（engineFen）以 detail=判读不稳定 交给上层，由 AutoDriver.legalize
      *   结合上一手盘面推断修复。其它调用方（求招/顾问/界面）保持原样只收合法盘面。
      */
-    fun readOnce(ctx: Context?, allowProvisional: Boolean = false, onResult: (Shot?, String) -> Unit) {
+    fun readOnce(
+        ctx: Context?,
+        allowProvisional: Boolean = false,
+        fastBase: Shot? = null,
+        onResult: (Shot?, String) -> Unit
+    ) {
         val c = ctx ?: appCtx
         if (c == null) { onResult(null, "没有应用上下文"); return }
         val injected = injectedShot
@@ -271,7 +297,7 @@ object AutoReader {
             val tick = object : Runnable {
                 override fun run() {
                     if (AutoTapService.current() != null) {
-                        readOnce(c, allowProvisional, onResult)
+                        readOnce(c, allowProvisional, fastBase, onResult)
                         return
                     }
                     if (System.currentTimeMillis() - waitStart > 3000L) {
@@ -365,19 +391,43 @@ object AutoReader {
                         finish(null, "预算用完")
                         return@shoot
                     }
-                    val px = IntArray(w * hh)
+                    val scratch = recheckBuf?.takeIf { it.size >= w * hh }
+                        ?: IntArray(w * hh).also { recheckBuf = it }
                     try {
-                        bmp.getPixels(px, 0, w, 0, 0, w, hh)
+                        bmp.getPixels(scratch, 0, w, 0, 0, w, hh)
                     } catch (e: Throwable) {
                         try { bmp.recycle() } catch (_: Throwable) {}
                         finish(null, "抓屏失败")
                         return@shoot
                     }
                     try { bmp.recycle() } catch (_: Throwable) {}
+                    val gotPixelsAt = System.currentTimeMillis()
+                    // 出招前复查快路：只证明「这一帧与产生 fastBase 的那一帧，棋子占位与字面仍一致」。
+                    // 光晕/闪光的个别像素变化不算盘面变化；占位/字形有变或基帧已过期就照常完整识别。
+                    val base = fastBase
+                    if (base != null && base.frameId > 0L && base.frameId == lastFrameId) {
+                        val oldPx = lastPx
+                        val check = if (oldPx != null) BoardRecheck.inspect(
+                            oldPx, lastW, lastH, scratch, w, hh, base.grid
+                        ) else null
+                        if (check?.unchanged == true) {
+                            val fastDoneAt = System.currentTimeMillis()
+                            h.post {
+                                if (finished) return@post
+                                // 命中也不替换 lastPx：始终拿完整识别的原始基准比较，防止连续动画累计漂移。
+                                LogFile.w(TAG, "语义快路命中：${check.reason} 耗时=${fastDoneAt - cap}ms（取像素=${gotPixelsAt - cap} 比对=${fastDoneAt - gotPixelsAt}）")
+                                finish(base.copy(capturedAt = fastDoneAt), "屏面未变")
+                            }
+                            return@shoot
+                        }
+                        if (check != null) LogFile.w(TAG, "语义快路未命中：${check.reason}")
+                    }
                     if (!recBusy.compareAndSet(false, true)) {
                         finish(null, "ok-槽满丢弃")
                         return@shoot
                     }
+                    // 完整识别会异步读这块像素，必须拿独立副本；快路命中/槽满丢弃都不分配。
+                    val px = scratch.copyOf(w * hh)
                     recExec.execute {
                         var shot: Shot? = null
                         var detail = "没找到棋盘"
@@ -399,7 +449,8 @@ object AutoReader {
                                     screenFen = sf, mySide = res.mySide,
                                     recognized = res.recognized, stable = res.stable,
                                     moveDetected = res.moveDetected, move = res.move,
-                                    detail = if (res.recognized) "ok" else "未稳定"
+                                    detail = if (res.recognized) "ok" else "未稳定",
+                                    frameId = frameSeq.incrementAndGet(), capturedAt = cap
                                 )
                                 detail = if (res.recognized) "ok" else "判读不稳定"
                             } else if (res.recognized) {
@@ -433,7 +484,10 @@ object AutoReader {
                                 finish(null, "预算用完")
                                 return@post
                             }
-                            lastPx = px; lastW = w; lastH = hh
+                            if (shot != null) {
+                                lastPx = px; lastW = w; lastH = hh
+                                if (shot.frameId > 0L) lastFrameId = shot.frameId
+                            }
                             if (shot == null || dbg.isNotEmpty()) dumpFailFrame(px, w, hh, if (dbg.isNotEmpty()) "$detail/非法码" else detail)
                             if (suspect) dumpRawDiag(px, w, hh, "可疑卒位")
                             finish(shot, detail)

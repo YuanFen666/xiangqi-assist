@@ -379,7 +379,7 @@ private fun syncManualBase(fen: String) {
     /** 盘面没变时的轮询间隔 */
     var pollMs: Long = 150L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
-    var settleMs: Long = 200L
+    var settleMs: Long = 600L
 
     /** 状态回调，给浮窗显示用（主线程） */
     @Volatile
@@ -585,7 +585,11 @@ private fun syncManualBase(fen: String) {
             later(2000L) { step() }
             return
         }
-        AutoReader.readOnce(ctxNow, allowProvisional = true) { shot0, detail ->
+        // 只在明确等对手落子时复用最近一次完整识别作语义基准；我方思考/出招落点附近不启用，
+        // 避免把点击前后的光效或半帧动画跳过。命中仍需占位与字面双闸，疑点一律完整重读。
+        val waitBase0 = AutoReader.reusableShot()
+        val waitFast = if (waitBase0 != null && turnFor != -1 && turnFor != sideOf(waitBase0.grid)) waitBase0 else null
+        AutoReader.readOnce(ctxNow, allowProvisional = true, fastBase = waitFast) { shot0, detail ->
             main.post {
                 if (!running) return@post
                 lastBeat = System.currentTimeMillis()
@@ -838,6 +842,9 @@ private fun syncManualBase(fen: String) {
                 }
                 badCount = 0
                 val mine = sideOf(shot.grid)
+                // 只有通过非法码修复、合理性、双王检查之后的识别帧，才有资格作等待期像素基准。
+                // 曾经把识别器刚吐出的「双红帅」帧也缓存了，随后语义快路反复复用这张坏盘，直到误停。
+                AutoReader.rememberReusable(shot)
                 // 合法局面里「不该走的那方」不可能被将军：对方被将军 ⇒ 现在是对手的回合（他必须应招）。
                 // 以前这种情况会被 plausible() 判成「盘面不合理」并一路重读到停，真机上就是这么卡死的。
                 // 「将军」是最硬的轮次证据：非走子方不可能被将军，所以哪一方被将军，
@@ -918,6 +925,9 @@ private fun syncManualBase(fen: String) {
                         val rb = if (nd in 1..6) restoreToBase(baseFen, shot.fen) else null
                         var adoptNoise = false
                         if (rb != null) {
+                            // 这一帧能还原成干净基准：把语义快路的基准也换成还原后的盘面。
+                            // 否则之后每次 150ms 快路都返回同一个带幻影的 raw，再让主线程重复还原/刷日志。
+                            AutoReader.rememberReusable(shot.copy(fen = rb))
                             LogFile.w(
                                 TAG,
                                 "识别错还原后与基准一致（对手没走）：读到=${shot.fen} " +
@@ -939,7 +949,16 @@ private fun syncManualBase(fen: String) {
                                 unexplained = 0
                                 stillCount = 0
                                 lastSeenFen = shot.fen
-                                later(pollMs) { step() }
+                                // 等对手期间的噪声帧也走同一套降频：以前这里直接 pollMs(150ms) 返回，
+                                // 噪声一直不消失就永远升级不到 idleDelay，长考时每 ~350ms 抓一次屏抢 CPU。
+                                // 显式「刚走完还没见到对手应招」用 needOppSince 计时；已确定对手回合用 waitSince。
+                                val nowW = System.currentTimeMillis()
+                                val waitTurn = turnFor != -1 && turnFor != mine
+                                if (needOppMove && needOppSince == 0L) needOppSince = nowW
+                                if (waitTurn && waitSince == 0L) waitSince = nowW
+                                val waitDelay = if (needOppMove) idleDelay(nowW - needOppSince)
+                                    else if (waitTurn) idleDelay(nowW - waitSince) else pollMs
+                                later(waitDelay) { step() }
                                 return@post
                             }
                         }
@@ -1538,9 +1557,17 @@ private fun syncManualBase(fen: String) {
                                 later(pollMs) { step() }
                             } else {
                                 fun again() {
-                                    AutoReader.readOnce(ctxNow2, allowProvisional = true) { shot2Raw, _ ->
+                                    val recheckAt = System.currentTimeMillis()
+                                    AutoReader.readOnce(ctxNow2, allowProvisional = true, fastBase = shot) { shot2Raw, detail ->
                                         main.post {
                                             if (!running || g != gen) return@post
+                                            if (detail == "屏面未变") {
+                                                recheckRetry = 0
+                                                LogFile.w(TAG, "出招前复查：棋盘棋子占位/字形未变，复用已确认盘面（语义快路 ${System.currentTimeMillis() - recheckAt}ms）")
+                                                play(shot, move, from, pvOut)
+                                                return@post
+                                            }
+                                            LogFile.w(TAG, "出招前复查：走了完整识别（${System.currentTimeMillis() - recheckAt}ms，结果=$detail）")
                                             val shot2 = shot2Raw?.let { applyManualOverlay(it) }
                                             val f2 = shot2?.fen?.substringBefore(' ')
                                             if (f2 == null) {
@@ -2187,10 +2214,10 @@ private fun syncManualBase(fen: String) {
                     later(pollMs) { step() }
                     return@post
                 }
-                // 点击已发出：不等「走成确认」，立刻用走完后的期望盘面开始预判。
-                // 对手往往在我方复查动画时就已应招，早这几秒预判能搜得更深、命中时直接可用。
+                // 0.3.62 试过在 playMove 前提前起预判：热引擎本就在对手落子前算完，未换来更深或更早，
+                // 反而与点击手势重叠；0.3.63 回退到手势回调后再启动，不在稳定性底线上换不确定收益。
                 startPonder(afterMyMove, knownReply)
-                later(settleMs) { verify(before, expected, afterMyMove, knownReply) }
+                later(settleMs) { verify(before, expected, afterMyMove, knownReply, shot) }
             }
         }
     }
@@ -2234,13 +2261,21 @@ private fun syncManualBase(fen: String) {
         }
     }
 
-    private fun verify(before: String, expected: String, afterMyMove: String = "", knownReply: String = "") {
+    private fun verify(
+        before: String, expected: String, afterMyMove: String = "", knownReply: String = "",
+        baseShot: AutoReader.Shot? = null
+    ) {
         if (!running) return
         val ctxV = ctxRef ?: return
-        AutoReader.readOnce(ctxV, allowProvisional = true) { shotRaw, detail ->
-            val shot = shotRaw?.let { applyManualOverlay(it) }
+        val verifyAt = System.currentTimeMillis()
+        AutoReader.readOnce(ctxV, allowProvisional = true, fastBase = baseShot) { shotRaw, detail ->
+            // 「屏面未变」返回的正是已经套过人工纠正层的 baseShot，不能再重复套一遍。
+            val shot = if (detail == "屏面未变") shotRaw else shotRaw?.let { applyManualOverlay(it) }
             main.post {
                 if (!running) return@post
+                if (detail == "屏面未变") {
+                    LogFile.w(TAG, "出招后复查：棋盘棋子占位/字形未变，复用已确认盘面（语义快路 ${System.currentTimeMillis() - verifyAt}ms）")
+                }
                 // 读屏给的 fen 是完整 FEN（盘面 + 走子方后缀），而 expected/before 里混用盘面部分。
                 // 18 日实测：以前直接拿完整 FEN 和纯盘面的 expected 比，永远不相等 → 每次都掉进
                 // 「对手已应招」分支：不等对手、不设硬闸门、轮次也没翻，结果 4 秒思考一完就抢着点，
@@ -2320,7 +2355,7 @@ private fun syncManualBase(fen: String) {
                             // 「判读不稳定」多半是落子高亮/残影还在的一帧：旧代码读完后还歇 900ms，
                             // 实测两次结果相隔约 1.25 秒，对手走完还要再等好几秒才看见。
                             // 动画期间本来就只有过渡帧，短间隔多读几次；真读不到再用长一点的间隔。
-                            later(if (detail == "判读不稳定") 120L else 400L) { verify(before, expected, afterMyMove, knownReply) }
+                            later(if (detail == "判读不稳定") 120L else 400L) { verify(before, expected, afterMyMove, knownReply, baseShot) }
                         }
                     }
                     fen == expected || noiseClose -> {
@@ -2354,7 +2389,7 @@ private fun syncManualBase(fen: String) {
                         if (noEffectPending < 1) {
                             noEffectPending++
                             LogFile.w(TAG, "点了没生效？先复读一次确认：$before")
-                            later(400L) { verify(before, expected, afterMyMove, knownReply) }
+                            later(400L) { verify(before, expected, afterMyMove, knownReply, baseShot) }
                             return@post
                         }
                         noEffectPending = 0
@@ -2418,7 +2453,7 @@ private fun syncManualBase(fen: String) {
                         if (transitRetry < 3 && lastMine >= 0 && inTransit(beforeBoard, fen, lastMine)) {
                             transitRetry++
                             LogFile.w(TAG, "我方那步还在动画里（第 $transitRetry 次），重读确认：$fen")
-                            later(250L) { verify(before, expected, afterMyMove, knownReply) }
+                            later(250L) { verify(before, expected, afterMyMove, knownReply, baseShot) }
                             return@post
                         }
                         transitRetry = 0
@@ -2443,7 +2478,7 @@ private fun syncManualBase(fen: String) {
                                 later(300L) { step() }
                             } else {
                                 status("出招后确认中…盘面读不准，重读")
-                                later(100L) { verify(before, expected, afterMyMove, knownReply) }
+                                later(100L) { verify(before, expected, afterMyMove, knownReply, baseShot) }
                             }
                             return@post
                         }
