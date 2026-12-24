@@ -89,14 +89,17 @@ const checks = [
   ['开局库', 'xq.OpeningBookCheck'],
   ['重复/长将长捉规则', 'xq.RepetitionCheck'],
   ['连续将军复审规则（真搜/预判/缓存统一适用）', 'xq.CheckCadenceCheck'],
+  ['质量收敛搜索状态机（不靠固定深度/时长的早停边界）', 'xq.SmartSearchCheck'],
+  ['质量收敛搜索 UCI 跨层协议（假引擎走停/超时/杀棋）', 'xq.UciSmartCheck',
+    [path.join(root, 'tools', 'checks', 'UciFakeEngine.exe')]],
   ['官方评分口径', 'OfficialScoreCheck'],
   ['识别网格金标准', 'xq.vision.jj.JjAutoGridCheckKt'],
   ['出招复查语义快路（占用/字形防误放行）', 'xq.vision.jj.JjRecheckCheckKt'],
 ];
 let pass = 0;
-for (const [title, main] of checks) {
+for (const [title, main, args = []] of checks) {
   console.log(`\n== ${title} (${main}) ==`);
-  if (run(title, java, ['-Dfile.encoding=UTF-8', '-cp', cp, main])) pass++;
+  if (run(title, java, ['-Dfile.encoding=UTF-8', '-cp', cp, main, ...args])) pass++;
 }
 
 // 可选：对单帧做离线复算，参数原样交给 FrameReplay。

@@ -41,14 +41,16 @@ object Ponder {
      * @param afterMyMove 我方落子后的完整 FEN（轮到对手走）
      * @param knownReplies 候选应招（ucci），按优先级排好：历史统计里对手真走过的在前，
      *        我们那次搜索主变里的第二步在后。空列表表示一个都不知道。
+     * @param watchdogMs 候选搜索的看门狗上限（不是固定思考时长：质量收敛就会提前停）
+     * @param maxDepth 候选搜索的深度保险丝
      * @param twoCandidates true = 再用 MultiPV 2 多猜一个应招，两个候选各占一个引擎实例并行搜
      */
     fun start(
         ctx: Context,
         afterMyMove: String,
         knownReplies: List<String>,
-        ms: Long,
-        depth: Int,
+        watchdogMs: Long,
+        maxDepth: Int,
         twoCandidates: Boolean
     ) {
         abort()
@@ -65,35 +67,57 @@ object Ponder {
                 if (twoCandidates) {
                     // 这一步只是「猜对手第二可能怎么走」，不需要深搜：20% 时间、深度封顶 12 就够。
                     // （原来给 30% 且用满深度，白吃掉候选搜索的时间，实测让每次预判浅了 1~2 层。）
-                    val step1 = ms * 20 / 100
+                    val step1 = watchdogMs * 20 / 100
                     val more = try {
-                        PikafishHost.analyzeMulti(app, afterMyMove, step1, minOf(depth, 12), 2)
+                        PikafishHost.analyzeMulti(app, afterMyMove, step1, minOf(maxDepth, 12), 2)
                             .mapNotNull { it.pv.firstOrNull() }
                     } catch (t: Throwable) {
                         emptyList()
                     }
                     for (r in more) if (r.length >= 4 && r !in replies) replies.add(r)
                 }
+                // 旧一代的协调线程可能刚从 MultiPV 返回；代数不对就什么都不能发布。
+                if (aborted || gen != myGen) return@Thread
                 val use = replies.take(if (twoCandidates) 2 else 1)
                 if (use.isEmpty()) return@Thread
                 val fens = use.mapNotNull { afterMove(afterMyMove, it) }
                 if (fens.isEmpty()) return@Thread
-                synchronized(lock) { cands = fens.map { PosCache.key(it) }; candMoves = use }
+                synchronized(lock) {
+                    if (aborted || gen != myGen) return@Thread
+                    cands = fens.map { PosCache.key(it) }
+                    candMoves = use
+                }
                 LogFile.w(
                     "Ponder",
                     "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面，${fens.size} 个引擎实例并行）"
                 )
-                // 并行：每个候选都能用满剩下的时间；串行时第二个只有 40%。
-                val each = if (twoCandidates) ms * 80 / 100 else ms
                 val workers = fens.mapIndexed { i, f ->
                     Thread {
                         try {
                             // gate 在拿到实例锁之后再问一次：被打断时绝不能再开一次搜索把主线程堵住
-                            val info = PikafishHost.analyzeOn(app, i, f, each, depth) { !aborted && gen == myGen }
+                            val info = PikafishHost.analyzeSmartOn(
+                                app, i, f,
+                                maxDepth = maxDepth,
+                                watchdogMs = watchdogMs
+                            ) { !aborted && gen == myGen }
                             if (info == null || info.bestMove.length < 4) return@Thread
-                            synchronized(lock) { if (gen == myGen) results[PosCache.key(f)] = info }
-                            PosCache.put(f, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
-                            LogFile.w("Ponder", "预判完成 #${i + 1} d${info.depth} 用时${info.elapsedMs}ms")
+                            var publish = false
+                            synchronized(lock) {
+                                // 被对手真实走子打断、或代数已换的预判只是残局，不能冒充已收敛；
+                                // 只有同代、未被中止且确实 settled 的结果才同时给主流程和持久缓存。
+                                if (!aborted && gen == myGen && info.settled) {
+                                    results[PosCache.key(f)] = info
+                                    PosCache.put(
+                                        f,
+                                        PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv, verified = true)
+                                    )
+                                    publish = true
+                                }
+                            }
+                            LogFile.w(
+                                "Ponder",
+                                "预判${if (publish) "完成" else "未采纳"} #${i + 1} d${info.depth} 用时${info.elapsedMs}ms settled=${info.settled} ${info.stopReason}"
+                            )
                         } catch (t: Throwable) {
                             LogFile.w("Ponder", "预判候选 #${i + 1} 异常：${t.message}")
                         }
@@ -102,7 +126,7 @@ object Ponder {
                 workers.forEach { it.start() }
                 workers.forEach { it.join() }
             } finally {
-                running = false
+                synchronized(lock) { if (gen == myGen) running = false }
             }
         }.apply { isDaemon = true; name = "ponder" }.start()
     }

@@ -13,7 +13,15 @@ import java.io.File
  * 缓存里的结论本来就是同深度搜索的结果（预判那条路还会更深）。
  */
 object PosCache {
-    data class Entry(val ucci: String, val depth: Int, val cp: Int?, val mate: Int?, val pv: List<String>) {
+    data class Entry(
+        val ucci: String,
+        val depth: Int,
+        val cp: Int?,
+        val mate: Int?,
+        val pv: List<String>,
+        /** 只有已确认收敛、或历史/内置的可信条目才能被 AutoDriver 使用。 */
+        val verified: Boolean = false
+    ) {
         /**
          * 棋谱开局库条目：BookTool 产出的那些，depth 固定填 99（为了永远过深度闸门），
          * 而且**没有评分、没有主变**。
@@ -40,6 +48,7 @@ object PosCache {
     /** a 是否比 b 好。棋谱条目永远输给带评分/主变的引擎条目；同类里深的赢。 */
     private fun better(a: Entry, b: Entry): Boolean {
         if (a.fromBook != b.fromBook) return !a.fromBook
+        if (a.verified != b.verified) return a.verified
         return a.depth > b.depth
     }
 
@@ -63,11 +72,11 @@ object PosCache {
         // 这样不重新打包就能用 adb push 换更大的库。
         var builtin = 0
         runCatching {
-            ctx.assets.open("poscache.txt").bufferedReader().forEachLine { if (putLine(it)) builtin++ }
+            ctx.assets.open("poscache.txt").bufferedReader().forEachLine { if (putLine(it, builtin = true)) builtin++ }
         }.onFailure { LogFile.w("PosCache", "APK 里没有自带局面缓存（可忽略）：${it.message}") }
         var external = 0
         if (f.exists()) {
-            runCatching { f.forEachLine { if (putLine(it)) external++ } }
+            runCatching { f.forEachLine { if (putLine(it, builtin = false)) external++ } }
         }
         val nBook = synchronized(map) { map.values.count { it.fromBook } }
         val nScore = synchronized(map) { map.values.count { it.cp != null || it.mate != null } }
@@ -78,15 +87,19 @@ object PosCache {
         )
     }
 
-    private fun putLine(line: String): Boolean {
+    private fun putLine(line: String, builtin: Boolean): Boolean {
         val t = line.split('|')
         if (t.size < 6) return false
+        // 旧外部缓存无法证明来自已收敛搜索，尤其旧版曾把看门狗/中止结果写进来。
+        // 内置库是离线校验过的；以后运行时落盘必须带 q1 质量标记。
+        if (!builtin && t.getOrNull(6) != "q1") return false
         val e = Entry(
             t[1],
             t[2].toIntOrNull() ?: 0,
             t[3].toIntOrNull(),
             t[4].toIntOrNull(),
-            t[5].split(' ').filter { it.length >= 4 }
+            t[5].split(' ').filter { it.length >= 4 },
+            verified = true
         )
         // 不用无条件覆盖：外部文件后读，里面混着 3260 条没有评分/主变的棋谱条目，
         // 盖掉引擎库同键的条目会让评分恒为「—」、预判拿不到 knownReply。详见 Entry.fromBook。
@@ -100,12 +113,12 @@ object PosCache {
     fun get(fen: String, minDepth: Int): Entry? {
         val k = key(fen)
         return synchronized(map) {
-            map[k]?.takeIf { it.depth >= minDepth && !it.fromBook }
+            map[k]?.takeIf { it.verified && it.depth >= minDepth && !it.fromBook }
         }
     }
 
     fun put(fen: String, e: Entry) {
-        if (e.ucci.length < 4 || e.depth <= 0) return
+        if (e.ucci.length < 4 || e.depth <= 0 || !e.verified) return
         val k = key(fen)
         synchronized(map) {
             val old = map[k]
@@ -127,7 +140,7 @@ object PosCache {
             if (f.length() > MAX_BYTES) {
                 rewrite()
             } else {
-                f.appendText("$k|${e.ucci}|${e.depth}|${e.cp ?: "-"}|${e.mate ?: "-"}|${e.pv.joinToString(" ")}\n")
+                f.appendText("$k|${e.ucci}|${e.depth}|${e.cp ?: "-"}|${e.mate ?: "-"}|${e.pv.joinToString(" ")}|q1\n")
             }
         }
     }
@@ -142,7 +155,7 @@ object PosCache {
                 for ((k, e) in map) {
                     sb.append(k).append('|').append(e.ucci).append('|').append(e.depth).append('|')
                         .append(e.cp ?: "-").append('|').append(e.mate ?: "-").append('|')
-                        .append(e.pv.joinToString(" ")).append('\n')
+                        .append(e.pv.joinToString(" ")).append("|q1\n")
                 }
             }
             f.writeText(sb.toString())

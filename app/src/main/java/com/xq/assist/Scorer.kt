@@ -65,8 +65,9 @@ object Scorer {
                     LogFile.w(TAG, "算分跳过：盘面不合法（$bad） fen=$fen")
                 } else {
                     val sign = if (pos.side == Pc.RED) 1 else -1
-                    val ms = AutoDriver.thinkMs
-                    val want = AutoDriver.depthFor(ms)
+                    // 手动「算分」是一次独立的固定窗口分析，不再读取自动下棋的思考档位。
+                    val ms = 2500L
+                    val want = xq.SmartSearch.MAX_DEPTH
                     val list = runCatching {
                         PikafishHost.analyzeMulti(ctx, fen, ms, want, 3)
                     }.getOrNull()

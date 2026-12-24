@@ -20,7 +20,8 @@ object AutoReader {
     private const val BLACK_RETRY = 3
     private const val BLACK_GAP_MS = 220L
     private const val TIMEOUT_RETRY = 2
-    private const val COLD_BUDGET_MS = 45_000L
+    /** 只约束「等系统回调交图」；图一旦交到手上，就必须交给识别器，不能因回调晚到而丢掉有效盘面。 */
+    private const val COLD_CAPTURE_WAIT_MS = 45_000L
     private const val LOWCONF = 0.55f
     private const val MAX_DUMPS = 8
 
@@ -322,8 +323,8 @@ object AutoReader {
         busy = true
         busyAt = System.currentTimeMillis()
         val readStart = busyAt
-        val budget = if (lastReadMs == 0L || FloatHost.wasHiddenForShot()) COLD_BUDGET_MS
-                     else (lastReadMs * 2 + 3000L).coerceIn(6000L, COLD_BUDGET_MS)
+        val captureWaitMs = if (lastReadMs == 0L || FloatHost.wasHiddenForShot()) COLD_CAPTURE_WAIT_MS
+                     else (lastReadMs * 2 + 3000L).coerceIn(6000L, COLD_CAPTURE_WAIT_MS)
         var finished = false
         var got = false
         var timeoutRetry = 0
@@ -394,10 +395,14 @@ object AutoReader {
                     }
                     got = true
                     deadlineGen++
-                    if (cap - readStart > budget) {
-                        try { bmp.recycle() } catch (_: Throwable) {}
-                        finish(null, "预算用完")
-                        return@shoot
+                    // 系统投屏偶尔会在看门狗已经重试后才把第一张图送回来。此时回调里的 bmp 是
+                    // 真实的完整帧（还要过下面的全黑/横屏检查），只是到得晚。旧逻辑在这里按
+                    // 「cap-readStart > budget」直接回收并报「预算用完」，把明明可识别的帧扔了，
+                    // 上层只能干等重拍；识别完成后的 elapsed>budget 检查又会二次丢弃有效结果。
+                    // 等待时长只用于看门狗（armTimeout，只在还没拿到图时生效），已交图就只认像素。
+                    val lateMs = cap - readStart
+                    if (lateMs > captureWaitMs) {
+                        LogFile.w(TAG, "截图迟到 ${lateMs}ms（等待上限 ${captureWaitMs}ms），像素有效，继续识别")
                     }
                     val scratch = recheckBuf?.takeIf { it.size >= w * hh }
                         ?: IntArray(w * hh).also { recheckBuf = it }
@@ -485,13 +490,8 @@ object AutoReader {
                         if (diag.isNotEmpty() && (suspect || detail != "ok")) {
                             try { LogFile.w(TAG, "卒位复核($detail) $diag") } catch (_: Throwable) {}
                         }
-                        val elapsed = System.currentTimeMillis() - readStart
                         h.post {
                             if (finished) return@post
-                            if (elapsed > budget) {
-                                finish(null, "预算用完")
-                                return@post
-                            }
                             if (shot != null) {
                                 lastFullShot = shot
                                 lastPx = px; lastW = w; lastH = hh
@@ -510,7 +510,7 @@ object AutoReader {
 
         onCaptureLost = { shootAgain(curAttempt + 1) }
         FloatHost.pause()
-        armTimeout(budget)
+        armTimeout(captureWaitMs)
         // 系统提示窗（“保持开启”等）遮挡：等它消失再抓，最多跳过 8 次
         // dismissPromptAsync 在 AutoTapService 内
         AutoTapService.dismissPromptAsync { hit ->

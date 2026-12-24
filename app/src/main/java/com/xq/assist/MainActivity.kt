@@ -132,7 +132,6 @@ class GameController {
     var targets by mutableStateOf<Set<Int>>(emptySet())
     var lastMove by mutableStateOf(0)
     var message by mutableStateOf("点你的棋子选中，再点落点")
-    var thinkMs by mutableIntStateOf(AutoDriver.thinkMs.toInt())
     var appCtx: android.content.Context? = null
     var autoHint by mutableStateOf(true)
     /** 交给电脑算棋（需 USB 连电脑 + adb reverse）。默认关，只用手机引擎。 */
@@ -287,7 +286,8 @@ class GameController {
                 val fen = snapshot.toFen()
                 val sign = if (snapshot.side == Pc.RED) 1 else -1
                 val list = if (ctx != null) runCatching {
-                    PikafishHost.analyzeMulti(ctx, fen, thinkMs.toLong(), AutoDriver.depthFor(thinkMs.toLong()), 3)
+                    // 手动「算分」是独立的一次多候选分析，不读取自动下棋的设置。
+                    PikafishHost.analyzeMulti(ctx, fen, 2500L, xq.SmartSearch.MAX_DEPTH, 3)
                 }.getOrNull() else null
                 if (!list.isNullOrEmpty()) {
                     val top = list.mapNotNull { i ->
@@ -306,7 +306,7 @@ class GameController {
                     EvalInfo(fen, b?.redCp ?: 0, b?.mateRed, b?.depth ?: 0, list.first().elapsedMs, "Pikafish", top)
                 } else {
                     val eng = Engine(snapshot, ttBits = 16)
-                    val r = eng.think(64, thinkMs.toLong())
+                    val r = eng.think(xq.SmartSearch.MAX_DEPTH, 2500L)
                     val mateRed = if (!r.isMate) null
                         else (if (r.score > 0) r.mateInMoves else -r.mateInMoves) * sign
                     val rawRed = if (mateRed != null)
@@ -352,7 +352,7 @@ class GameController {
             val pick = withContext(Dispatchers.Default) {
                 val fen = snapshot.toFen()
                 // 先用 Pikafish（真·最优解），拿不到再退回自研引擎
-                val pik = if (ctx != null) PikafishHost.analyze(ctx, fen, thinkMs.toLong()) else null
+                val pik = if (ctx != null) PikafishHost.analyzeSmart(ctx, fen) else null
                 val byPik = if (pik != null) Explain.toHint(fen, pik) else null
                 val pk = pik
                 if (byPik != null && pk != null) {
@@ -367,7 +367,7 @@ class GameController {
                     )
                 } else {
                     val eng = Engine(snapshot, ttBits = 16)
-                    val r = eng.think(64, thinkMs.toLong())
+                    val r = eng.think(xq.SmartSearch.MAX_DEPTH, xq.SmartSearch.WATCHDOG_MS)
                     val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
                     val mateRed = if (r.isMate) r.mateInMoves * sgn else null
                     EnginePick(
@@ -463,7 +463,6 @@ fun App() {
     gc.usePc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
     ThinkTuning.load(ctx)
     PowerGuard.load(ctx)
-    var adaptiveOn by remember { mutableStateOf(ThinkTuning.adaptive) }
     var bookOn by remember { mutableStateOf(ThinkTuning.openingBook) }
     var lowGuardOn by remember { mutableStateOf(PowerGuard.lowBattery) }
     var hotGuardOn by remember { mutableStateOf(PowerGuard.highTemp) }
@@ -735,15 +734,11 @@ fun App() {
                     colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("思考 ${gc.thinkMs} ms", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
-                Slider(
-                    value = gc.thinkMs.toFloat(),
-                    onValueChange = {
-                        gc.thinkMs = (it / 100f).roundToInt() * 100
-                        AutoDriver.thinkMs = gc.thinkMs.toLong()   // 滑杆同步到自动下棋
-                        LogFile.w("MainActivity", "滑杆改档 " + gc.thinkMs)
-                    },
-                    valueRange = 300f..15000f,
+                Text(
+                    "自动：主变稳定即停",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    fontFamily = XqFont,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
             }
@@ -764,17 +759,6 @@ fun App() {
             }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("自适应思考", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
-                Spacer(Modifier.width(4.dp))
-                Switch(
-                    checked = adaptiveOn,
-                    onCheckedChange = { v ->
-                        adaptiveOn = v
-                        ThinkTuning.setAdaptive(ctx, v)
-                    },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Accent, checkedTrackColor = Color(0xFF3A3320))
-                )
-                Spacer(Modifier.width(4.dp))
                 Text("开局库", color = TextDim, fontSize = 12.sp, fontFamily = XqFont)
                 Spacer(Modifier.width(4.dp))
                 Switch(
@@ -787,7 +771,7 @@ fun App() {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (adaptiveOn || bookOn) "简单局面省时 · 库招直出" else "已关 · 严格按滑杆档位搜索",
+                    if (bookOn) "库招直出（仍过安全审查）" else "已关闭 · 全部由引擎按质量收敛搜索",
                     color = TextDim,
                     fontSize = 11.sp,
                     fontFamily = XqFont,

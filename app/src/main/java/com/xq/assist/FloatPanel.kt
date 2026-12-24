@@ -306,11 +306,6 @@ class FloatPanel(private val ctx: Context) {
         }
 
         collapsed = prefs.getBoolean("collapsed", false)
-        // 浮窗上「思Ns」点过的档位要记住，重开浮窗不能跳回默认。
-        // 旧键 thinkMs 存过一版「循环顺序排错」的值（点两下反而掉到 2s），换新键直接作废。
-        LogFile.w("FloatPanel", "档位恢复 prefs=" + prefs.getLong("thinkMs2", -1) + " 现值=" + AutoDriver.thinkMs)
-        AutoDriver.thinkMs = AutoDriver.snapToLevel(prefs.getLong("thinkMs2", AutoDriver.thinkMs))
-        AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()
 
         val t = TextView(ctx).apply {
             setTextColor(Color.parseColor("#FFD54F"))
@@ -462,31 +457,9 @@ class FloatPanel(private val ctx: Context) {
                 true
             }
         }
-        // 思考时长档位：点一下往下走一档，转圈。时间越长搜得越深，但每步也更慢。
-        // 1.5s≈d16 3s≈d20 5s≈d25 8s≈d27 12s≈d29（真机实测，8 核 6 线程 128MB 哈希）
-        fun thinkLabel(): String {
-            val ms = AutoDriver.thinkMs
-            return if (ms % 1000L == 0L) "思" + (ms / 1000) + "s" else "思" + String.format("%.1f", ms / 1000.0) + "s"
-        }
-        var btnThinkRef: TextView? = null
-        val btnThink = smallBtn(thinkLabel()) {
-            val lv = AutoDriver.THINK_LEVELS
-            var idx = 0
-            var best = Long.MAX_VALUE
-            for (i in lv.indices) {
-                val d = Math.abs(lv[i] - AutoDriver.thinkMs)
-                if (d < best) { best = d; idx = i }
-            }
-            AutoDriver.thinkMs = lv[(idx + 1) % lv.size]
-            prefs.edit().putLong("thinkMs2", AutoDriver.thinkMs).commit()  // 必须同步落盘：点完马上被 force-stop 会丢
-            AppCore.gc.thinkMs = AutoDriver.thinkMs.toInt()   // 支招跟自动用同一个档位
-            btnThinkRef?.text = thinkLabel()
-        }
-        btnThinkRef = btnThink
         btnAutoRefresh = { btnAuto.text = if (core.gc.auto) "自动✓" else "自动" }
         row.addView(btnRead)
         row.addView(btnHint)
-        row.addView(btnThink)
         row.addView(btnAuto)
         // 算分：只算「谁占优」，不出招、不点屏幕 —— 顶上那行常驻评分会被刷新，
         // 正文里给出最好的三步各自的分数。求招只给着法、不写评分，所以这两件事必须分开。

@@ -395,42 +395,7 @@ private fun syncManualBase(fen: String) {
     private var lastBeat = 0L
     @Volatile
     private var beatNote = "空闲"
-    /** 上一手自适应计划的实际搜索时长/目标深度：预判按同档预算接续，不回到原始设定。 */
-    @Volatile
-    private var lastPlanMs = 0L
-    @Volatile
-    private var lastPlanDepth = 0
-
-    /** 引擎思考时间（毫秒）。真实对局 0.6–1.2 秒足够强，太快反而不像人 */
-    /** 每手思考时长。实测同一局面：0.8s/1线程 = d17，5s/6线程 = d23（nps 从 197k 提到 795k） */
-    var thinkMs: Long = 1600L
-    /** 思考时长档位（毫秒），浮窗「思 Ns」按钮就在这几档里转。 */
-    val THINK_LEVELS = longArrayOf(1200L, 1600L, 2200L, 3000L, 4000L, 6000L, 9000L)
-    // 每一档配一个「目标深度」：`go depth D movetime T` 谁先到就停。
-    // 好处是简单的局面早早到 D 就收手（省表），难的局面上限还是 T（不会变弱）。
-    val LEVEL_DEPTHS = intArrayOf(16, 18, 19, 20, 21, 22, 24)
-
-    /** 按当前时间上限取同一档的目标深度 */
-    fun depthFor(ms: Long): Int {
-        var idx = 0
-        var best = Long.MAX_VALUE
-        for (i in THINK_LEVELS.indices) {
-            val d = Math.abs(THINK_LEVELS[i] - ms)
-            if (d < best) { best = d; idx = i }
-        }
-        return LEVEL_DEPTHS[idx]
-    }
-
-    /** 把任意毫秒值吸附到最接近的档位（老版本存进来的、滑杆拖出来的都归到档位上） */
-    fun snapToLevel(ms: Long): Long {
-        var best = THINK_LEVELS[0]
-        var d = Math.abs(THINK_LEVELS[0] - ms)
-        for (v in THINK_LEVELS) {
-            val e = Math.abs(v - ms)
-            if (e < d) { d = e; best = v }
-        }
-        return best
-    }
+    // 自动下棋不再有固定秒数/固定深度档位：由 xq.SmartSearch 按主变是否收敛决定何时停。
     /** 盘面没变时的轮询间隔 */
     var pollMs: Long = 150L
     /** 走完一步后等多久再抓屏（JJ 落子动画 + 高亮） */
@@ -1325,26 +1290,17 @@ private fun syncManualBase(fen: String) {
                 // 对残缺 FEN 会直接 abort（实测：uciok/readyok 都正常，一收到 position 就退出），
                 // 所以喂给外部引擎时必须补齐完整字段。
                 val fen = boardFen.trim().substringBefore(' ') + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
-                LogFile.w(TAG, "思考档 thinkMs=$thinkMs 盘面=" + boardFen.trim())
-                // 自适应思考 + 开局库：这里一次算清本手预算，线程内与预判都只读这份计划。
-                // 用户设定的 thinkMs 是上限；库命中时 book 非空，searchMs 只是给预判留的预算。
-                val plan = ThinkTuning.plan(fen, thinkMs, depthFor(thinkMs))
-                lastPlanMs = plan.searchMs
-                lastPlanDepth = plan.depth
-                LogFile.w(
-                    TAG,
-                    "思考计划 档位=${thinkMs}ms/基准d${depthFor(thinkMs)} → ${plan.label} " +
-                        (if (plan.fromBook) "开局库直出" else "${plan.searchMs}ms/目标d${plan.depth}") +
-                        " :: ${plan.reason}"
-                )
+                LogFile.w(TAG, "思考开始 策略=质量收敛(主变稳定即停) 盘面=" + boardFen.trim())
                 Thread {
                     var mv = 0
                     var src = ""
                     var pvForPonder: List<String> = emptyList()
-                    val wantDepth = plan.depth
-                    val searchMs = plan.searchMs
+                    val wantDepth = xq.SmartSearch.MAX_DEPTH
+                    val watchdogMs = xq.SmartSearch.WATCHDOG_MS
+                    // 安全复审/长将备用多候选只在不合格时触发，用独立的短预算，不跟随主搜索深度。
+                    val reviewMs = 2500L
                     // 开局库：库招是合法列表里现成的一步，点出前仍走后面的复查/安全审查，不绕过任何兜底。
-                    val bookHit = plan.book
+                    val bookHit = if (ThinkTuning.openingBook) xq.OpeningBook.lookupFen(fen) else null
                     if (bookHit != null) {
                         if ((0 until n).any { legal[it] == bookHit.move }) {
                             mv = bookHit.move
@@ -1364,35 +1320,40 @@ private fun syncManualBase(fen: String) {
                         var tag = ""
                         val guessed = Ponder.candidates()
                         if (Ponder.matches(fen)) {
-                            // 命中：立刻打断那个候选的搜索，拿它当下的 bestmove，别等满 movetime
-                            if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中，立刻收手取当下最优")
-                            val p = Ponder.await(fen, searchMs + 1200L)
+                            // 命中：若预判已经按质量闸门收敛，结果会直接可取；否则打断它，
+                            // 吸收残差后由下面的统一闸门判定，绝不把半成品当已算完。
+                            if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中：停止对应候选，仅已收敛结果可用")
+                            val p = Ponder.await(fen, watchdogMs + 2000L)
                             Ponder.abort()
-                            // 只容忍比目标浅 1 层：此前放宽到 -4，日志里多次拿 d15/d16 的浅预判
-                            // 直接替代 d20/d21 的实战搜索，省了时间却可能选到次优着法。
-                            // 不够深就照常真搜，质量优先；足够深的命中仍直接采用。
-                            val gate = maxOf(12, wantDepth - 1)
-                            if (p != null && p.depth >= gate) {
+                            // 唯一的质量契约：预判也必须由 SmartSearch 判定 settled，
+                            // 不能再用「深度到了 18/20」给看门狗、外部 abort 或旧 MultiPV 结果放行。
+                            if (p != null && p.settled) {
                                 info = p
                                 tag = "预判命中"
                             } else if (p != null) {
-                                LogFile.w(TAG, "预判命中但深度 ${p.depth} 不够闸门 $gate（本档目标 $wantDepth），照常真搜")
+                                LogFile.w(TAG, "预判命中但未收敛（d${p.depth} ${p.stopReason}），丢弃并照常真搜")
                             }
                         } else if (guessed.isNotEmpty()) {
                             LogFile.w(TAG, "预判未命中：猜的是 ${guessed.joinToString(" ")}，对手走了别的，照常真搜")
                         }
                         if (info == null) {
-                            val e = PosCache.get(fen, wantDepth)
+                            val e = PosCache.get(fen, xq.SmartSearch.MIN_DEPTH)
                             if (e != null) {
-                                info = xq.UciEngine.Info(e.ucci, e.cp, e.mate, e.depth, e.pv, 0L)
+                                info = xq.UciEngine.Info(e.ucci, e.cp, e.mate, e.depth, e.pv, 0L, settled = true, stopReason = "cache-hit")
                                 tag = "局面缓存"
                             }
                         }
                         if (info == null) {
                             Ponder.abort()
-                            info = try { PikafishHost.analyze(ctx, fen, searchMs, wantDepth) } catch (t: Throwable) { null }
+                            info = try { PikafishHost.analyzeSmart(ctx, fen, wantDepth, watchdogMs) } catch (t: Throwable) { null }
                             if (info != null && info.bestMove.length >= 4) {
-                                PosCache.put(fen, PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv))
+                                // 看门狗兜底或最终 bestmove 与收敛判断不一致，只可应急出招，不能污染以后。
+                                if (info.settled) {
+                                    PosCache.put(
+                                        fen,
+                                        PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv, verified = true)
+                                    )
+                                }
                                 tag = "Pikafish"
                             }
                         }
@@ -1420,7 +1381,7 @@ private fun syncManualBase(fen: String) {
                                 val pvCn = try { xq.Explain.pvChinese(fen, info.pv, 4).joinToString(" → ") } catch (t: Throwable) { "" }
                                 LogFile.w(
                                     TAG,
-                                    "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 主变${if (pvCn.isEmpty()) info.pv.take(4).joinToString(" ") else pvCn}"
+                                    "引擎意见 $sc d${info.depth} 用时${info.elapsedMs}ms 收敛=${info.settled} ${info.stopReason} 主变${if (pvCn.isEmpty()) info.pv.take(4).joinToString(" ") else pvCn}"
                                 )
                                 // 评分写进总线，浮窗上常驻显示。fen 的走子方就是我方，
                                 // 所以 info 里的分数/杀棋要乘上「我方是不是红方」换成红方视角。
@@ -1431,7 +1392,7 @@ private fun syncManualBase(fen: String) {
                                 } else {
                                     EvalBus.put((info.scoreCp ?: 0) * sgn, info.mateIn?.let { it * sgn }, info.depth, tag)
                                 }
-                                val audited = auditReusedChoice(ctx, fen, searchMs, wantDepth, pos, mine, mv, tag)
+                                val audited = auditReusedChoice(ctx, fen, reviewMs, wantDepth, pos, mine, mv, tag)
                                 if (audited != mv) {
                                     mv = audited
                                     src = "$tag·连续将军复审"
@@ -1446,7 +1407,7 @@ private fun syncManualBase(fen: String) {
                         // 免得以后又出现「不知道为什么变回自研引擎了」。
                         LogFile.w(TAG, "Pikafish 无可用着法，本次退回自研引擎 fen=$fen")
                         val r = try {
-                            Engine(pos.clone(), ttBits = 16).think(wantDepth * 4, searchMs)
+                            Engine(pos.clone(), ttBits = 16).think(wantDepth, watchdogMs)
                         } catch (t: Throwable) {
                             null
                         }
@@ -1473,7 +1434,7 @@ private fun syncManualBase(fen: String) {
                             (if (perpChase) "长捉规避：${Notation.ucci(mv)} 会让我方追捉对方棋子并把局面走回出现过的局面，换一招"
                             else "长将规避：${Notation.ucci(mv)} 会让我方连续将军回到出现过的局面，换一招")
                         )
-                        val alt = pickNonPerpetual(ctx, fen, searchMs, wantDepth, pos, mine, mv)
+                        val alt = pickNonPerpetual(ctx, fen, reviewMs, wantDepth, pos, mine, mv)
                         if (alt != 0) {
                             mv = alt
                             src = "$src+" + (if (perpChase) "避长捉" else "避长将")
@@ -1493,8 +1454,15 @@ private fun syncManualBase(fen: String) {
                         } catch (t: Throwable) {
                             xq.MoveSafety.Verdict(true, "SKIP", "安全审查异常，不拦原着法", t.toString())
                         }
+                        val engineSacrifice = xq.MoveSafety.trustsEngineSacrifice(src, verdict.code)
                         if (verdict.ok) {
                             LogFile.w(TAG, "安全审查通过 ${Notation.ucci(mv)} ${verdict.code} ${verdict.detail}")
+                        } else if (engineSacrifice) {
+                            LogFile.w(
+                                TAG,
+                                "安全审查不拦引擎战术着法 ${Notation.ucci(mv)}（来源=$src）${verdict.code}：${verdict.reason}" +
+                                    "；静态子力账看不到弃子后的补偿，保留已搜索首选"
+                            )
                         } else {
                             LogFile.w(
                                 TAG,
@@ -1531,7 +1499,7 @@ private fun syncManualBase(fen: String) {
                             if (chosen == 0 && ctx != null &&
                                 (verdict.code == "HANGING" || verdict.code == "ALLOW_MATE_IN_ONE")
                             ) {
-                                val altMs = maxOf(500L, minOf(searchMs, 1500L))
+                                val altMs = maxOf(500L, minOf(reviewMs, 1500L))
                                 val alts = try {
                                     PikafishHost.analyzeMulti(ctx, fen, altMs, wantDepth, 3)
                                 } catch (_: Throwable) {
@@ -2273,7 +2241,7 @@ private fun syncManualBase(fen: String) {
     /**
      * 我方落子确认后启动预判：让引擎趁对手思考的时间先搜「对手最可能应招之后」的局面。
      * 对手真走了那步（ponderFen 命中）→ 结果直接用，省一整次思考；没走 → 丢掉，只浪费电。
-     * 预判时间给得比本步多 1.2 秒、深度多 4 层：对手思考时间通常比我们长，搜得更深不亏质量。
+     * 预判和主搜索用同一套「质量收敛即停」，不再按固定档位加减时间；对手思考越久，预判越可能收敛得更深。
      */
     private fun startPonder(afterMyMove: String, knownReply: String) {
         if (afterMyMove.isEmpty()) return
@@ -2282,15 +2250,10 @@ private fun syncManualBase(fen: String) {
             LogFile.w(TAG, "预判已为这个局面启动过，不重复启动")
             return
         }
-        // 预判沿用上一手实际的自适应预算（开局库/平稳局面短思考时预判也短），
-        // 避免用户选了 9 秒档后即使本手自适应只用 2 秒，预判仍狂搜 10 秒抢 CPU。
-        val baseMs = if (lastPlanMs > 0L) lastPlanMs else thinkMs
-        val baseDepth = if (lastPlanDepth > 0) lastPlanDepth else depthFor(thinkMs)
-        val ms = baseMs + 1200L
-        val d = baseDepth + 4
-        // 低档位（≤4 秒）才用 MultiPV 2 猜两种应招：分摊后每次搜索变浅，
-        // 高档位的目标深度（22/24）会掉到目标以下，那就不如不预判。
-        val two = baseMs <= 4000L
+        val ms = xq.SmartSearch.WATCHDOG_MS
+        val d = xq.SmartSearch.MAX_DEPTH
+        // 每个候选各自按收敛停，互不抢固定秒数；双候选始终开启，扩大命中率。
+        val two = true
         ponderFen = afterMyMove
         // 候选应招的优先级：历史统计里对手真走过的在前，引擎主变第二步在后。
         // 单猜主变第二步实测命中率只有 27%，加 MultiPV 2 到 41.4%，两个候选全都来自引擎；
@@ -2302,7 +2265,7 @@ private fun syncManualBase(fen: String) {
         try {
             Ponder.start(ctx, afterMyMove, cands, ms, d, two)
             ponderLaunchedFor = afterMyMove
-            LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 用时上限${ms}ms 深度上限$d 并行实例=${if (two) 2 else 1} 自适应基数=${baseMs}ms/d$baseDepth")
+            LogFile.w(TAG, "预判启动 fen=$afterMyMove 历史应招=${hist.joinToString(" ")} 引擎应招=$knownReply 双候选=$two 策略=质量收敛 看门狗${ms}ms 深度保险丝$d 并行实例=${if (two) 2 else 1}")
         } catch (t: Throwable) {
             LogFile.w(TAG, "预判启动失败：${t.message}")
         }
@@ -2551,7 +2514,7 @@ private fun syncManualBase(fen: String) {
                         // 这帧已经验证过是对手合法应招后的盘面：直接把同一帧交给 step 思考，
                         // 不再 later(200)+重抓屏（旧日志白等 1.69 秒才从「对手已应招」变成「思考中」）。
                         val verifiedShot = shot
-                        if (verifiedShot != null && fen != null) {
+                        if (verifiedShot != null) {
                             AutoReader.injectNext(verifiedShot.copy(fen = fen))
                             LogFile.w(TAG, "对手应招帧已验证，直接交给思考（不重抓屏）")
                             later(0L) { step() }

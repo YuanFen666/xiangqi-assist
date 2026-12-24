@@ -108,7 +108,7 @@ object Adviser {
             if (gen != askGen) return@readOnce
             if (shot == null) {
                 val fatal = detail == "未标定角点，请先点标定" || detail == "无障碍服务未开启" ||
-                    detail.startsWith("横屏帧") || detail.startsWith("识别异常") || detail == "预算用完"
+            detail.startsWith("横屏帧") || detail.startsWith("识别异常")
                 if (fatal) {
                     busy = false
                     LogFile.w(TAG, "读盘失败：$detail")

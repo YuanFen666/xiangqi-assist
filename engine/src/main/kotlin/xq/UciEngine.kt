@@ -32,7 +32,9 @@ class UciEngine(
         val mateIn: Int?,      // 正数=我方能几步杀，负数=对方能几步杀
         val depth: Int,
         val pv: List<String>,  // ucci 着法串
-        val elapsedMs: Long
+        val elapsedMs: Long,
+        val settled: Boolean = false,
+        val stopReason: String = ""
     )
 
     private var proc: Process? = null
@@ -143,6 +145,116 @@ class UciEngine(
             out.add(Info(bm, null, null, 0, listOf(bm), elapsed))
         }
         return out
+    }
+
+    /**
+     * 质量收敛搜索：边搜边判断主变是否稳定，稳定或算到将死就立刻 stop，
+     * 不再等满固定秒数/固定深度。是「去掉思考档位」的核心入口。
+     */
+    fun searchSmart(fen: String, maxDepth: Int = SmartSearch.MAX_DEPTH, watchdogMs: Long = SmartSearch.WATCHDOG_MS): Info? {
+        if (!alive.get()) return null
+        logger?.invoke("smart 发送 position fen $fen")
+        send("stop")
+        send("isready")
+        waitFor("readyok", 1500)
+        lines.clear()
+        // 预判的 MultiPV 2 和算分的 MultiPV 3/4 都复用这个长驻进程。若不恢复成 1，
+        // 同一深度会依次吐出第 1、2、…名；Judge 看到第 1 名就下令 stop，
+        // 但 buckets 最后留下的可能是第 2 名。正式出招绝不能继承预判的多主变状态。
+        if (lastMultiPv != 1) {
+            send("setoption name MultiPV value 1")
+            lastMultiPv = 1
+            send("isready")
+            if (!waitFor("readyok", 1500)) {
+                logger?.invoke("smart 恢复 MultiPV=1 超时，本次不出招")
+                return null
+            }
+            lines.clear()
+        }
+        send("position fen $fen")
+        val t0 = System.currentTimeMillis()
+        send("go infinite")
+        val deadline = t0 + watchdogMs
+        val judge = SmartSearch.Judge(maxDepth = maxDepth)
+        val buckets = HashMap<Int, String>()   // depth → 该层第一名且带 pv 的最近一条 info
+        var stopRequested = false
+        var stopAt = 0L
+        var best: String? = null
+        val stopGraceMs = 1500L
+
+        fun requestStop(reason: String, watchdog: Boolean) {
+            if (stopRequested) return
+            stopRequested = true
+            stopAt = System.currentTimeMillis()
+            if (watchdog) judge.markWatchdog()
+            logger?.invoke("smart 请求停止 $reason ${judge.stopReason}")
+            send("stop")
+        }
+
+        // 每次 poll 都会到点检查看门狗：引擎沉默、只发 currmove 或卡在两层之间时，
+        // 也必须按截止时间发 stop。发 stop 后最多再等 stopGraceMs 收 bestmove。
+        while (best == null) {
+            val now = System.currentTimeMillis()
+            if (!stopRequested && now >= deadline) requestStop("看门狗到点", true)
+            if (stopRequested && now - stopAt >= stopGraceMs) break
+            val waitMs = if (stopRequested) 25L else maxOf(1L, minOf(50L, deadline - now))
+            val l = lines.poll(waitMs, TimeUnit.MILLISECONDS) ?: continue
+            if (l.startsWith("bestmove")) {
+                best = l
+                break
+            }
+            if (!l.startsWith("info ") || !l.contains(" pv ")) continue
+            if (l.contains(" lowerbound ") || l.contains(" upperbound ")) continue
+            if (multipvOf(l) != 1) continue
+            val (cp, mate, d) = parseScore(l)
+            if (d <= 0) continue
+            val pv = l.substringAfter(" pv ", "").trim().split(" ").filter { it.length >= 4 }
+            val mv = pv.firstOrNull() ?: continue
+            if (mv.length < 4 || mv == "none" || mv == "0000") continue
+            buckets[d] = l
+            if (stopRequested) continue
+            // poll 期间到点：这层即使看起来稳定也不能越过已经到期的质量预算。
+            if (System.currentTimeMillis() >= deadline) {
+                requestStop("看门狗到点", true)
+                continue
+            }
+            if (judge.onDepth(d, cp, mate, mv, pv)) {
+                logger?.invoke("smart 收敛 ${judge.stopReason} d=$d cp=$cp mate=$mate mv=$mv")
+                requestStop("质量收敛", false)
+            }
+        }
+
+        val elapsed = System.currentTimeMillis() - t0
+        val bm = best?.split(" ")?.getOrNull(1)
+        if (bm == null || bm.length < 4 || bm == "none" || bm == "0000") return null
+        // 权威着法只认引擎自己的 bestmove。UCI 在收到 stop 后可能已经算到半层并改首选，
+        // 此时不能把旧层 PV 第一名连同 settled=true 一起返回。
+        val judgeAgrees = judge.settled && judge.bestMove == bm
+        val reason = when {
+            judgeAgrees -> judge.stopReason
+            judge.settled -> "bestmoveChanged:${judge.bestMove}->$bm"
+            else -> judge.stopReason
+        }
+        val line = buckets[judge.lastDepth]?.takeIf {
+            it.substringAfter(" pv ", "").trim().split(" ").firstOrNull() == bm
+        } ?: buckets.values.filter {
+            it.substringAfter(" pv ", "").trim().split(" ").firstOrNull() == bm
+        }.maxByOrNull { parseScore(it).third }
+        if (line == null) {
+            // bestmove 是引擎最终判断，但没有任何与它匹配的评分/PV：着法可用，质量未确认。
+            return Info(bm, null, null, judge.lastDepth, listOf(bm), elapsed, false, reason)
+        }
+        val (cp, mate, d) = parseScore(line)
+        val pv = line.substringAfter(" pv ", "").trim().split(" ").filter { it.length >= 4 }
+        val info = Info(bm, cp, mate, if (d > 0) d else judge.lastDepth, pv, elapsed, judgeAgrees, reason)
+        if (!judgeAgrees && judge.lastDepth > 0) {
+            if (judge.settled) {
+                logger?.invoke("smart 最终 bestmove=$bm 与收敛判断 ${judge.bestMove}@d${judge.lastDepth} 不一致，按未收敛返回")
+            } else {
+                logger?.invoke("smart 未收敛(${judge.stopReason})，取引擎最终 bestmove=$bm；最后分析着法=${judge.bestMove}@d${judge.lastDepth}，不写可信缓存")
+            }
+        }
+        return info
     }
 
     /** info 行里的 multipv 序号；没写就是 1 */

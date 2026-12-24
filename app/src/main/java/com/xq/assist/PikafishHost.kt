@@ -280,6 +280,88 @@ object PikafishHost {
         }
     }
 
+    /**
+     * 质量收敛主搜索：引擎自己迭代加深，SmartSearch 一旦判断主变稳定或已算到正杀
+     * 就立刻 stop 并返回最深一层结果；watchdogMs 只是防抖保险丝，不是常规思考时长。
+     */
+    fun analyzeSmart(
+        ctx: Context,
+        fen: String,
+        maxDepth: Int = xq.SmartSearch.MAX_DEPTH,
+        watchdogMs: Long = xq.SmartSearch.WATCHDOG_MS
+    ): UciEngine.Info? {
+        val bad = illegalForEngine(fen)
+        if (bad != null) {
+            LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
+            return null
+        }
+        val wantPc = ctx.getSharedPreferences("float_panel", Context.MODE_PRIVATE).getBoolean("usePc", false)
+        if (wantPc != RemoteEngine.enabled) {
+            RemoteEngine.enabled = wantPc
+            RemoteEngine.disabledUntil = 0L
+            LogFile.w("RemoteEngine", "用电脑算棋 = " + wantPc)
+        }
+        if (wantPc) analyzeRemote(fen, watchdogMs, maxDepth)?.let { return it }
+        val first = searchSmartOnce(ctx, fen, maxDepth, watchdogMs)
+        if (first != null && first.bestMove.length >= 4) return first
+        if (engs[0] == null) {
+            LogFile.w("Pikafish", "实例 #0 死了，重建后重试一次 smart fen=$fen")
+            val again = searchSmartOnce(ctx, fen, maxDepth, watchdogMs)
+            if (again != null && again.bestMove.length >= 4) return again
+        }
+        return first
+    }
+
+    private fun searchSmartOnce(ctx: Context, fen: String, maxDepth: Int, watchdogMs: Long): UciEngine.Info? {
+        val e = engine(ctx, 0)
+        if (e == null) {
+            LogFile.w("Pikafish", "实例 #0 起不来（engine() 返回 null），本次退回自研引擎 fen=$fen")
+            return null
+        }
+        return try {
+            val info = synchronized(locks[0]) { e.searchSmart(fen, maxDepth, watchdogMs) }
+            dropIfDead(0, e, "smart 搜索返回但进程已退出")
+            if (info == null || info.bestMove.length < 4) {
+                LogFile.w("Pikafish", "实例 #0 smart 没给出着法（bestMove=${info?.bestMove}）fen=$fen")
+            }
+            info
+        } catch (t: Throwable) {
+            LogFile.w("Pikafish", "实例 #0 smart 搜索抛异常：$t fen=$fen")
+            dropIfDead(0, e, "smart 搜索抛异常")
+            null
+        }
+    }
+
+    /** 指定实例上的质量收敛搜索（预判并行实例用）。 */
+    fun analyzeSmartOn(
+        ctx: Context,
+        idx: Int,
+        fen: String,
+        maxDepth: Int = xq.SmartSearch.MAX_DEPTH,
+        watchdogMs: Long = xq.SmartSearch.WATCHDOG_MS,
+        gate: (() -> Boolean)? = null
+    ): UciEngine.Info? {
+        val bad = illegalForEngine(fen)
+        if (bad != null) {
+            LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
+            return null
+        }
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        val e = engine(ctx, i) ?: return null
+        return try {
+            val info = synchronized(locks[i]) {
+                if (gate != null && !gate()) return@synchronized null
+                e.searchSmart(fen, maxDepth, watchdogMs)
+            }
+            dropIfDead(i, e, "smart 搜索返回但进程已退出")
+            info
+        } catch (t: Throwable) {
+            LogFile.w("Pikafish", "实例 #$i smart 搜索抛异常：$t fen=$fen")
+            dropIfDead(i, e, "smart 搜索抛异常")
+            null
+        }
+    }
+
     /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
     fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
         val bad = illegalForEngine(fen)

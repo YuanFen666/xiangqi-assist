@@ -27,6 +27,18 @@ object MoveSafety {
     /** 净亏达到这个值才算「送子」：丢兵 100、丢士象 200 不算；丢马(420)/炮(450)/车(900) 算。 */
     const val HANGING_LOSS = 300
 
+    /**
+     * HANGING 是静态子力账：只看见「走完这枚子会被吃」，看不见弃车之后的连将杀、
+     * 引离、抽将或等价交换。它适合拦开局库、自研浅搜、来源不明的着法；
+     * 不能再拿来否决已经由 Pikafish 完整搜索过的首选，否则会把战术弃子改成更差的退让。
+     * 2026-12-24 真机实测：引擎首选弃车，安全审查按账面强改，评 +473 → +91，最终和棋循环。
+     * 只放行这一种软告警；非法、自将、漏杀、漏防杀仍由 review 的硬结论决定。
+     */
+    fun trustsEngineSacrifice(source: String, code: String): Boolean {
+        if (code != "HANGING") return false
+        return source.startsWith("Pikafish") || source.startsWith("预判命中") || source.startsWith("局面缓存")
+    }
+
     private fun fromOf(m: Int): Int = m shr 8
     private fun toOf(m: Int): Int = m and 255
 

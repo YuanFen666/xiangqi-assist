@@ -69,6 +69,25 @@ fun main() {
     val covered = MoveSafety.review(exposedFen, mv(exposedFen, "a5a6"), Pc.RED)
     check("背后大子未被暴露时不误报", covered.ok && covered.code == "PASS", "${covered.code} ${covered.reason} ${covered.detail}")
 
+    // 9) 质量回归（真机 2026-12-24 棋局）：静态 HANGING 不能否决已由专业引擎搜索出的战术弃子。
+    for (src in listOf("Pikafish", "Pikafish+避长将", "Pikafish·连续将军复审", "预判命中", "局面缓存")) {
+        check("可信引擎 HANGING 不覆盖 $src", MoveSafety.trustsEngineSacrifice(src, "HANGING"), src)
+    }
+    for (src in listOf("开局库·中炮", "自研 d8", "")) {
+        check("非专业搜索仍保护 $src", !MoveSafety.trustsEngineSacrifice(src, "HANGING"), src)
+    }
+    for (code in listOf("ILLEGAL", "SELF_CHECK", "MISSED_MATE", "ALLOW_MATE_IN_ONE", "PASS")) {
+        check("硬规则 $code 不放行", !MoveSafety.trustsEngineSacrifice("Pikafish", code), code)
+    }
+    // 真机原盘：Pikafish 选择弃车，静态账面报 HANGING；但深搜确认仍是黑方大优。
+    // 离线裁判同权重 d23：评 +465，首选 g2h2。此时绝不能由子力账改走 g2e2。
+    val realSacFen = "2bak4/4a4/4c4/p4P2p/2p6/P8/5N1cP/4B1rCB/4A4/3AKR3 b - - 0 1"
+    val realSacMv = mv(realSacFen, "g2h2")
+    val realSac = MoveSafety.review(realSacFen, realSacMv, Pc.BLACK)
+    check("真机弃车盘面确实是 HANGING", !realSac.ok && realSac.code == "HANGING",
+        "${realSac.code} ${realSac.reason} ${realSac.detail}")
+    check("真机弃车保留专业引擎首选", MoveSafety.trustsEngineSacrifice("Pikafish", realSac.code), realSac.code)
+
     println("SUMMARY pass=$pass fail=$fail")
     if (fail > 0) kotlin.system.exitProcess(1)
 }
