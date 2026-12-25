@@ -3,51 +3,31 @@ package xq
 /**
  * 按「搜索质量收敛」决定何时停下，替代固定秒数/固定深度档位。
  * 连续 stableLayers 层首选不变、评分没有离开稳定窗口即收敛；正杀立即停。
- * 默认档是 2026-12-25 真机 84 个局面逐层回放选出的帕累托拐点：
- * d15、连两层首选/评分稳定，或首选不变且评分落在锚点 ±40 内连三层，5 秒保险丝。
- * d14 更快但会多改 2 个首选（其中一个是中局稳定首选），边际收益不足以抵棋力代价。
+ * 最低深度取旧默认档的目标 18，避免用比原默认更浅的搜索冒充「已经算完」。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 15
-    const val STABLE_LAYERS = 2
-    const val CP_EPS = 12
+    const val MIN_DEPTH = 18
+    const val STABLE_LAYERS = 3
+    const val CP_EPS = 10
     /**
-     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 12 分内。
-     * 中局评分正常抖动（例如 +43 → +31 → +38）会把第一档计数清零；首选连续三层不变、
-     * 评分锚点漂移不超过 40 分且已到最低深度时，允许以 robust@dN 收敛。
-     * 出现无评分、换首选、杀棋类型切换或超过 40 分的跳变时重新计数，不能靠低分噪声蒙混。
+     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 10 分内。
+     * 2026-12-25 真机复盘：大量已经连续多层首选相同的局面，只因中局评分正常抖动
+     * （例如 +43 → +31 → +38）就被打回重计，硬耗到 9 秒看门狗；其中多手看门狗结果
+     * 反而不收敛、无法写入可信缓存。首选连续四层不变、评分锚点漂移不超过 30 分，
+     * 且已到旧默认目标 d18，才允许以 robust@dN 收敛。出现无评分、换首选、杀棋类型切换
+     * 或超过 30 分的跳变时重新计数，不能靠低分噪声蒙混过关。
      */
-    const val ROBUST_LAYERS = 3
-    const val ROBUST_CP = 40
+    const val ROBUST_LAYERS = 4
+    const val ROBUST_CP = 30
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 5000L
-    /**
-     * 自适应早收：不要求所有局面都等到 d15。若从很早的层开始，首选已连续 8 层不动，
-     * 且最近两层评分都锁在 ±12、稳健窗口也连续两层有效，说明这个局面没有搜索分歧，
-     * 不必为固定深度继续烧时间；从 d8 起即可收手。
-     *
-     * 84 个真机逐层样本离线回放（2026-12-25）：原固定 d15 基线均值 943ms、中位 636ms、
-     * p90 1910ms；加入该规则后均值 744ms、中位 480ms、p90 1743ms，84/84 首选与基线
-     * 完全相同，对最深参考的首选一致数也同为 73/84。未满足早收条件的局面仍走下面的
-     * 原收敛门槛，波动大的中残局不会被浅层假稳定提前带走。
-     */
-    const val EARLY_DEPTH = 8
-    const val EARLY_STABLE_LAYERS = 2
-    const val EARLY_ROBUST_LAYERS = 2
-    const val EARLY_HELD_LAYERS = 8
+    const val WATCHDOG_MS = 9000L
 
     class Judge(
         private val minDepth: Int = MIN_DEPTH,
         private val stableLayers: Int = STABLE_LAYERS,
         private val cpEps: Int = CP_EPS,
-        private val maxDepth: Int = MAX_DEPTH,
-        private val robustLayers: Int = ROBUST_LAYERS,
-        private val robustMargin: Int = ROBUST_CP,
-        private val earlyDepth: Int = EARLY_DEPTH,
-        private val earlyStableLayers: Int = EARLY_STABLE_LAYERS,
-        private val earlyRobustLayers: Int = EARLY_ROBUST_LAYERS,
-        private val earlyHeldLayers: Int = EARLY_HELD_LAYERS
+        private val maxDepth: Int = MAX_DEPTH
     ) {
         var bestMove: String = ""
             private set
@@ -72,8 +52,6 @@ object SmartSearch {
         private var robustCount = 0
         private var robustCp: Int? = null
         private var robustMate: Int? = null
-        /** 当前首选从首次出现起，已经连续经过了多少个逐层结果。 */
-        private var heldLayers = 0
 
         /** 喂进一层的结果，返回 true 表示这一层之后该 stop 了 */
         fun onDepth(depth: Int, cp: Int?, mate: Int?, move: String, pv: List<String>): Boolean {
@@ -88,15 +66,12 @@ object SmartSearch {
             val moveChanged = move != bestMove
             if (moveChanged) {
                 bestMove = move
-                heldLayers = 1
                 stableCount = 0
                 anchorCp = null
                 anchorMate = null
                 robustCount = 0
                 robustCp = null
                 robustMate = null
-            } else {
-                heldLayers++
             }
 
             // 正杀是已经证明的终点，和评分类型/深度无关，可以立即停。
@@ -156,7 +131,7 @@ object SmartSearch {
                     robustCp = cp
                     robustMate = null
                     robustCount = 1
-                } else if (kotlin.math.abs(cp - a) > robustMargin) {
+                } else if (kotlin.math.abs(cp - a) > ROBUST_CP) {
                     robustCount = 0
                 } else {
                     robustCount++
@@ -178,21 +153,12 @@ object SmartSearch {
                 settled = true
                 return true
             }
-            // 自适应早收：不是按局面难度猜深度，而是由搜索自身的稳定性决定。只有首选
-            // 连续足够多层没换、两个评分稳定口径同时成立才允许在常规最低深度前停。
-            // 任何换首选、评分越界或缺失都会把相应计数清零，本规则自然失效。
-            if (depth >= earlyDepth && stableCount >= earlyStableLayers &&
-                robustCount >= earlyRobustLayers && heldLayers >= earlyHeldLayers) {
-                stopReason = "early@d$depth"
-                settled = true
-                return true
-            }
             if (depth >= minDepth && stableCount >= stableLayers) {
                 stopReason = "stable@d$depth"
                 settled = true
                 return true
             }
-            if (depth >= minDepth && robustCount >= robustLayers) {
+            if (depth >= minDepth && robustCount >= ROBUST_LAYERS) {
                 stopReason = "robust@d$depth"
                 settled = true
                 return true
