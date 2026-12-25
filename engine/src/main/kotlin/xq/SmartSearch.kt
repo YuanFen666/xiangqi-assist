@@ -3,31 +3,33 @@ package xq
 /**
  * 按「搜索质量收敛」决定何时停下，替代固定秒数/固定深度档位。
  * 连续 stableLayers 层首选不变、评分没有离开稳定窗口即收敛；正杀立即停。
- * 最低深度取旧默认档的目标 18，避免用比原默认更浅的搜索冒充「已经算完」。
+ * 默认档是 2026-12-25 真机 84 个局面逐层回放选出的帕累托拐点：
+ * d15、连两层首选/评分稳定，或首选不变且评分落在锚点 ±40 内连三层，5 秒保险丝。
+ * d14 更快但会多改 2 个首选（其中一个是中局稳定首选），边际收益不足以抵棋力代价。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 18
-    const val STABLE_LAYERS = 3
-    const val CP_EPS = 10
+    const val MIN_DEPTH = 15
+    const val STABLE_LAYERS = 2
+    const val CP_EPS = 12
     /**
-     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 10 分内。
-     * 2026-12-25 真机复盘：大量已经连续多层首选相同的局面，只因中局评分正常抖动
-     * （例如 +43 → +31 → +38）就被打回重计，硬耗到 9 秒看门狗；其中多手看门狗结果
-     * 反而不收敛、无法写入可信缓存。首选连续四层不变、评分锚点漂移不超过 30 分，
-     * 且已到旧默认目标 d18，才允许以 robust@dN 收敛。出现无评分、换首选、杀棋类型切换
-     * 或超过 30 分的跳变时重新计数，不能靠低分噪声蒙混过关。
+     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 12 分内。
+     * 中局评分正常抖动（例如 +43 → +31 → +38）会把第一档计数清零；首选连续三层不变、
+     * 评分锚点漂移不超过 40 分且已到最低深度时，允许以 robust@dN 收敛。
+     * 出现无评分、换首选、杀棋类型切换或超过 40 分的跳变时重新计数，不能靠低分噪声蒙混。
      */
-    const val ROBUST_LAYERS = 4
-    const val ROBUST_CP = 30
+    const val ROBUST_LAYERS = 3
+    const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 9000L
+    const val WATCHDOG_MS = 5000L
 
     class Judge(
         private val minDepth: Int = MIN_DEPTH,
         private val stableLayers: Int = STABLE_LAYERS,
         private val cpEps: Int = CP_EPS,
-        private val maxDepth: Int = MAX_DEPTH
+        private val maxDepth: Int = MAX_DEPTH,
+        private val robustLayers: Int = ROBUST_LAYERS,
+        private val robustMargin: Int = ROBUST_CP
     ) {
         var bestMove: String = ""
             private set
@@ -131,7 +133,7 @@ object SmartSearch {
                     robustCp = cp
                     robustMate = null
                     robustCount = 1
-                } else if (kotlin.math.abs(cp - a) > ROBUST_CP) {
+                } else if (kotlin.math.abs(cp - a) > robustMargin) {
                     robustCount = 0
                 } else {
                     robustCount++
@@ -158,7 +160,7 @@ object SmartSearch {
                 settled = true
                 return true
             }
-            if (depth >= minDepth && robustCount >= ROBUST_LAYERS) {
+            if (depth >= minDepth && robustCount >= robustLayers) {
                 stopReason = "robust@d$depth"
                 settled = true
                 return true

@@ -65,10 +65,12 @@ object PikafishHost {
     private const val NNUE = "pikafish.nnue"
     private const val MIN_NNUE = 10_000_000L
 
-    /** 引擎实例个数：0 号给「真搜 / 求招 / 算分」，1 号只给预判用。
-     *  两个实例并行搜两个候选局面，对手走哪个都能立刻拿到结果。
-     *  （单实例只能串行：第二个候选要等第一个搜完才开始，对手走得稍快就白等。） */
-    const val INSTANCES = 2
+    /**
+     * 0 号专给正式真搜 / 求招 / 算分；1、2 号只做后台预判。
+     * 预判候选原先占 0 号：对手突然落子时，正式搜索先要等 0 号停稳、释放锁，还会
+     * 和后台共用 6 核线程。独立后正式搜索零锁竞争，两个预判各 2 线程也能并行更久。
+     */
+    const val INSTANCES = 3
 
     private val engs = arrayOfNulls<UciEngine>(INSTANCES)
 
@@ -219,6 +221,13 @@ object PikafishHost {
         }
     }
 
+    /** 只打断后台预判实例，绝不碰 0 号正式搜索。 */
+    fun abortPonder() {
+        for (i in 1 until INSTANCES) {
+            try { engs[i]?.abort() } catch (_: Throwable) { }
+        }
+    }
+
     /** 引擎进程不在了就把槽位清掉，下次调用重新拉起（否则会一直退回自研引擎） */
     private fun dropIfDead(idx: Int, e: xq.UciEngine, why: String) {
         val dead = try { !e.isRunning } catch (_: Throwable) { true }
@@ -363,20 +372,25 @@ object PikafishHost {
     }
 
     /** MultiPV 版：一次搜索拿前 multiPv 个候选（预判用它猜对手的应招）。不走电脑桥。 */
-    fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
+    fun analyzeMulti(ctx: Context, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> =
+        analyzeMultiOn(ctx, 0, fen, ms, depth, multiPv)
+
+    /** 指定实例做 MultiPV（预判把探测放在 1 号，0 号始终留给正式搜索）。 */
+    fun analyzeMultiOn(ctx: Context, idx: Int, fen: String, ms: Long, depth: Int, multiPv: Int): List<UciEngine.Info> {
         val bad = illegalForEngine(fen)
         if (bad != null) {
             LogFile.w("Pikafish", "拒绝把不合法盘面发给引擎（$bad） fen=$fen")
             return emptyList()
         }
-        val e = engine(ctx, 0) ?: return emptyList()
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        val e = engine(ctx, i) ?: return emptyList()
         return try {
-            val r = synchronized(locks[0]) { e.search(fen, depth, ms, multiPv) }
-            dropIfDead(0, e, "MultiPV 搜索返回但进程已退出")
+            val r = synchronized(locks[i]) { e.search(fen, depth, ms, multiPv) }
+            dropIfDead(i, e, "MultiPV 搜索返回但进程已退出")
             r
         } catch (t: Throwable) {
-            LogFile.w("Pikafish", "实例 #0 MultiPV 搜索抛异常：$t fen=$fen")
-            dropIfDead(0, e, "MultiPV 搜索抛异常")
+            LogFile.w("Pikafish", "实例 #$i MultiPV 搜索抛异常：$t fen=$fen")
+            dropIfDead(i, e, "MultiPV 搜索抛异常")
             emptyList()
         }
     }

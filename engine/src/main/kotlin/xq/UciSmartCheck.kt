@@ -26,7 +26,7 @@ object UciSmartCheck {
             ok("预置 MultiPV2 成功", preset.size == 2)
             val normal = e.searchSmart("NORMAL", maxDepth = 32, watchdogMs = 3000)
             ok("正式搜索不受 MultiPV2 残留污染（返回第一名）", normal?.bestMove == "a0a1")
-            ok("正常稳定收敛", normal?.settled == true && normal?.depth == 18 && normal?.stopReason == "stable@d18")
+            ok("正常稳定在默认拐点 d15 收敛", normal?.settled == true && normal?.depth == 15 && normal?.stopReason == "stable@d15")
             ok("返回值与 Judge 首选一致", normal?.pv?.firstOrNull() == "a0a1" && normal.scoreCp == 20)
 
             // stop 后半层改了首选：必须尊重 UciEngine 输出的 bestmove，并撤销 settled。

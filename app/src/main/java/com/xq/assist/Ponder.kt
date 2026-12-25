@@ -14,9 +14,9 @@ import xq.UciEngine
  *   - 已知应招（我们那次搜索主变的第二步，引擎自己给的最优应法）—— 实测命中率 27%；
  *   - 再用 MultiPV 2 搜一下「我方落子后的局面」，把对手排名第二的应招也一起预判。
  *
- * 两个候选各占一个引擎实例并行搜（0 号 / 1 号），对手走哪个都能立刻拿到结果。
- * 单实例只能串行：第二个候选要等第一个搜完才开始，对手走得稍快就白等到超时，
- * 这正是「命中率上不去」的主要来源之一。
+ * 两个候选各占一个后台引擎实例并行搜（1 号 / 2 号），对手走哪个都能立刻拿到结果。
+ * 0 号永远只给正式搜索：对手突然落子时不需要先等预判停稳、释放 0 号锁。
+ * 两个后台实例互不等待；正式搜索独占另一个实例，不被预判的锁和取消拖住。
  *
  * 只对手机本地引擎做「打断」；走电脑桥时打断不了（桥那头是另一个进程）。
  */
@@ -64,12 +64,14 @@ object Ponder {
             try {
                 val replies = ArrayList<String>()
                 for (r in knownReplies) if (r.length >= 4 && r !in replies) replies.add(r)
-                if (twoCandidates) {
+                // 历史应招+本次主变已经给出两个不同候选时，MultiPV 探测不可能改善名单，
+                // 只会白占一个后台实例和 1.8 秒；只有不足两个才需要探测。
+                if (twoCandidates && replies.size < 2) {
                     // 这一步只是「猜对手第二可能怎么走」，不需要深搜：20% 时间、深度封顶 12 就够。
                     // （原来给 30% 且用满深度，白吃掉候选搜索的时间，实测让每次预判浅了 1~2 层。）
                     val step1 = watchdogMs * 20 / 100
                     val more = try {
-                        PikafishHost.analyzeMulti(app, afterMyMove, step1, minOf(maxDepth, 12), 2)
+                        PikafishHost.analyzeMultiOn(app, 1, afterMyMove, step1, minOf(maxDepth, 12), 2)
                             .mapNotNull { it.pv.firstOrNull() }
                     } catch (t: Throwable) {
                         emptyList()
@@ -91,12 +93,13 @@ object Ponder {
                     "Ponder",
                     "预判候选应招 ${use.joinToString(" ")}（${fens.size} 个局面，${fens.size} 个引擎实例并行）"
                 )
+                // 1、2 号是后台预判专用实例，0 号正式搜索不被占锁或打断。
                 val workers = fens.mapIndexed { i, f ->
                     Thread {
                         try {
                             // gate 在拿到实例锁之后再问一次：被打断时绝不能再开一次搜索把主线程堵住
                             val info = PikafishHost.analyzeSmartOn(
-                                app, i, f,
+                                app, i + 1, f,
                                 maxDepth = maxDepth,
                                 watchdogMs = watchdogMs
                             ) { !aborted && gen == myGen }
@@ -157,7 +160,7 @@ object Ponder {
         val idx = synchronized(lock) { if (running) cands.indexOf(k) else -1 }
         if (idx < 0) return false
         val c = ctxRef ?: return false
-        try { PikafishHost.abort(c, idx) } catch (_: Throwable) { }
+        try { PikafishHost.abort(c, idx + 1) } catch (_: Throwable) { }
         return true
     }
 
@@ -186,7 +189,7 @@ object Ponder {
         synchronized(lock) { results.clear(); cands = emptyList() }
         running = false
         if (was) {
-            try { PikafishHost.abortAll() } catch (_: Throwable) { }
+            try { PikafishHost.abortPonder() } catch (_: Throwable) { }
             LogFile.w("Ponder", "预判被打断")
         }
     }
