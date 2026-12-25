@@ -22,6 +22,20 @@ object SmartSearch {
     const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
     const val WATCHDOG_MS = 5000L
+    /**
+     * 自适应早收：不要求所有局面都等到 d15。若从很早的层开始，首选已连续 8 层不动，
+     * 且最近两层评分都锁在 ±12、稳健窗口也连续两层有效，说明这个局面没有搜索分歧，
+     * 不必为固定深度继续烧时间；从 d8 起即可收手。
+     *
+     * 84 个真机逐层样本离线回放（2026-12-25）：原固定 d15 基线均值 943ms、中位 636ms、
+     * p90 1910ms；加入该规则后均值 744ms、中位 480ms、p90 1743ms，84/84 首选与基线
+     * 完全相同，对最深参考的首选一致数也同为 73/84。未满足早收条件的局面仍走下面的
+     * 原收敛门槛，波动大的中残局不会被浅层假稳定提前带走。
+     */
+    const val EARLY_DEPTH = 8
+    const val EARLY_STABLE_LAYERS = 2
+    const val EARLY_ROBUST_LAYERS = 2
+    const val EARLY_HELD_LAYERS = 8
 
     class Judge(
         private val minDepth: Int = MIN_DEPTH,
@@ -29,7 +43,11 @@ object SmartSearch {
         private val cpEps: Int = CP_EPS,
         private val maxDepth: Int = MAX_DEPTH,
         private val robustLayers: Int = ROBUST_LAYERS,
-        private val robustMargin: Int = ROBUST_CP
+        private val robustMargin: Int = ROBUST_CP,
+        private val earlyDepth: Int = EARLY_DEPTH,
+        private val earlyStableLayers: Int = EARLY_STABLE_LAYERS,
+        private val earlyRobustLayers: Int = EARLY_ROBUST_LAYERS,
+        private val earlyHeldLayers: Int = EARLY_HELD_LAYERS
     ) {
         var bestMove: String = ""
             private set
@@ -54,6 +72,8 @@ object SmartSearch {
         private var robustCount = 0
         private var robustCp: Int? = null
         private var robustMate: Int? = null
+        /** 当前首选从首次出现起，已经连续经过了多少个逐层结果。 */
+        private var heldLayers = 0
 
         /** 喂进一层的结果，返回 true 表示这一层之后该 stop 了 */
         fun onDepth(depth: Int, cp: Int?, mate: Int?, move: String, pv: List<String>): Boolean {
@@ -68,12 +88,15 @@ object SmartSearch {
             val moveChanged = move != bestMove
             if (moveChanged) {
                 bestMove = move
+                heldLayers = 1
                 stableCount = 0
                 anchorCp = null
                 anchorMate = null
                 robustCount = 0
                 robustCp = null
                 robustMate = null
+            } else {
+                heldLayers++
             }
 
             // 正杀是已经证明的终点，和评分类型/深度无关，可以立即停。
@@ -152,6 +175,15 @@ object SmartSearch {
             }
             if (depth >= maxDepth) {
                 stopReason = "maxDepth"
+                settled = true
+                return true
+            }
+            // 自适应早收：不是按局面难度猜深度，而是由搜索自身的稳定性决定。只有首选
+            // 连续足够多层没换、两个评分稳定口径同时成立才允许在常规最低深度前停。
+            // 任何换首选、评分越界或缺失都会把相应计数清零，本规则自然失效。
+            if (depth >= earlyDepth && stableCount >= earlyStableLayers &&
+                robustCount >= earlyRobustLayers && heldLayers >= earlyHeldLayers) {
+                stopReason = "early@d$depth"
                 settled = true
                 return true
             }

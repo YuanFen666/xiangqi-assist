@@ -864,9 +864,6 @@ private fun syncManualBase(fen: String) {
                 }
                 badCount = 0
                 val mine = sideOf(shot.grid)
-                // 只有通过非法码修复、合理性、双王检查之后的识别帧，才有资格作等待期像素基准。
-                // 曾经把识别器刚吐出的「双红帅」帧也缓存了，随后语义快路反复复用这张坏盘，直到误停。
-                AutoReader.rememberReusable(shot)
                 // 合法局面里「不该走的那方」不可能被将军：对方被将军 ⇒ 现在是对手的回合（他必须应招）。
                 // 以前这种情况会被 plausible() 判成「盘面不合理」并一路重读到停，真机上就是这么卡死的。
                 // 「将军」是最硬的轮次证据：非走子方不可能被将军，所以哪一方被将军，
@@ -1114,6 +1111,11 @@ private fun syncManualBase(fen: String) {
         waitSince = 0L
                 }
                 if (turnFor == -1 && shot.fen.substringBefore(' ') == OPENING_FEN) turnFor = Pc.RED  // 开局归红方走
+                // 只有到这里才有资格作等待期像素基准：不仅过了合理性/双王检查，而且这一帧
+                // 已经由「纯开局 / 与基准一致 / 一步合法着法验证通过」确认过。12-25 两次真机自停
+                // 的根因就是把刚识别出的错盘提前 rememberReusable，随后语义快路每帧回放同一错盘。
+                // 放在确认之后，坏帧永远进不了缓存；等待分支也能复用已经确认的新盘面。
+                AutoReader.rememberReusable(shot)
                 // 旧「执黑新局必须先等红方走一步（12 秒）」守卫已删除：
                 // 开局盘面由上面 turnFor = Pc.RED 兜住（执黑时自然会走「等对手走」分支，不会被抢走）；
                 // 中途介入则已被「无基准」分支直接设成轮到我方，真没轮到由 verify 翻轮次收口。
@@ -2348,9 +2350,21 @@ private fun syncManualBase(fen: String) {
                 // 棋子换色等），按识别噪声处理：我方那步已经落稳。真对手应招至少动两格，且会先被
                 // 上面的精确/容错合法着法识别，不会落到这里。
                 val exactOpp = fen != null && oppSide0 >= 0 && expected.isNotEmpty() && moverByLegalMove(expected, fen, oppSide0) >= 0
+                // 12-25 真机：点击其实没生效，raw 里我方马还在原位被读成 p、目标格还是红炮，
+                // 只因与 expected 差 2 格就被旧 noiseClose 当成「识别噪声、已经走成」，于是错误确认并
+                // 反复重读同一未落子盘面直到自停。近似盘面只有在落点确实出现我方那颗子时才算走成：
+                // 落点必须从走前的非己方/空位变成 expected 的己方棋子，raw 在落点也认出同一兵种。
+                val expCells = if (expected.isNotEmpty()) fenBoard(expected) else CharArray(0)
+                val fenCells = if (fen != null) fenBoard(fen) else CharArray(0)
+                val landingProven = lastOwnTo in 0..89 && expCells.size == 90 && fenCells.size == 90 &&
+                    expCells[lastOwnTo].isLetter() && fenCells[lastOwnTo] == expCells[lastOwnTo]
                 val noiseClose = fen != null && fen != expected && fen != beforeBoard && !exactOpp && expected.isNotEmpty() &&
-                    cellDiff(expected, fen) in 1..2
-                if (noiseClose) LogFile.w(TAG, "出招后确认：读到近似期望盘面（差 ${cellDiff(expected, fen)} 格，非对手着法），按识别噪声处理：raw=$fen 期望=$expected")
+                    cellDiff(expected, fen) in 1..2 && landingProven
+                if (fen != null && fen != expected && fen != beforeBoard && !exactOpp && expected.isNotEmpty() &&
+                    cellDiff(expected, fen) in 1..2 && !landingProven) {
+                    LogFile.w(TAG, "出招后确认：盘面虽近似期望，但落点没有我方棋子，不能算走成：raw=$fen 期望=$expected 落点=$lastOwnTo")
+                }
+                if (noiseClose) LogFile.w(TAG, "出招后确认：读到近似期望盘面（差 ${cellDiff(expected, fen)} 格，非对手着法，落点棋子已对上），按识别噪声处理：raw=$fen 期望=$expected")
                 when {
                     fen == null -> {
                         // 以前这里静默 later(900){ verify } 无限重试、detail 直接丢掉：

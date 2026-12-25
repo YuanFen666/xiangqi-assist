@@ -13,14 +13,35 @@ object SmartSearchCheck {
         // 旧边界用例继续显式用 0.3.74 的宽门槛，验证底层状态机不因调参丢能力；
         // 默认常量及新档位另有专门的回归。
         fun legacy(minDepth: Int = 18, maxDepth: Int = SmartSearch.MAX_DEPTH) =
-            SmartSearch.Judge(minDepth = minDepth, stableLayers = 3, cpEps = 10, maxDepth = maxDepth, robustLayers = 4, robustMargin = 30)
+            SmartSearch.Judge(minDepth = minDepth, stableLayers = 3, cpEps = 10, maxDepth = maxDepth, robustLayers = 4, robustMargin = 30,
+                earlyDepth = Int.MAX_VALUE)
 
         var j = SmartSearch.Judge()
         var stop = false
-        for (d in 1 until SmartSearch.MIN_DEPTH) stop = j.onDepth(d, 20, null, "h2e2", listOf("h2e2"))
-        ok("最小深度前不因稳定早停", !stop)
-        stop = j.onDepth(SmartSearch.MIN_DEPTH, 21, null, "h2e2", listOf("h2e2"))
-        ok("到最小深度且一直稳定则收敛", stop && j.settled && j.stopReason.startsWith("stable"))
+        for (d in 1 until SmartSearch.EARLY_DEPTH) stop = j.onDepth(d, 20, null, "h2e2", listOf("h2e2"))
+        ok("早收门槛前即使一路稳定也不抢跑", !stop && !j.settled)
+        stop = j.onDepth(SmartSearch.EARLY_DEPTH, 21, null, "h2e2", listOf("h2e2"))
+        ok("首选连续8层不换且评分稳定则自适应早收", stop && j.settled && j.stopReason == "early@d8")
+
+        // 早收必须由「首选一直没换」驱动：d8 才换的新首选即便评分平稳，也不能马上早收。
+        j = SmartSearch.Judge()
+        for (d in 1 until 8) j.onDepth(d, 20, null, "a0a1", listOf("a0a1"))
+        ok("d8换首选清零连续时长", !j.onDepth(8, 20, null, "b0b1", listOf("b0b1")) && !j.settled)
+        var earlyAfterSwitch = false
+        for (d in 9..14) earlyAfterSwitch = j.onDepth(d, 20, null, "b0b1", listOf("b0b1")) || earlyAfterSwitch
+        ok("换后未满8层不早收", !earlyAfterSwitch && !j.settled)
+        ok("新首选连续8层后才早收", j.onDepth(15, 20, null, "b0b1", listOf("b0b1")) && j.stopReason == "early@d15")
+
+        // 首选没换但评分抖动超过稳定窗，同样不能靠时间凑够8层就放行。
+        j = SmartSearch.Judge()
+        var jitterStop = false
+        for (d in 1..12) jitterStop = j.onDepth(d, if (d % 2 == 0) 20 else 0, null, "c0c1", listOf("c0c1")) || jitterStop
+        ok("评分来回抖动不触发早收", !jitterStop && !j.settled)
+
+        j = SmartSearch.Judge()
+        for (d in 1..7) j.onDepth(d, 20, null, "d0d1", listOf("d0d1"))
+        j.onDepth(8, null, null, "d0d1", emptyList())
+        ok("有首选但评分缺失时不早收", !j.settled)
 
         j = legacy()
         for (d in 1..15) j.onDepth(d, 0, null, "a0a1", listOf("a0a1"))
@@ -139,12 +160,14 @@ object SmartSearchCheck {
         ok("重新累计第2层仍不早停", !j.onDepth(22, 15, null, "r0r1", listOf("r0r1")) && !j.settled)
         ok("重新累计满3层才停", j.onDepth(23, 15, null, "r0r1", listOf("r0r1")) && j.settled)
 
-        // 2026-12-25 真机 84 个局面逐层回放选出的默认档：比 d18 更快，仍必须
-        // 连续观察首选、对评分跳变重置，并保留看门狗兜底。
+        // 2026-12-25 真机 84 个局面逐层回放选出的默认档：固定 d15 仍保留给不稳定局面，
+        // 但持续无分歧的局面从 d8 起即可自适应收手；首选/评分任一不稳都退回原门槛。
         ok(
-            "默认档为回放拐点 d15/两层/±12/稳健三层/±40/5秒",
+            "默认档为d15回退门槛+早收8层/2层稳定/2层稳健/连续8层/5秒",
             SmartSearch.MIN_DEPTH == 15 && SmartSearch.STABLE_LAYERS == 2 && SmartSearch.CP_EPS == 12 &&
-                SmartSearch.ROBUST_LAYERS == 3 && SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 5000L
+                SmartSearch.ROBUST_LAYERS == 3 && SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 5000L &&
+                SmartSearch.EARLY_DEPTH == 8 && SmartSearch.EARLY_STABLE_LAYERS == 2 &&
+                SmartSearch.EARLY_ROBUST_LAYERS == 2 && SmartSearch.EARLY_HELD_LAYERS == 8
         )
         j = SmartSearch.Judge()
         for (d in 1..14) j.onDepth(d, 20, null, "a0a1", listOf("a0a1"))
