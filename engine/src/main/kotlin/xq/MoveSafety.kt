@@ -9,7 +9,8 @@ package xq
  *   - SELF_CHECK：走完己方帅（将）还处于被攻击（含将帅照面）——理论上被 ILLEGAL 包含，单独留证；
  *   - MISSED_MATE：当前有一步将死的合法着法，却走了别的；
  *   - ALLOW_MATE_IN_ONE：这手走完，对方马上有一步将死我方的着法；
- *   - HANGING：不将军的一手，走完后对方能立刻白吃掉刚走的车/马/炮（净亏 ≥ 300 分，且没吃回等价子）。
+ *   - HANGING：走完后对方能合法白吃掉刚走的车/马/炮（净亏 ≥ 300 分，且没吃回等价子）；
+ *     将军弃子也照账检查，是否属于有效战术由 trustsEngineSacrifice 仅凭充分、收敛的深搜证据判断。
  *
  * 有解的违规都带 suggestion（一步现成的安全替代）；HANGING / ALLOW 需要调用方再问引擎候选。
  * 纯函数，不改调用方传入的 Position。
@@ -26,7 +27,7 @@ object MoveSafety {
 
     /** 净亏达到这个值才算「送子」：丢兵 100、丢士象 200 不算；丢马(420)/炮(450)/车(900) 算。 */
     const val HANGING_LOSS = 300
-    /** 只有已经收敛、达到中后段深度且明显占优时，才承认静态账面上的非将军弃子。 */
+    /** 只有已经收敛、达到中后段深度且明显占优时，才承认静态账面上的弃子。 */
     const val SACRIFICE_TRUST_DEPTH = 20
     const val SACRIFICE_TRUST_CP = 400
 
@@ -125,51 +126,50 @@ object MoveSafety {
             )
         }
 
-        // 3) 送子：不将军的一手，走完后对方可以合法吃掉刚走的子，我方立刻吃不回等价损失。
-        //    将军的弃子可能是杀法，不自动判（交给人/引擎评分）；已绝杀的上文已放行。
-        if (!givesCheck) {
-            val moverVal = Eval.VAL[Pc.type(mover)]
-            var worstLoss = 0
-            var worstDesc = ""
-            for (i in 0 until on) {
-                val om = oppLegal[i]
-                if (toOf(om) != to) continue
-                val attacker = p.b[fromOf(om)]
-                if (attacker == 0 || Pc.side(attacker) == mine) continue
-                val atkVal = Eval.VAL[Pc.type(attacker)]
-                val back = p.doMove(om)
-                // 对方吃掉后轮到我方。能否马上在落点吃回？（枚举我方合法着法，包含应将约束）
-                // 吃回赚到的是「吃掉对方那枚攻击子」的价值（attacker），不是我方吃回子本身的价值。
-                // 旧实现按我方吃回子的价值算，低值子吃回高价车时会把等价交换误报成送车。
-                var bestRecapture = 0
-                val rl = IntArray(192)
-                val rn = p.generateLegal(rl)
-                for (j in 0 until rn) {
-                    val rm = rl[j]
-                    if (toOf(rm) != to) continue
-                    val rp = p.b[fromOf(rm)]
-                    if (rp == 0 || Pc.side(rp) != mine) continue
-                    bestRecapture = atkVal
-                    break
-                }
-                p.undoMove(om, back)
-                // 我方净得 = 本手吃到的 + 吃回对方的 - 被吃掉的；为负就是亏
-                val net = capVal + bestRecapture - moverVal
-                val loss = -net
-                if (loss > worstLoss) {
-                    worstLoss = loss
-                    worstDesc = "对方${Pc.name(attacker)}($atkVal)吃${Pc.name(mover)}($moverVal)，本手吃到$capVal，可吃回$bestRecapture"
-                }
+        // 3) 送子：走完后对方可以合法吃掉刚走的子，我方立刻吃不回等价损失。
+        //    将军不是免检理由：2026-12-25 真机两局正是将军/攻杀的弃炮、弃马，浅层未收敛时仍用
+        //    账面净亏骗过了「将军着法直接 PASS」。这里一律记账；有充分证据的战术弃子由
+        //    trustsEngineSacrifice 放行，证据不足的由调用方换安全候选。绝杀已在上文提前放行。
+        val moverVal = Eval.VAL[Pc.type(mover)]
+        var worstLoss = 0
+        var worstDesc = ""
+        for (i in 0 until on) {
+            val om = oppLegal[i]
+            if (toOf(om) != to) continue
+            val attacker = p.b[fromOf(om)]
+            if (attacker == 0 || Pc.side(attacker) == mine) continue
+            val atkVal = Eval.VAL[Pc.type(attacker)]
+            val back = p.doMove(om)
+            // 对方吃掉后轮到我方。能否马上在落点吃回？（枚举我方合法着法，包含应将约束）
+            // 吃回赚到的是「吃掉对方那枚攻击子」的价值（attacker），不是我方吃回子本身的价值。
+            // 旧实现按我方吃回子的价值算，低值子吃回高价车时会把等价交换误报成送车。
+            var bestRecapture = 0
+            val rl = IntArray(192)
+            val rn = p.generateLegal(rl)
+            for (j in 0 until rn) {
+                val rm = rl[j]
+                if (toOf(rm) != to) continue
+                val rp = p.b[fromOf(rm)]
+                if (rp == 0 || Pc.side(rp) != mine) continue
+                bestRecapture = atkVal
+                break
             }
-            if (worstLoss >= HANGING_LOSS) {
-                return Verdict(
-                    false, "HANGING", "不将军的一手走完后被对方白吃子（净亏 $worstLoss 分）",
-                    worstDesc
-                )
+            p.undoMove(om, back)
+            // 我方净得 = 本手吃到的 + 吃回对方的 - 被吃掉的；为负就是亏
+            val net = capVal + bestRecapture - moverVal
+            val loss = -net
+            if (loss > worstLoss) {
+                worstLoss = loss
+                worstDesc = "对方${Pc.name(attacker)}($atkVal)吃${Pc.name(mover)}($moverVal)，本手吃到$capVal，可吃回$bestRecapture"
             }
-            return Verdict(true, "PASS", "通过", "合法、不送子、不漏杀、不让对方一步杀；本手被吃净亏=$worstLoss")
         }
-        return Verdict(true, "PASS", "通过", "合法、不送子、不漏杀、不让对方一步杀；将军着法")
+        if (worstLoss >= HANGING_LOSS) {
+            return Verdict(
+                false, "HANGING", "走完后可被对方白吃子（净亏 $worstLoss 分）",
+                worstDesc + if (givesCheck) "；即使本手将军也须有深搜证据才可弃子" else ""
+            )
+        }
+        return Verdict(true, "PASS", "通过", "合法、不送子、不漏杀、不让对方一步杀；本手被吃净亏=$worstLoss")
     }
 
     private data class Threat(val gain: Int, val desc: String)

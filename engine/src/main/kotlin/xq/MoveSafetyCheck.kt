@@ -111,6 +111,20 @@ fun main() {
     check("真机弃车保留专业引擎首选（d23 +465 已收敛）", MoveSafety.trustsEngineSacrifice("Pikafish", realSac.code,
         evidence("g2h2", 465, null, 23, true)), realSac.code)
 
+    // 10) 将军不是「送子免检」：红车 e1e8 将军，但黑将可以立即吃回且红车无保护。
+    //     旧实现 givesCheck=true 就跳过整段送子检查并 PASS，连深搜证据都不要求。
+    //     现在必须返回 HANGING，再由 trustsEngineSacrifice 决定是否凭可信证据放行。
+    val checkSacFen = "4k4/9/9/9/9/9/9/9/4R4/3K5 w - - 0 1"
+    val checkSacMv = mv(checkSacFen, "e1e8")
+    val checkSac = MoveSafety.review(checkSacFen, checkSacMv, Pc.RED)
+    check("将军但立刻丢车也识别为 HANGING", !checkSac.ok && checkSac.code == "HANGING" &&
+        checkSac.reason.contains("净亏 900") && checkSac.detail.contains("即使本手将军"),
+        "${checkSac.code} ${checkSac.reason} ${checkSac.detail}")
+    check("将军弃车无充分证据不放行", !MoveSafety.trustsEngineSacrifice("Pikafish", checkSac.code,
+        evidence("e1e8", 61, null, 17, false)), checkSac.code)
+    check("将军弃车有收敛深搜强优证据才放行", MoveSafety.trustsEngineSacrifice("Pikafish", checkSac.code,
+        evidence("e1e8", 483, null, 21, true)), checkSac.code)
+
     println("SUMMARY pass=$pass fail=$fail")
     if (fail > 0) kotlin.system.exitProcess(1)
 }

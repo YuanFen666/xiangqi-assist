@@ -1833,3 +1833,11 @@ if (w > hh) {
 - **离线回归**：`SmartSearchCheck 49/49`、`MoveSafetyCheckKt 35/35`、`CheckCadenceCheck 10/10`、`OpeningBookCheck 34/34`、`Repetition ALL PASS`、BoardRecheck15/15、自动网格7/7=630/630；最终`node tools/verify/run-regression.mjs`→`SUMMARY pass=9/9`（`tools/tmp/regress-0.3.73.log`）。新增测试锁住评分±20抖动可在d18 robust收敛、慢漂移不收敛、换首选/越界/类型切换重计、真实深搜强弃车保留、d17未收敛/d19浅层/cp399/换源不放行。
 - **真机实测**：OPPO PHP110 YHS8QOVCZH9LRWIF，安装0.3.73/76，恢复无障碍后单机练习新局约451秒，取证`tools/tmp/xq_dec25_073final.log`。**122手**「思考开始→出招日志」中位 **249ms**、P90 **1382ms**、平均 **610ms**、最大 **6308ms**，≤1.5s 110手、>5s仅1手；前版同设备保留日志37手中位2172ms、P909362ms、最大12290ms、>5s14手。两边均为日志口径，含开局库/缓存、不含不可观测的真实对手抬手；非同随机受控A/B。119条引擎意见中已收敛cache-hit7/stable107/robust2，另3条最终bestmove变化明确判未收敛；实际两次robust是`d18 4052ms 评21`和`d18 838ms 评14`。安全审查通过120次、2次连续第三将改选安全非将着法，无无法解释卡死。
 - **边界与产物**：新局到225个半回合评分仍低分往返，手动停自动（`自动已关`），不是自然胜局/长期棋质验收；本轮自然样本没有触发新弃子拒绝分支，只以35项断言和真实Info透传验证，不能宣称已实战阻止所有送子或全局帕累托最优。最终APK 73,196,038字节，SHA-256 `B285B8E56EA7155BE7B1C9AE445DB8490F9749BF3313D3C4800B7763D3212A6B`；手机停在可验收的0.3.73、自动关闭。修改仅 SmartSearch/SmartSearchCheck/MoveSafety/MoveSafetyCheck/AutoDriver/app build.gradle.kts/文档；临时日志、APK副本、审计JSON不入库。
+
+## 4.36 2026-12-25（0.3.74，versionCode 77）：补上「将军同时送大子」绕过弃子证据分级的漏洞
+
+- **线索与回放**：继续审计 0.3.73 的四局真机日志，同时用当前 libpikafish 对可疑着法做多深度独立复算。部分大子牺牲经更深搜索仍成立（如 G0 手9 炮8进5、手17 马7进5），不能简单硬禁将军弃子；但这两手均为 SmartSearch 看门狗未收敛，只拿到浅层评分。旧 `MoveSafety.review` 用 `if (givesCheck)` 跳过了整段 hung 计算，随后给 PASS（净亏0），未经过 `trustsEngineSacrifice` 的证据分级。
+- **修复**：`engine/src/main/kotlin/xq/MoveSafety.kt` 去掉将军分支对 hung 静态计算的豁免，将军着法同样执行 `worstImmediateGain` → hung 检查，使这类着法必须过 `trustsEngineSacrifice`（原始专业来源、`info.settled`、合法首着；普通弃子还须 d≥20 且 cp≥400，正杀另规则）。不硬禁全部弃子，不把可成立的更深弃子一刀切；历史版本也未更改。
+- **验证**：`MoveSafetyCheckKt` 扩至 38/38，新断言覆盖“红车吃士将军但会被黑将立刻吃回”必须 HANGING 且未收敛/浅层证据不能放行，同时保留真机成立的弃子与正杀放行。最终 `node tools/verify/run-regression.mjs` exit 0：`SUMMARY pass=9/9`，MoveSafety 38/0、SmartSearch 49、BoardRecheck15、OpeningBook34、自动网格7/7（630/630）等全过。
+- **边界**：这是静态审查的明确补漏；真实深度复算说明 G0 两手并非纯亏送大子，新规则也不能保证识别/战术上拦截所有弃子。0.3.74 已安装并做了启动/无障碍/日志存活/界面核对，未声称完成新一局长期棋力验收。
+- **产物**：APK 73,196,414 字节，SHA-256 `B52B8DF6066CCEB60712886648F07B5E91AC5015714E99495AAF9328400B094F`；`adb install -r` Success，versionCode 77 / versionName 0.3.74，手机停在主界面且自动关闭。修改：`MoveSafety.kt`、`MoveSafetyCheck.kt`、`app/build.gradle.kts`、本文档。
