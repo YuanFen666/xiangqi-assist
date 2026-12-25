@@ -147,3 +147,29 @@
 - 最终源码版本 **0.3.72 / versionCode 75**，APK **73,193,038 字节**，SHA-256 `680E11208BC27A2E2BB914424724446EBDBC42AA9B507D1DD0456B343BDA2402`；`adb install -r` Success、`dumpsys package` 核对版本；手机无障碍恢复，实测结束已停止自动并回到助手主界面。
 - `node tools/verify/run-regression.mjs` → `SUMMARY pass=9/9`，日志 `tools/tmp/regress-0.3.72.log`。除新增搜索测试外，MoveSafety 27/27、OpeningBook、Repetition、CheckCadence、OfficialScore、BoardRecheck 15/15、自动网格7/7(630/630)全部继续通过。
 - 本轮包括前两版未提交工作树：`SmartSearch/UciEngine/PikafishHost/Ponder/PosCache/AutoDriver/AutoReader/Adviser/Scorer/ThinkTuning/MainActivity/FloatPanel/MoveSafety/MoveSafetyCheck/app build.gradle.kts/tools/verify/run-regression.mjs` 与新增 `SmartSearchCheck.kt/UciSmartCheck.kt/tools/checks/UciFakeEngine.*`、文档。实验日志/截图/对局JSON不入库。
+
+## 第四轮（2026-12-25，0.3.73 / versionCode 76）：稳健首选收敛 + 不再默认信任弱证据弃子
+
+### 对用户反馈继续取证，不把抱怨当错觉
+
+- 用户反馈 0.3.72 开局虽快，但真思考仍要数秒，实玩两把送炮/送马且官方评分下跌。重新拉真机环形日志，得到 `tools/tmp/xq_dec24_prev.log`、`xq_dec25.log` 与逐手 `tools/tmp/audit2.json`。四局中大量思考打满 9000ms 看门狗，机器自报耗时中位 4996ms、P90 9006ms、均值 5202ms；单看接近午夜的 `xq_dec25.log`，37 手从「思考开始」到「出招」日志中位 2172ms、P90 9362ms、最大 12290ms、>5s 有14手。
+- **两处独立弱点**：① 0.3.72 的质量门槛过紧：`SmartSearch` 第一档要求同首选且静态分最近连续三档都在锚点 ±10 内；中局评分正常抖动会反复清 `stableCount`，即使首选连续几十层没变也拖到看门狗，而真机多手看门狗结果后来仍被推翻。② `MoveSafety` 虽在 0.3.72 修正了误杀专业深搜弃子，但 `HANGING` 的信任过宽：未收敛的看门狗结果、浅层或负分防守、以及经过二次改选的着法都可能沿用「专业引擎」名义；而等换/炮打回这类静态账 `净亏=0` 的亏子，本来就看不见。不能把所有丢子断言成读屏错，也不能在证据弱时硬走。
+- 保留的硬约束：不靠降低识别门槛、不改手势、不删合法性/重复/连续将军复审/安全审查、不把未收敛残值写可信缓存；仍然自动无档位、质量收敛才早停。最终未宣称数学全局最优或每局必胜。
+
+### 0.3.73 两处实现
+
+- `engine/src/main/kotlin/xq/SmartSearch.kt` 新增第二档 `robust@dN`：同一首选、同评分类型，评分在首选首次出现时的锚点 ±`ROBUST_CP=30` 内才累计，达到 `MIN_DEPTH=18` 且最近连续 `ROBUST_LAYERS=4` 层都满足即可返回。越界只清计数、不移动锚点；评分缺失、换首选或 cp/mate 类型切换都会清。第一档原逻辑不动，所以正常稳定结果仍报 `stable@dN`。正杀仍立即停；未收敛仍不标可信。效果是让「首选已经稳、分数只是正常 ±20 噪声」的中局不必硬烧到看门狗；不能靠慢漂移或浅层骗过。
+- `engine/src/main/kotlin/xq/MoveSafety.kt`：`trustsEngineSacrifice(source, code, info)` 取代旧的两参放行。只有 `HANGING`、来源恰为未经改选的 `Pikafish` / `预判命中` / `局面缓存`、并且 `info.settled=true`、实际首着长度合法，才考虑保留弃子；已收敛正杀 `mate>0` 可保留；普通评分为防弱证据放行要求 `depth>=20` 且 `cp>=400`；负杀、无分、未收敛、看门狗、换首选、连续将军复审/避长将/避长捉改出的另一招、开局库/自研均不沿用原首选评分。`AutoDriver.kt` 将真实主搜 `Info` 作为证据一路带到审查，任何二次改选/避重复都会清空证据。HANGING 被拒后备用多候选从 3 增到 5，最多仍等 1.5 秒；若五个都不能通过，原优先弃子不再默默走出，宁可放弃这手重读。硬规则（非法、自将、漏杀、漏防一步杀）未放宽。
+- 这比 0.3.72 更保守：0.3.72 让所有题为专业引擎的 HANGING 过；0.3.73 只给「真实原始首选 + 已收敛 + 足够深/足够优或正杀」背书。未触发新拒绝分支的实战不能证明它覆盖了用户遇到的每一种弃子，因此同时补可重复单元断言，真实探索深度/评分仍由 NNUE 搜索决定。
+
+### 验证与数据
+
+- `xq.SmartSearchCheck` 扩至 **49/49**（新增±20评分抖动、d<18不提前、换首选后必须重组4层、越界清计数回锚才重累计、cp→负杀不借旧计数、慢漂移仍不误收敛）；`xq.MoveSafetyCheckKt` **35/35**（旧误杀保留、真机已成马弃车 d23+465 放行、d17未收敛/d19浅层/cp399/换源后不放行、正杀放行/负杀不放行等）；`CheckCadenceCheck 10/10`、`OpeningBookCheck 34/34`、`RepetitionCheck ALL PASS`；Gradle `:app:assembleDebug --offline` 成功。最终 `node tools/verify/run-regression.mjs` → `SUMMARY pass=9/9`，日志 `tools/tmp/regress-0.3.73.log`（JjVerify、UciSmart、BoardRecheck15/15、自动网格7/7=630/630等原回归继续全过）。
+- 真机 OPPO PHP110（YHS8QOVCZH9LRWIF）安装 0.3.73，重启无障碍并进入单机练习，点浮窗自动实际对弈；日志 `tools/tmp/xq_dec25_073final.log`，从新局首条 `1798175403677` 起至手动停止 `1798175855012` 共运行约 451 秒。统计 **122 手**，`思考开始→出招日志` 中位 **249ms**、P90 **1382ms**、平均 **610ms**、最大 **6308ms**，≤1.5s 占110/122，>5s 仅1手；同设备前版保留日志中位2172ms、P90 9362ms、最大12290ms、>5s 14/37（两边都是日志口径，不含无法观测的真实对手抬手瞬间，且包含开局库/缓存，非严格受控随机对照）。
+- 本局引擎意见独立计数119条：已收敛且 cache-hit 7、stable 107、robust 2；另有3条最终最佳着与收敛判断不一致，被 UciEngine 明确按未收敛返回，未混入可信结果。两条 robust 实际为 `d18 用时4052ms 评21` 与 `d18 用时838ms 评14`；其余快手多数来自开局库/已收敛预判与缓存，稳健档次只在评分抖动时兜底，不是降低到浅层固定搜。安全审查通过120次、硬规则/连续将军复审记录正常：2次连续第三将改选非将着法；无「无法解释盘面」卡死。
+- **边界**：新局下到约 225 个总半回合、评分在低分小幅往返，仍未自然分出胜负，随后手动停自动（`自动已关`）；这是122手的速度与链路稳定样本，不是胜局或长期棋质验收。新弃子证据门槛在本局没有遇到需要拒绝的自然样本（「安全审查不拦/拒绝」均0），其正确性由35项离线断言与真实原始 Info 透传保证，不能声称已在实战中阻止了用户看见的送炮/送马。相比前版把耗时中位压到十分之一左右、长尾显著缩短，但残局重复/把优势转胜仍是后续独立问题；这一轮停在有证据支持的条件改进，不冒充已证明全局帕累托最优或彻底根治棋力回退。
+
+### 产物与状态
+
+- 最终 **0.3.73 / versionCode 76**。APK `app/build/outputs/apk/debug/app-debug.apk`，**73,196,038 字节**，SHA-256 `B285B8E56EA7155BE7B1C9AE445DB8490F9749BF3313D3C4800B7763D3212A6B`；`adb install -r` Success，`dumpsys package` versionCode=76/versionName=0.3.73，无障碍已恢复。实测后停在助手浮窗自动关闭状态，手机保留可验收安装包。
+- 本轮业务代码修改仅 `engine/src/main/kotlin/xq/{SmartSearch,SmartSearchCheck,MoveSafety,MoveSafetyCheck}.kt`、`app/src/main/java/com/xq/assist/AutoDriver.kt`、`app/build.gradle.kts` 与文档。日志、APK 本地副本与临时探测文件不入库。

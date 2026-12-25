@@ -26,6 +26,9 @@ object MoveSafety {
 
     /** 净亏达到这个值才算「送子」：丢兵 100、丢士象 200 不算；丢马(420)/炮(450)/车(900) 算。 */
     const val HANGING_LOSS = 300
+    /** 只有已经收敛、达到中后段深度且明显占优时，才承认静态账面上的非将军弃子。 */
+    const val SACRIFICE_TRUST_DEPTH = 20
+    const val SACRIFICE_TRUST_CP = 400
 
     /**
      * HANGING 是静态子力账：只看见「走完这枚子会被吃」，看不见弃车之后的连将杀、
@@ -34,9 +37,16 @@ object MoveSafety {
      * 2026-12-24 真机实测：引擎首选弃车，安全审查按账面强改，评 +473 → +91，最终和棋循环。
      * 只放行这一种软告警；非法、自将、漏杀、漏防杀仍由 review 的硬结论决定。
      */
-    fun trustsEngineSacrifice(source: String, code: String): Boolean {
-        if (code != "HANGING") return false
-        return source.startsWith("Pikafish") || source.startsWith("预判命中") || source.startsWith("局面缓存")
+    fun trustsEngineSacrifice(source: String, code: String, info: UciEngine.Info?): Boolean {
+        if (code != "HANGING" || info == null) return false
+        // 只信任未经二次改选的原始引擎首选。连续将军复审、避长将/避长捉会换成另一招，
+        // 原首选的评分不能挪给改后的着法；开局库、自研搜索则没有专业深搜背书。
+        if (source != "Pikafish" && source != "预判命中" && source != "局面缓存") return false
+        if (!info.settled || info.bestMove.length < 4) return false
+        // 正杀已经证明有强制结果，哪怕中途要弃子也允许；负杀/无评分绝不拿子力去赌。
+        if (info.mateIn != null) return info.mateIn > 0
+        val cp = info.scoreCp ?: return false
+        return info.depth >= SACRIFICE_TRUST_DEPTH && cp >= SACRIFICE_TRUST_CP
     }
 
     private fun fromOf(m: Int): Int = m shr 8

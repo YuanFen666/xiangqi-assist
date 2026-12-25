@@ -80,6 +80,41 @@ object SmartSearchCheck {
         ok("转回评分第2层不早停", !j.onDepth(19, 50, null, "k0k1", listOf("k0k1")))
         ok("转回评分连续3层才停", j.onDepth(20, 50, null, "k0k1", listOf("k0k1")) && j.settled)
 
+        // 第二档早停：首选不动，静态分在正常中局噪声里来回 ±20，不该把已到 minDepth 的
+        // 稳定首选打回重计再拖到 9 秒看门狗。仍然只许 d18+ 提前收，且必须最近四层都在锚点 ±30。
+        j = SmartSearch.Judge(minDepth = 18)
+        for (d in 1..14) j.onDepth(d, 0, null, "p0p1", listOf("p0p1"))
+        for ((d, cp) in listOf(15 to 20, 16 to 0, 17 to 20, 18 to 0)) {
+            if (d < 18) ok("评分±20抖动 d$d 未到门槛", !j.onDepth(d, cp, null, "p0p1", listOf("p0p1")))
+            else ok("首选不变、评分±20抖动 d18 以 robust 收敛", j.onDepth(d, cp, null, "p0p1", listOf("p0p1")) && j.stopReason == "robust@d18")
+        }
+
+        j = SmartSearch.Judge(minDepth = 18)
+        val lateSwitch = listOf(1 to 0, 2 to 20, 3 to 0, 4 to 20, 5 to 0, 6 to 20, 7 to 0, 8 to 20,
+            9 to 0, 10 to 20, 11 to 0, 12 to 20, 13 to 0, 14 to 20, 15 to 0, 16 to 20)
+        for ((d, cp) in lateSwitch) j.onDepth(d, cp, null, "a0a1", listOf("a0a1"))
+        ok("d17 换首选，旧首选稳定时长清零", !j.onDepth(17, 20, null, "b0b1", listOf("b0b1")))
+        ok("换后 robust 第2层不等", !j.onDepth(18, 0, null, "b0b1", listOf("b0b1")))
+        ok("换后 robust 第3层不等", !j.onDepth(19, 20, null, "b0b1", listOf("b0b1")))
+        ok("换后 robust 连续4层才收敛", j.onDepth(20, 0, null, "b0b1", listOf("b0b1")) && j.stopReason == "robust@d20")
+
+        j = SmartSearch.Judge(minDepth = 18)
+        for (d in 1..15) j.onDepth(d, 0, null, "u0u1", listOf("u0u1"))
+        ok("评分跳出锚点±30", !j.onDepth(16, 35, null, "u0u1", listOf("u0u1")))
+        ok("回到锚点后 robust 从1重计", !j.onDepth(17, 0, null, "u0u1", listOf("u0u1")))
+        ok("越界后第2层仍不早停", !j.onDepth(18, 20, null, "u0u1", listOf("u0u1")))
+        ok("越界后第3层仍不早停", !j.onDepth(19, 0, null, "u0u1", listOf("u0u1")))
+        ok("回锚点最近四层都在带内才 robust", j.onDepth(20, 20, null, "u0u1", listOf("u0u1")) && j.stopReason == "robust@d20")
+
+        j = SmartSearch.Judge(minDepth = 18)
+        for ((d, cp) in listOf(1 to 0, 2 to 20, 3 to 0, 4 to 20, 5 to 0, 6 to 20, 7 to 0, 8 to 20,
+            9 to 0, 10 to 20, 11 to 0, 12 to 20, 13 to 0, 14 to 20, 15 to 0, 16 to 20, 17 to 0)) {
+            j.onDepth(d, cp, null, "v0v1", listOf("v0v1"))
+        }
+        ok("评分类型切到负杀不沿用评分 robust 计数", !j.onDepth(18, null, -2, "v0v1", listOf("v0v1")))
+        ok("负杀第2层不等", !j.onDepth(19, null, -2, "v0v1", listOf("v0v1")))
+        ok("负杀重新连续3层按第一档收敛，不借用旧评分层数", j.onDepth(20, null, -2, "v0v1", listOf("v0v1")) && j.stopReason == "stable@d20")
+
         // 每相邻层只变10，但相对稳定窗口锚点已经漂了180分：不算收敛。
         j = SmartSearch.Judge()
         var driftStopped = false

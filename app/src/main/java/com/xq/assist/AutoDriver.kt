@@ -1295,6 +1295,9 @@ private fun syncManualBase(fen: String) {
                     var mv = 0
                     var src = ""
                     var pvForPonder: List<String> = emptyList()
+                    // 只有未经改选的原始引擎首选才带这份证据；安全审查凭它判断
+                    // 静态账面弃子是否值得保留。复审/避长将/自研/开局库一律不带。
+                    var evidence: xq.UciEngine.Info? = null
                     val wantDepth = xq.SmartSearch.MAX_DEPTH
                     val watchdogMs = xq.SmartSearch.WATCHDOG_MS
                     // 安全复审/长将备用多候选只在不合格时触发，用独立的短预算，不跟随主搜索深度。
@@ -1371,6 +1374,7 @@ private fun syncManualBase(fen: String) {
                             if (mv != 0) {
                                 src = tag
                                 pvForPonder = info.pv
+                                evidence = info
                                 // 评分/主变必须落盘：只看「走了什么」没法判断这手是引擎自己选的、
                                 // 还是识别把盘面读歪了（引擎以为领先结果被吃子，就是盘面错）。
                                 val sc = when {
@@ -1397,6 +1401,7 @@ private fun syncManualBase(fen: String) {
                                     mv = audited
                                     src = "$tag·连续将军复审"
                                     pvForPonder = emptyList()
+                                    evidence = null
                                 }
                             }
                         }
@@ -1438,6 +1443,7 @@ private fun syncManualBase(fen: String) {
                         if (alt != 0) {
                             mv = alt
                             src = "$src+" + (if (perpChase) "避长捉" else "避长将")
+                            evidence = null
                             LogFile.w(TAG, (if (perpChase) "长捉规避：改走 " else "长将规避：改走 ") + Notation.ucci(alt))
                         } else {
                             LogFile.w(TAG, (if (perpChase) "长捉规避：前三名都会重复，照原招走" else "长将规避：前三名都在长将，照原招走（会犯规）"))
@@ -1454,14 +1460,14 @@ private fun syncManualBase(fen: String) {
                         } catch (t: Throwable) {
                             xq.MoveSafety.Verdict(true, "SKIP", "安全审查异常，不拦原着法", t.toString())
                         }
-                        val engineSacrifice = xq.MoveSafety.trustsEngineSacrifice(src, verdict.code)
+                        val engineSacrifice = xq.MoveSafety.trustsEngineSacrifice(src, verdict.code, evidence)
                         if (verdict.ok) {
                             LogFile.w(TAG, "安全审查通过 ${Notation.ucci(mv)} ${verdict.code} ${verdict.detail}")
                         } else if (engineSacrifice) {
                             LogFile.w(
                                 TAG,
                                 "安全审查不拦引擎战术着法 ${Notation.ucci(mv)}（来源=$src）${verdict.code}：${verdict.reason}" +
-                                    "；静态子力账看不到弃子后的补偿，保留已搜索首选"
+                                    "；已收敛的专业深搜给出${if (evidence?.mateIn != null) "正杀证明" else "明显优势评分"}，保留首选"
                             )
                         } else {
                             LogFile.w(
@@ -1494,14 +1500,14 @@ private fun syncManualBase(fen: String) {
                                     escapeMove = verdict.suggestion
                                 }
                             }
-                            // ② 送子/漏防：同一局面让 Pikafish 多给 3 个候选（最多再等 1.5 秒），
+                            // ② 送子/漏防：同一局面让 Pikafish 多给 5 个候选（最多再等 1.5 秒），
                             //    取第一个也通过安全审查的。只在原本不合格时才多花这 1.5 秒，正常手零开销。
                             if (chosen == 0 && ctx != null &&
                                 (verdict.code == "HANGING" || verdict.code == "ALLOW_MATE_IN_ONE")
                             ) {
                                 val altMs = maxOf(500L, minOf(reviewMs, 1500L))
                                 val alts = try {
-                                    PikafishHost.analyzeMulti(ctx, fen, altMs, wantDepth, 3)
+                                    PikafishHost.analyzeMulti(ctx, fen, altMs, wantDepth, 5)
                                 } catch (_: Throwable) {
                                     emptyList()
                                 }
@@ -1538,12 +1544,14 @@ private fun syncManualBase(fen: String) {
                                 // 非法/仍被将/有杀不走这些是硬错误，宁可这手不点、重读一帧。
                                 LogFile.w(TAG, "安全审查拒绝出招 ${Notation.ucci(mv)}（${verdict.code}），放弃这手重读")
                                 mv = 0
+                            } else if (verdict.code == "HANGING") {
+                                // 证据不足的弃子不能因为多候选也没找到好招，就默默走回原首选。
+                                // 宁可这一手不点、重读盘面，也不把车马炮白送出去。
+                                LogFile.w(TAG, "安全审查拒绝证据不足的弃子 ${Notation.ucci(mv)}（来源=$src，${verdict.reason}）；前5候选均无安全替代，放弃这手重读")
+                                mv = 0
                             } else {
-                                // 送子/漏防但引擎前三名都过不了关：多半是整个局面已败，保留引擎首选
-                                // 不会比随便换个着法更差；日志留痕，方便局后回看。
-                                val why = if (verdict.code == "ALLOW_MATE_IN_ONE") "所有合法着法都挡不住对方一步杀"
-                                else "引擎候选也都过不了完整审查"
-                                LogFile.w(TAG, "安全审查无更安全的替代（$why），保留原着法 ${Notation.ucci(mv)}（${verdict.code}）")
+                                // 漏防一步杀且所有候选都挡不住：已是必败局面，保留当前最佳防守。
+                                LogFile.w(TAG, "安全审查无更安全的替代（所有合法着法都挡不住对方一步杀），保留原着法 ${Notation.ucci(mv)}（${verdict.code}）")
                             }
                         }
                     }
