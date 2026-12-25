@@ -173,3 +173,8 @@
 
 - 最终 **0.3.73 / versionCode 76**。APK `app/build/outputs/apk/debug/app-debug.apk`，**73,196,038 字节**，SHA-256 `B285B8E56EA7155BE7B1C9AE445DB8490F9749BF3313D3C4800B7763D3212A6B`；`adb install -r` Success，`dumpsys package` versionCode=76/versionName=0.3.73，无障碍已恢复。实测后停在助手浮窗自动关闭状态，手机保留可验收安装包。
 - 本轮业务代码修改仅 `engine/src/main/kotlin/xq/{SmartSearch,SmartSearchCheck,MoveSafety,MoveSafetyCheck}.kt`、`app/src/main/java/com/xq/assist/AutoDriver.kt`、`app/build.gradle.kts` 与文档。日志、APK 本地副本与临时探测文件不入库。
+
+### 第五轮：0.3.74 真机完整胜局验收（2026-12-25）
+
+- 未改代码。用 0.3.74 在 OPPO PHP110 上对 JJ「棋圣」执黑自动实战，约 385 秒、我方 52 手自然绝杀胜；安全审查 52/52 通过，无拦截、替代、无法解释或卡死，官方评分全程领先且普通阶段最大回落 11 分。详见 `docs/HANDOVER.md` §4.37。
+- 本轮不是每个局面都快：引擎自报用时中位 2528ms、P90 9002ms、最大 9007ms，52 手中收敛 46、watchdog 6；日志口径「对手应招被识别→真实点击」中位 980ms、P75 7235ms、P90 10384ms、最大 16795ms，>5s 17 手。慢手属于尚未满足 d18 下限/稳定条件的真实搜索，并非已证实的固定等待；本轮目标是以不降棋力为前提，胜利且无评分跳水支持保留当前门槛，不为压数字而弱化搜索。成杀后已由 mate 收敛降至 21–24ms。由于对手局面/用时不可控，该实战是功能与稳定性验收，不替代大规模同局面棋力基准，也不声明全局帕累托最优。
