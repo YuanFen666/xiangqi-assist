@@ -14,8 +14,8 @@ android {
         applicationId = "com.xq.assist"
         minSdk = 26
         targetSdk = 35
-        versionCode = 80
-        versionName = "0.3.77"
+        versionCode = 81
+        versionName = "0.3.78"
         // 目标机是 arm64-v8a（PHP110 实测 ro.product.cpu.abi=arm64-v8a），libpikafish.so 也只有这一套 ABI。
         ndk {
             abiFilters += listOf("arm64-v8a")
