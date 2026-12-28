@@ -910,6 +910,16 @@ private fun syncManualBase(fen: String) {
                 // 结果红方还没动我们就抢着点（22:51 实测白点一手 c6c5）。开局永远红先。
     val pureOpening = shot.fen.substringBefore(' ') == OPENING_FEN
     if (pureOpening) {
+        // 2026-12-28 真机：一局守和刚结束，复盘页把棋盘摆回开局，识别器读出标准开局盘面，
+        // 这里当成「新开一局」点了一手炮二平五；随后复盘页的绿色分析箭头被当成吃子动效，
+        // 自动一直卡在「吃子动效中」。同一轮自动循环里，正常对局不可能从非开局走回开局，
+        // 所以先停下，绝不往可能是复盘页的画面上落子；用户确认真在新局后再点自动即可。
+        if (lastFen.isNotEmpty() && lastFen.substringBefore(' ') != OPENING_FEN) {
+            LogFile.w(TAG, "棋盘从非开局突然回到开局摆法（上一帧=${lastFen.take(80)}），疑似复盘页或识别异常，停自动不落子")
+            finishGame()
+            status("棋盘突然回到开局摆法，可能已进入复盘页；已停自动，请确认新对局后再开")
+            return@post
+        }
         if (manualFen.isNotEmpty() && manualFen.substringBefore(' ') != OPENING_FEN) {
             LogFile.w(TAG, "识别到新开局，清除上一局人工纠错基准（原 $manualFen）")
             clearManualState()

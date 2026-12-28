@@ -27,6 +27,12 @@ object OpeningBookCheck {
                 val mv = Notation.parseUcci(pos, u)
                 val ok = (0 until n).any { legal[it] == mv }
                 if (!ok) check("${line.name} 第${i + 1}手 $u 合法", false, pos.toFen())
+                // 合法不等于能走：2026-12-28 真机第9手开局库推荐 g3g4，黑卒 g5 直接吃兵。
+                // 开局库是免搜索的「权威招」，必须逐手查有没有走完就被对方白吃（连兵也算）。
+                val loss = immediateLoss(pos, mv, pos.side)
+                if (loss > 0) {
+                    check("${line.name} 第${i + 1}手 $u 不白送子", false, "立即被吃净亏=$loss 分")
+                }
                 pos.doMove(mv)
             }
             check("${line.name}（${line.ucci.size}手）完整合法", true)
@@ -85,5 +91,45 @@ object OpeningBookCheck {
         }
         println("SUMMARY pass=$pass fail=$fail")
         if (fail > 0) exitProcess(1)
+    }
+
+    /** 走完 [mv] 后，对方立即吃这枚子能拿到的最大净收益（分）；吃不到或等价交换返回 0。 */
+    private fun immediateLoss(pos0: Position, mv: Int, mine: Int): Int {
+        val p = pos0.clone()
+        p.side = mine
+        val from = mv shr 8
+        val to = mv and 255
+        val mover = p.b[from]
+        if (mover == 0) return 0
+        val captured = p.b[to]
+        val capVal = if (captured == 0) 0 else Eval.VAL[Pc.type(captured)]
+        p.doMove(mv)
+        val opp = 1 - mine
+        val oppLegal = IntArray(192)
+        val on = p.generateLegal(oppLegal)
+        var worst = 0
+        for (i in 0 until on) {
+            val om = oppLegal[i]
+            if ((om and 255) != to) continue
+            val attacker = p.b[om shr 8]
+            if (attacker == 0 || Pc.side(attacker) == mine) continue
+            val atkVal = Eval.VAL[Pc.type(attacker)]
+            val back = p.doMove(om)
+            var recapture = 0
+            val rl = IntArray(192)
+            val rn = p.generateLegal(rl)
+            for (j in 0 until rn) {
+                val rm = rl[j]
+                if ((rm and 255) != to) continue
+                val rp = p.b[rm shr 8]
+                if (rp == 0 || Pc.side(rp) != mine) continue
+                recapture = atkVal
+                break
+            }
+            p.undoMove(om, back)
+            val net = capVal + recapture - Eval.VAL[Pc.type(mover)]
+            if (-net > worst) worst = -net
+        }
+        return worst
     }
 }

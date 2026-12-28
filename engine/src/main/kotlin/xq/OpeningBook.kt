@@ -4,8 +4,12 @@ package xq
  * 轻量开局库：只收常见开局前 5–6 回合的主流走法，按「盘面（含走子方）」精确命中。
  *
  * 为什么不用「残局/开局识别提示」：那只是给建议文字，自动下棋仍要等引擎。
- * 这里记录的是可验证合法性的完整着法序列，命中后直接省掉一次搜索。
+ * 这里记录的是经过逐手「立即被吃」审计的合法着法前缀，命中后直接省掉一次搜索。
  * 对手只要走出库外着法就自然不命中，退回引擎，不会把棋走死。
+ *
+ * 2026-12-28 真机教训：旧库 12 条线里有 11 条至少含一手走完就被对方白吃（甚至白丢车）
+ * 的「棋谱」。开局库免搜索直接落子，等于把臭棋当权威。现在每条线只保留审计通过的
+ * 前缀，到第一个不安全着法前截断，余下交给 Pikafish；OpeningBookCheck 逐手守住。
  */
 object OpeningBook {
     data class Line(val name: String, val ucci: List<String>)
@@ -14,52 +18,52 @@ object OpeningBook {
     // 红方在奇数手（0,2,4…），黑方在偶数手（1,3,5…）。每条线都从初始局面开始。
     val lines: List<Line> = listOf(
         Line(
-            "中炮对屏风马·五七炮",
-            listOf("h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5", "g3g4", "c6c5")
+            "中炮对屏风马·进七兵",
+            listOf("h2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5")
         ),
         Line(
             "中炮对顺炮直车",
-            listOf("h2e2", "h7e7", "h0g2", "h9g7", "i0h0", "i9h9", "c3c4", "c6c5", "b0c2", "b9c7")
+            listOf("h2e2", "h7e7", "h0g2", "h9g7", "i0h0", "i9h9", "c3c4")
         ),
         Line(
             "中炮对反宫马",
-            listOf("h2e2", "b9c7", "h0g2", "g6g5", "i0h0", "a9b9", "c3c4", "h9g7", "g3g4", "i9h9")
+            listOf("h2e2", "b9c7", "h0g2", "g6g5", "i0h0")
         ),
         Line(
-            "中炮对屏风马·三兵",
-            listOf("h2e2", "h9g7", "h0g2", "g6g5", "i0h0", "b9c7", "g3g4", "c6c5", "c3c4", "i9h9")
+            "中炮对屏风马·早进七卒",
+            listOf("h2e2", "h9g7", "h0g2", "g6g5", "i0h0", "b9c7")
         ),
         Line(
             "左中炮对屏风马",
-            listOf("b2e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5")
+            listOf("b2e2", "h9g7", "h0g2")
         ),
         Line(
-            "仙人指路对卒底炮",
-            listOf("g3g4", "g6g5", "h0g2", "h9g7", "c3c4", "b9c7", "i0h0", "i9h9")
+            "仙人指路（一）",
+            listOf("g3g4")
         ),
         Line(
-            "仙人指路转中炮",
-            listOf("g3g4", "g6g5", "b2e2", "h9g7", "b0c2", "b9c7", "h0g2", "i9h9")
+            "仙人指路（二）",
+            listOf("g3g4")
         ),
         Line(
             "兵七进一",
-            listOf("c3c4", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "g3g4", "g6g5")
+            listOf("c3c4", "h9g7", "h0g2")
         ),
         Line(
             "飞相局对屏风马",
-            listOf("g0e2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5", "b0c2", "c6c5")
+            listOf("g0e2", "h9g7", "h0g2")
         ),
         Line(
             "起马局",
-            listOf("b0c2", "h9g7", "h0g2", "b9c7", "g3g4", "i9h9", "i0h0", "a9b9", "c3c4", "c6c5")
+            listOf("b0c2", "h9g7", "h0g2", "b9c7", "g3g4")
         ),
         Line(
             "过宫炮",
             listOf("h2d2", "h9g7", "h0g2", "i9h9", "i0h0", "b9c7", "c3c4", "g6g5")
         ),
         Line(
-            "中炮直车对屏风马·横车",
-            listOf("h2e2", "h9g7", "h0g2", "g6g5", "i0h0", "b9c7", "c3c4", "c6c5", "b0c2", "i9h9")
+            "中炮直车对屏风马",
+            listOf("h2e2", "h9g7", "h0g2", "g6g5", "i0h0", "b9c7", "c3c4")
         )
     )
 
