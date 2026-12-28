@@ -95,6 +95,7 @@ const checks = [
   ['官方评分口径', 'OfficialScoreCheck'],
   ['识别网格金标准', 'xq.vision.jj.JjAutoGridCheckKt'],
   ['出招复查语义快路（占用/字形防误放行）', 'xq.vision.jj.JjRecheckCheckKt'],
+  ['吃子动效门控（强光遮挡不得进入盘面差分）', 'xq.vision.jj.JjAnimationGateCheckKt'],
 ];
 let pass = 0;
 for (const [title, main, args = []] of checks) {

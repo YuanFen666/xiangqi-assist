@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import xq.vision.BoardGrid
 import xq.vision.jj.BoardRecheck
+import xq.vision.jj.JjAnimationGate
 
 /**
  * D1: 抓屏/读盘入口。识别核心已换成 JjVision（xq.vision.jj.JjEngine）。
@@ -447,6 +448,12 @@ object AutoReader {
                         var dbg = ""
                         var diag = ""
                         try {
+                            // 吃子发光横跨多格时，识别器仍可能凑出一个「合法」假盘面。
+                            // 在识别前就认出明显特效并直接等下一帧；不能让它进入修补/差分，
+                            // 更不能因为连续几张特效帧都读歪而停掉整个自动。
+                            if (JjAnimationGate.isCaptureEffect(px, w, hh)) {
+                                detail = JjAnimationGate.DETAIL
+                            } else {
                             val res = JjVision.read(appCtx, px, w, hh, false)
                             val fen = res.engineFen
                             val sf = res.fen
@@ -470,6 +477,7 @@ object AutoReader {
                                 detail = "判读不稳定"
                             } else {
                                 detail = "没找到棋盘"
+                            }
                             }
                         } catch (e: Throwable) {
                             detail = "识别异常: ${e.javaClass.simpleName}: ${e.message}"

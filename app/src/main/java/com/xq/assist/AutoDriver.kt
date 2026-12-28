@@ -357,6 +357,8 @@ private fun syncManualBase(fen: String) {
     private var lastOwnTo = -1
     private var ghostSkip = 0
     private var ghostSkipAt = 0L
+    /** 动效/暂定帧等待的日志限频；它们只是「还没看清」，绝不增加 unexplained。 */
+    private var visualWaitLogAt = 0L
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
     private var noEffectFlip = 0
     /** r27：上一次「点了没生效」翻转发生在什么时候（0 = 没翻转过） */
@@ -632,6 +634,20 @@ private fun syncManualBase(fen: String) {
                         later(900L) { step() }
                         return@post
                     }
+                    // 吃子特效挡住棋盘时，任何“看起来合法”的盘面都可能是被发光染色后的假象。
+                    // 这不是识别失败、更不是用户或棋盘异常：等特效自然结束再读，不计失败。
+                    if (detail == "吃子动效中") {
+                        shotFail = 0
+                        stillCount = 0
+                        val fxNow = System.currentTimeMillis()
+                        if (fxNow - visualWaitLogAt >= 1500L) {
+                            visualWaitLogAt = fxNow
+                            LogFile.w(TAG, "画面正在播放吃子动效，暂不判盘、不计数，等动效结束")
+                        }
+                        status("吃子动效中，等画面稳定…")
+                        later(160L) { step() }
+                        return@post
+                    }
                     shotFail++
                     // 三类失败，处理方式完全不同：
                     //  ① 无障碍服务没开 —— 重试没意义，直接停。
@@ -678,6 +694,21 @@ private fun syncManualBase(fen: String) {
                     return@post
                 }
                 shotFail = 0
+                // 暂定盘面只适合旧版「已验证一步合法着法」的加速通道，不能直接进入
+                // 合法化修补/无法解释计数：吃子旋涡会让引擎表面凑出 recognized=false 的
+                // 候选，再经 legalize 变成“合法但错误”的盘面，连续五帧就误停自动。
+                // 未稳定的帧一律不作为事实；等引擎自己确认稳定后再读。
+                if (!shot0.recognized) {
+                    stillCount = 0
+                    val pvNow = System.currentTimeMillis()
+                    if (pvNow - visualWaitLogAt >= 1500L) {
+                        visualWaitLogAt = pvNow
+                        LogFile.w(TAG, "识别暂未稳定（未确认盘面不当事实），继续等待：${shot0.fen}")
+                    }
+                    status("画面还没稳定，继续等待…")
+                    later(180L) { step() }
+                    return@post
+                }
                 var shot = applyManualOverlay(shot0)
                 // 己方刚走完的旧位残影：落点空/是同色另一子，起点反而出现我方棋子，其余格全同。
                 // 这不是对手的着法，按噪声略过（不记 unexplained、不动基准）。
