@@ -34,6 +34,12 @@ class AutoTapService : AccessibilityService() {
     private val shotPending = java.util.concurrent.atomic.AtomicInteger(0)
     /** 最近一次发出抓屏请求的时刻：用来判断「未回调」是还在排队，还是回调永远不来了 */
     private val shotIssuedAt = java.util.concurrent.atomic.AtomicLong(0L)
+    /**
+     * 抓屏通道代数：resetShotChannel() 时 +1。
+     * 复位后旧请求的回调可能还会晚到（ColorOS 实测会），它只能把图交给等待方，
+     * 不许再扣减新代的未回调计数 —— 否则计数会变负，或把新请求的账扣掉。
+     */
+    private val shotGen = java.util.concurrent.atomic.AtomicLong(0L)
     /** 最近一次真正调用 takeScreenshot 的时刻：平台按服务全局限速，靠它排队等冷却 */
     private val lastShotCallAt = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -49,6 +55,7 @@ class AutoTapService : AccessibilityService() {
      */
     fun resetShotChannel() {
         val left = shotPending.getAndSet(0)
+        shotGen.incrementAndGet()
         shotIssuedAt.set(0L)
         if (left > 0) LogFile.w("AutoTap", "抓屏通道计数强制复位（清掉 $left 个未回调的请求）")
     }
@@ -350,8 +357,11 @@ class AutoTapService : AccessibilityService() {
             }
         }
 
-        /** 抓屏请求超过这个时长还没回调，就认定回调永远不来了（实测 ColorOS 会永久阻塞） */
-        private const val SHOT_DEAD_MS = 4000L
+        /**
+         * 抓屏请求超过这个时长还没回调，就认定回调永远不来了（实测 ColorOS 会永久阻塞）。
+         * 必须小于 AutoReader 暖读超时（下限 1500ms）：那边超时重试时 age > SHOT_DEAD_MS 才会触发复位。
+         */
+        private const val SHOT_DEAD_MS = 1000L
 
         /**
          * 平台对 takeScreenshot 的**全局**限速间隔。
@@ -380,7 +390,7 @@ class AutoTapService : AccessibilityService() {
             onResult(null); return
         }
         val left = shotPending.get()
-        // 只要有一个请求挂了 4 秒以上没回调，就判定通道卡死。
+        // 只要有一个请求挂了 SHOT_DEAD_MS 以上没回调，就判定通道卡死。
         // 原来要「>=2 个未回调 且 满 6 秒」才复位 —— 第一次卡死时 left 只有 1，
         // 于是每一帧都跳过、永远等不到 2，也永远等不到复位（13:56 实测：浮窗消失 + 读屏超时）。
         val age = if (left > 0) System.currentTimeMillis() - shotIssuedAt.get() else 0L
@@ -388,9 +398,10 @@ class AutoTapService : AccessibilityService() {
             LogFile.w("AutoTap", "抓屏通道 ${age}ms 没回调（未回调 $left 个），判定卡死，自动复位后重试")
             resetShotChannel()
         }
+        val myGen = shotGen.get()
         val cb = object : TakeScreenshotCallback {
             override fun onSuccess(res: ScreenshotResult) {
-                shotPending.decrementAndGet()
+                if (myGen == shotGen.get()) shotPending.decrementAndGet()
                 val bmp = try {
                     Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)
                         ?.copy(Bitmap.Config.ARGB_8888, false)
@@ -400,7 +411,7 @@ class AutoTapService : AccessibilityService() {
                 onResult(bmp)
             }
             override fun onFailure(errorCode: Int) {
-                shotPending.decrementAndGet()
+                if (myGen == shotGen.get()) shotPending.decrementAndGet()
                 LogFile.w("AutoTap", "抓屏回调 失败 code=$errorCode")
                 onResult(null)
             }
@@ -435,7 +446,7 @@ class AutoTapService : AccessibilityService() {
                           catch (t: Throwable) { android.view.Display.DEFAULT_DISPLAY }
                 takeScreenshot(did, shotExec, cb)
             } catch (t: Throwable) {
-                shotPending.decrementAndGet()
+                if (myGen == shotGen.get()) shotPending.decrementAndGet()
                 // 实测 ColorOS 会在这里抛 IllegalStateException（上一次请求没回收）
                 LogFile.w("AutoTap", "抓屏请求抛异常：${t}")
                 onResult(null)

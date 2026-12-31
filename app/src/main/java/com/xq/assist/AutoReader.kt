@@ -324,8 +324,11 @@ object AutoReader {
         busy = true
         busyAt = System.currentTimeMillis()
         val readStart = busyAt
+        // 暖读等回调的耐心：ColorOS 偶尔会把 takeScreenshot 的回调弄丢。原来等满 6000ms 才重试，
+        // 表现就是「对面走完、轮到我方时纯卡 6 秒」（2026-12-31 15:03 / 15:08 两次实测 5990/5975ms）。
+        // 正常一帧 30~200ms，1.5s 还没回来基本就是丢了；丢了的旧请求晚到时回调照样能用（见下）。
         val captureWaitMs = if (lastReadMs == 0L || FloatHost.wasHiddenForShot()) COLD_CAPTURE_WAIT_MS
-                     else (lastReadMs * 2 + 3000L).coerceIn(6000L, COLD_CAPTURE_WAIT_MS)
+                     else (lastReadMs * 2 + 800L).coerceIn(1500L, COLD_CAPTURE_WAIT_MS)
         var finished = false
         var got = false
         var timeoutRetry = 0

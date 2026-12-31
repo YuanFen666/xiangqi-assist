@@ -1968,3 +1968,16 @@ if (w > hh) {
 - **杀棋显示实测**：Timeline 依次 `12步杀 → 7步杀 → 8步杀 → 7 → 6 → 5 → 3 → 2 → 1`。7→8 不是抖动：第 58 手红走 相九退七（a2c0）之后局面已变，d17 搜到 mate8@d17（175ms）；此前 mate7@d14 的主变假设红走 仕五进六，对手选了更长的防守——属于「新信息」；每次显示前证明门槛（2|N|−1 层 + 连续 2 层一致）都满足。
 - **未做/边界**：结算页自动停自动仍没做（本局绝杀后到 14:54:11 人工点掉，约 45 秒里助手一直「画面还没稳定」）；本轮只下了 1 局（棋圣、黑棋、防守），只改了一个深度旋钮 + 一个复查跳过；深度旋钮是全局的（不只中局），残局/杀棋仍由证明规则约束；预判命中 22/36 手说明多实例预判的作用大于正式搜索。
 - **证据文件**：`tools/tmp/xq_0384_final.log`（本局全日志）、`tools/tmp/bench_0383.out`（121 局面 d18 基准）、`tools/tmp/fens_0383.json`（局面集）、截图 `tools/tmp/s_1454.png`（结算页）。
+
+## 4.47 2026-12-31（0.3.85 / versionCode 88）：修「对面走完轮到我方时纯卡 6 秒」——抓屏回调丢失时暖读超时 6s→1.5s + 抓屏计数按「代」隔离
+
+- **用户反馈**（17:04）：「有时候对面下完轮到我方时会卡住，不是思考中，就是单纯卡住」。
+- **定位（读 15:03–15:14 那局手机日志 `tools/tmp/xq_rot1.log` + `tools/tmp/xq_live_now.log`）**：两次纯卡，都是 takeScreenshot 回调没来：① 15:03:27.172 发出抓屏请求后 5990ms 无回调，15:03:33.173「抓屏通道 5990ms 没回调（未回调 1 个），判定卡死，自动复位后重试」→ 15:03:33.375 才读到对手应招 g3g4；② 15:08:51.515 同样 5975ms，15:08:57.516 复位 → 15:08:57.575 回调到 → 15:08:57.750 读到对手应招 d4b3。期间心跳「状态=等对手应招（已等 1s）」、`读屏=3440ms`、`抓屏未回=1`、主线程空闲 3063ms（不是主线程卡、不是思考）。其余 >3s 的日志空档都是引擎真搜（5.3s / 3.9s / 3.0s）或用户手动操作；14:52:21→14:52:27 的 5.5s 是 0.3.84 测试局里引擎真搜 5186ms，不是抓屏卡。47 次「读屏失败」只有 1 次是「没找到棋盘」。
+- **根因**：`AutoReader.readOnce` 暖读等回调的耐心 `(lastReadMs*2+3000).coerceIn(6000, 45000)` 下限就是 6000ms；ColorOS 偶尔把 takeScreenshot 的回调弄丢，读屏只能等满 6 秒超时才重试；重试路径（armTimeout → onCaptureLost → shootAgain → AutoPlayer.shoot）里判定「通道卡死」的 `SHOT_DEAD_MS=4000` 也偏大（未回调只有 1 个时 `left>=2` 不成立，只能等 age>4000 才复位）。
+- **改动一 `app/src/main/java/com/xq/assist/AutoReader.kt`**：暖读超时改为 `(lastReadMs * 2 + 800L).coerceIn(1500L, COLD_CAPTURE_WAIT_MS)`（冷读仍 45000ms）；丢了的旧请求晚到时回调照样能用（finished=false 时照常处理）。
+- **改动二 `app/src/main/java/com/xq/assist/AutoPlayer.kt`**：`SHOT_DEAD_MS` 4000→1000ms（必须小于暖读超时下限 1500ms，超时重试时 age>1000 才会复位）；新增 `shotGen: AtomicLong`，`resetShotChannel()` 时 +1，`shoot()` 里取 `myGen`，onSuccess/onFailure 与 catch 里只有 `myGen == shotGen.get()` 才 `shotPending.decrementAndGet()`（复位后晚到的旧请求回调只把图交给等待方，不再扣新代计数，避免负值/错账）。
+- **离线回归**：`node tools\verify\run-regression.mjs` exit 0，**SUMMARY pass=11/11**。
+- **构建/装机**：gradle `:engine:compileKotlin :app:assembleDebug --offline` BUILD SUCCESSFUL（1m57s）；APK `app/build/outputs/apk/debug/app-debug.apk`；`adb install -r` Success；versionCode=88 / versionName=0.3.85；重装后无障碍被系统清掉，用 `settings put secure enabled_accessibility_services com.xq.assist/com.xq.assist.AutoTapService; settings put secure accessibility_enabled 1` 恢复（17:14:54「无障碍服务已连接」）。
+- **0.3.85 真机整局（17:15:44.227 开自动 → 17:23:54.787 人工点掉，490.6s）**：JJ 单机练习棋圣、我方黑棋、防守。**黑方 143 手（总第 285 手）绝杀获胜**（末手 炮1进8 a8a0，`杀1@d2`），结算页我方头像「胜」。出招来源：局面缓存 2、Pikafish 82、预判命中 196、预判命中·连续将军复审 6。耗时（`tools/tmp/mon_0383.mjs` 口径：对手应招帧验证通过 → 点击手势完成）：n=171，最小 373 / 中位 **438** / P90 **942** / 最大 **3036** ms。整局 668 次读屏请求 ↔ 668 次「抓屏回调 成功」、0 失败、0 次「抓屏通道」复位、0 次「抓屏超时/抓屏失败」、0 次读屏失败、0 次思考超时；抓屏请求间隔 >2s 的只有 5 段 2.1–2.9s（正常轮询节奏）。**注**：本局没有遇到回调丢失，1.5s 超时重试这条路没有被触发——这是「没回归、没误报」的证据，不是「复发已复现并修好」的证据。
+- **未做/边界**：结算页自动停自动仍没做（本局 17:23:39 绝杀后到 17:23:54 人工点掉约 15 秒里一直「画面还没稳定」）；只下一局（棋圣/黑棋/防守）；回调丢失是 ColorOS 的行为，这次只是把恢复时间从 ~6s 压到 ~1.5s，不是根除。
+- **证据文件**：`tools/tmp/xq_0385_final.log`（本局全日志）、`tools/tmp/xq_rot1.log` + `tools/tmp/xq_live_now.log`（卡顿现场）、截图 `tools/tmp/s_1723.png`（结算页）。
