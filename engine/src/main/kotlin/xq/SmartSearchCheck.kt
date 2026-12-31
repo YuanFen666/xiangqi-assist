@@ -13,20 +13,20 @@ object SmartSearchCheck {
         // 下面这些状态机用例按 d15 门槛写的，显式指定 minDepth=15 与默认值解耦
         fun judge() = SmartSearch.Judge(minDepth = 15)
 
-        // ---- 0.3.86 默认门槛 ----
+        // ---- 0.3.88 默认门槛 ----
         ok(
-            "0.3.86 默认门槛：d20 / 稳定2层±12 / 稳健3层±40 / 看门狗8000ms / 杀棋确认2层 / 最大深度32",
-            SmartSearch.MIN_DEPTH == 20 && SmartSearch.STABLE_LAYERS == 2 &&
+            "0.3.88 默认门槛：d22 / 稳定2层±12 / 稳健3层±40 / 看门狗10000ms / 杀棋确认2层 / 最大深度32",
+            SmartSearch.MIN_DEPTH == 22 && SmartSearch.STABLE_LAYERS == 2 &&
                 SmartSearch.CP_EPS == 12 && SmartSearch.ROBUST_LAYERS == 3 &&
-                SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 8000L &&
+                SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 10000L &&
                 SmartSearch.MATE_CONFIRM_LAYERS == 2 && SmartSearch.MAX_DEPTH == 32
         )
         var dj = SmartSearch.Judge()
         var dstop = false
-        for (d in 1 until 20) dstop = dj.onDepth(d, 20, null, "h2e2", listOf("h2e2")) || dstop
-        ok("默认门槛 d20 前不因稳定早停（d19 未停）", !dstop && !dj.settled)
-        dstop = dj.onDepth(20, 21, null, "h2e2", listOf("h2e2"))
-        ok("默认门槛到 d20 且一直稳定则收敛 stable@d20", dstop && dj.settled && dj.stopReason == "stable@d20")
+        for (d in 1 until 22) dstop = dj.onDepth(d, 20, null, "h2e2", listOf("h2e2")) || dstop
+        ok("默认门槛 d22 前不因稳定早停（d21 未停）", !dstop && !dj.settled)
+        dstop = dj.onDepth(22, 21, null, "h2e2", listOf("h2e2"))
+        ok("默认门槛到 d22 且一直稳定则收敛 stable@d22", dstop && dj.settled && dj.stopReason == "stable@d22")
 
         var j = SmartSearch.Judge()
         var stop = false

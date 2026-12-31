@@ -42,6 +42,8 @@ class UciEngine(
     private val lines = LinkedBlockingQueue<String>()
     private val alive = AtomicBoolean(false)
     private var lastMultiPv = 1
+    /** 0.3.87：当前这次 smart 搜索到过的最深层（预判命中时判断「接着搜划不划算」用） */
+    @Volatile var lastDepth: Int = 0
 
     val isRunning: Boolean get() = alive.get()
 
@@ -173,6 +175,7 @@ class UciEngine(
         }
         send("position fen $fen")
         val t0 = System.currentTimeMillis()
+        lastDepth = 0
         send("go infinite")
         val deadline = t0 + watchdogMs
         val judge = SmartSearch.Judge(maxDepth = maxDepth)
@@ -212,6 +215,7 @@ class UciEngine(
             val mv = pv.firstOrNull() ?: continue
             if (mv.length < 4 || mv == "none" || mv == "0000") continue
             buckets[d] = l
+            if (d > lastDepth) lastDepth = d
             if (stopRequested) continue
             // poll 期间到点：这层即使看起来稳定也不能越过已经到期的质量预算。
             if (System.currentTimeMillis() >= deadline) {

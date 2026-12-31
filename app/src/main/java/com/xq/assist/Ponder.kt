@@ -182,6 +182,30 @@ object Ponder {
     /** 上一轮预判猜的是哪几步应招（诊断用） */
     fun candidates(): List<String> = synchronized(lock) { candMoves }
 
+    /**
+     * 0.3.87：命中后「接着搜」而不是打断重来。
+     * 旧流程 hit() 立刻 stop → 没收敛的预判被丢弃 → 0 号实例从 d1 重搜（真机实测中位 2.6 秒）。
+     * 新流程只打断「另一个」候选实例（省核），命中的实例继续迭代到质量收敛（同一套 SmartSearch 闸门）。
+     * 返回命中的实例号（1/2），没命中返回 -1。
+     */
+    fun hitContinue(fen: String): Int {
+        val k = PosCache.key(fen)
+        val idx = synchronized(lock) { if (running) cands.indexOf(k) else -1 }
+        if (idx < 0) return -1
+        val c = ctxRef ?: return -1
+        for (i in 1 until PikafishHost.INSTANCES) {
+            if (i != idx + 1) try { PikafishHost.abort(c, i) } catch (_: Throwable) { }
+        }
+        return idx + 1
+    }
+
+    /** 这个候选当前搜到第几层（0 = 还没开始出 info）；命中时用它判断「接着搜划不划算」 */
+    fun progress(fen: String): Int {
+        val k = PosCache.key(fen)
+        val idx = synchronized(lock) { if (running) cands.indexOf(k) else -1 }
+        return if (idx < 0) 0 else PikafishHost.depthOf(idx + 1)
+    }
+
     /** 命中才给结果；没命中返回 null，调用方自己搜 */
     fun take(fen: String): UciEngine.Info? = synchronized(lock) { results[PosCache.key(fen)] }
 

@@ -376,6 +376,15 @@ private fun syncManualBase(fen: String) {
      * 备选与首选的评分差上限复用 CheckCadence.NEAR_BEST_CP=40。
      */
     private val REPEAT_PLAYON_MIN_CP = -25
+    /**
+     * 0.3.87：预判命中时，如果预判实例已经搜到第 17 层以上，就不再「打断 + 丢弃 + 从 d1 重搜」，
+     * 而是让它接着迭代到质量收敛（同一套 SmartSearch 闸门，深度不打折），最多再等这么多毫秒。
+     * 0.3.86 整局实测：对手走了候选 40 次，其中 13 次预判已收敛（秒回）、26 次未收敛被丢弃后重搜；
+     * 未收敛时预判多在第 18 层，距 d20 收敛只差 0.5~1.5 秒，而 0 号实例重搜一次中位 2.6 秒。
+     */
+    private val PONDER_HIT_WAIT_MS = 3000L
+    /** 预判命中时预判实例至少要到这一层，接着搜才划算（低于它接着搜也赶不上重搜） */
+    private val PONDER_CONTINUE_MIN_DEPTH = 17
     /** 出招后 verify 连续读不到盘面的上限（约 12×1.2 秒）：到点交回主循环重新读盘，不再静默干等 */
     private val VERIFY_NULL_MAX = 12
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
@@ -408,6 +417,15 @@ private fun syncManualBase(fen: String) {
     private var ghostSkipAt = 0L
     /** 动效/暂定帧等待的日志限频；它们只是「还没看清」，绝不增加 unexplained。 */
     private var visualWaitLogAt = 0L
+    /**
+     * 上一次读到「已确认盘面」的时间（0 = 还没读到过）。
+     * 2026-12-31 20:53 / 21:07 两次实测：对局结束后结算页（或「单机练习」弹窗）盖住棋盘，
+     * 读屏要么被门控判成「吃子动效中」、要么是「判读不稳定」，两个分支原来都只是无限等待、
+     * 不计数也不停 —— 自动就这么卡死（20:53 那次卡了 4 分多钟）。正常对局里两帧确认盘面之间
+     * 最多隔几秒（吃子动效实测最长约 3.2 秒），所以超过 NO_BOARD_MAX_MS 没读到确认盘面就停自动。
+     */
+    private var lastGoodAt = 0L
+    private val NO_BOARD_MAX_MS = 15000L
     /** 「点了没反应」时翻转轮次的次数，翻两次还不行才认输结束 */
     private var noEffectFlip = 0
     /** r27：上一次「点了没生效」翻转发生在什么时候（0 = 没翻转过） */
@@ -523,6 +541,7 @@ private fun syncManualBase(fen: String) {
         verifyNull = 0
         invalidSince = 0L
         invalidLogAt = 0L
+        lastGoodAt = System.currentTimeMillis()
         needOppMove = false
         needOppSince = 0L
         thinkingAt = 0L
@@ -566,6 +585,7 @@ private fun syncManualBase(fen: String) {
         thinkingAt = 0L
         invalidSince = 0L
         invalidLogAt = 0L
+        lastGoodAt = 0L
         // 记下是谁停的：之前出现过「日志停在走成了等对手、循环却静默消失」，
         // 查了半天才发现是浮窗被自己的点击误触关掉了
         LogFile.w(
@@ -689,6 +709,12 @@ private fun syncManualBase(fen: String) {
                         shotFail = 0
                         stillCount = 0
                         val fxNow = System.currentTimeMillis()
+                        if (fxNow - lastGoodAt > NO_BOARD_MAX_MS) {
+                            LogFile.w(TAG, "已 ${fxNow - lastGoodAt}ms 没读到确认盘面（多半是结算页/弹窗），自动先停")
+                            stop()
+                            status("很久没读到稳定盘面（多半是结算页/弹窗），自动已停")
+                            return@post
+                        }
                         if (fxNow - visualWaitLogAt >= 1500L) {
                             visualWaitLogAt = fxNow
                             LogFile.w(TAG, "画面正在播放吃子动效，暂不判盘、不计数，等动效结束")
@@ -750,6 +776,12 @@ private fun syncManualBase(fen: String) {
                 if (!shot0.recognized) {
                     stillCount = 0
                     val pvNow = System.currentTimeMillis()
+                    if (pvNow - lastGoodAt > NO_BOARD_MAX_MS) {
+                        LogFile.w(TAG, "已 ${pvNow - lastGoodAt}ms 没读到确认盘面（多半是结算页/弹窗），自动先停")
+                        stop()
+                        status("很久没读到稳定盘面（多半是结算页/弹窗），自动已停")
+                        return@post
+                    }
                     if (pvNow - visualWaitLogAt >= 1500L) {
                         visualWaitLogAt = pvNow
                         LogFile.w(TAG, "识别暂未稳定（未确认盘面不当事实），继续等待：${shot0.fen}")
@@ -758,6 +790,7 @@ private fun syncManualBase(fen: String) {
                     later(180L) { step() }
                     return@post
                 }
+                lastGoodAt = System.currentTimeMillis()
                 var shot = applyManualOverlay(shot0)
                 // 己方刚走完的旧位残影：落点空/是同色另一子，起点反而出现我方棋子，其余格全同。
                 // 这不是对手的着法，按噪声略过（不记 unexplained、不动基准）。
@@ -1177,6 +1210,7 @@ private fun syncManualBase(fen: String) {
                         }
                     }
                     waitSince = 0L
+                    lastGoodAt = System.currentTimeMillis()
         LogFile.w(TAG, "盘面变化（${if (twoStep) "对手连走两步" else "一步合法着法"}验证通过） mover=${sideName(mv)} 轮到=${sideName(turnFor)}")
         lastFen = shot.fen
         syncManualBase(shot.fen)
@@ -1416,18 +1450,36 @@ private fun syncManualBase(fen: String) {
                         var tag = ""
                         val guessed = Ponder.candidates()
                         if (Ponder.matches(fen)) {
-                            // 命中：若预判已经按质量闸门收敛，结果会直接可取；否则打断它，
-                            // 吸收残差后由下面的统一闸门判定，绝不把半成品当已算完。
-                            if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中：停止对应候选，仅已收敛结果可用")
-                            val p = Ponder.await(fen, watchdogMs + 2000L)
-                            Ponder.abort()
-                            // 唯一的质量契约：预判也必须由 SmartSearch 判定 settled，
-                            // 不能再用「深度到了 18/20」给看门狗、外部 abort 或旧 MultiPV 结果放行。
-                            if (p != null && p.settled) {
-                                info = p
-                                tag = "预判命中"
-                            } else if (p != null) {
-                                LogFile.w(TAG, "预判命中但未收敛（d${p.depth} ${p.stopReason}），丢弃并照常真搜")
+                            // 0.3.87：命中后不再一律「打断 + 丢弃 + 从 d1 重搜」。
+                            // 预判实例已经搜到 d17 以上 → 不打断它，让它接着迭代到质量收敛
+                            // （同一套 SmartSearch 闸门 settled=true，深度不打折），最多再等 PONDER_HIT_WAIT_MS；
+                            // 层数还浅（接着搜也赶不上重搜）或等不到收敛 → 再打断走老路真搜。
+                            val pd = Ponder.progress(fen)
+                            if (pd >= PONDER_CONTINUE_MIN_DEPTH) {
+                                Ponder.hitContinue(fen)
+                                LogFile.w(TAG, "预判命中：预判已到 d$pd，接着搜到收敛（最多再等 ${PONDER_HIT_WAIT_MS}ms）")
+                                val p = Ponder.await(fen, PONDER_HIT_WAIT_MS)
+                                Ponder.abort()
+                                // 唯一的质量契约：预判也必须由 SmartSearch 判定 settled，
+                                // 不能再用「深度到了 18/20」给看门狗、外部 abort 或旧 MultiPV 结果放行。
+                                if (p != null && p.settled) {
+                                    info = p
+                                    tag = "预判命中"
+                                } else if (p != null) {
+                                    LogFile.w(TAG, "预判命中但未收敛（d${p.depth} ${p.stopReason}），丢弃并照常真搜")
+                                } else {
+                                    LogFile.w(TAG, "预判命中但 ${PONDER_HIT_WAIT_MS}ms 内没收敛，放弃等待，照常真搜")
+                                }
+                            } else {
+                                if (Ponder.hit(fen)) LogFile.w(TAG, "预判命中（预判只到 d$pd，接着搜不如重搜）：停止对应候选，仅已收敛结果可用")
+                                val p = Ponder.await(fen, watchdogMs + 2000L)
+                                Ponder.abort()
+                                if (p != null && p.settled) {
+                                    info = p
+                                    tag = "预判命中"
+                                } else if (p != null) {
+                                    LogFile.w(TAG, "预判命中但未收敛（d${p.depth} ${p.stopReason}），丢弃并照常真搜")
+                                }
                             }
                         } else if (guessed.isNotEmpty()) {
                             LogFile.w(TAG, "预判未命中：猜的是 ${guessed.joinToString(" ")}，对手走了别的，照常真搜")
@@ -1710,6 +1762,7 @@ private fun syncManualBase(fen: String) {
                                             if (detail == "屏面未变") {
                                                 recheckRetry = 0
                                                 LogFile.w(TAG, "出招前复查：棋盘棋子占位/字形未变，复用已确认盘面（语义快路 ${System.currentTimeMillis() - recheckAt}ms）")
+                                                lastGoodAt = System.currentTimeMillis()
                                                 play(shot, move, from, pvOut)
                                                 return@post
                                             }
@@ -2535,6 +2588,7 @@ private fun syncManualBase(fen: String) {
                         noEffectFen = ""
                         waitSince = 0L
                         status("走成了，等对手")
+                        lastGoodAt = System.currentTimeMillis()
                         startPonder(afterMyMove, knownReply)
                         later(pollMs) { step() }
                     }

@@ -219,6 +219,12 @@ object PikafishHost {
         }
     }
 
+    /** 0.3.87：第 idx 号实例当前这次 smart 搜索到过的最深层（0 = 还没出 info 或没起） */
+    fun depthOf(idx: Int): Int {
+        val i = idx.coerceIn(0, INSTANCES - 1)
+        return try { engs[i]?.lastDepth ?: 0 } catch (_: Throwable) { 0 }
+    }
+
     /** 引擎进程不在了就把槽位清掉，下次调用重新拉起（否则会一直退回自研引擎） */
     private fun dropIfDead(idx: Int, e: xq.UciEngine, why: String) {
         val dead = try { !e.isRunning } catch (_: Throwable) { true }

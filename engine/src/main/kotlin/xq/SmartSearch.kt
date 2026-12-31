@@ -6,6 +6,14 @@ package xq
  * 正杀必须被搜索证明（见 [MateSteps]）并连续确认才停。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
  *
+ * ## 0.3.88 参数（用户允许「多消耗一点思考时间」换胜率）
+ * 0.3.86 把门槛提到 d20 后，0.3.87 真机整局（棋圣/黑棋/防守，175 手，929s）出招 178 手：
+ * 139 手停 stable@d20、11 手 d21、3 手 d22，引擎用时中位 1539ms / P90 3301ms / 最大 7720ms，
+ * 整局我方思考只占 178s（19%）。真机基准（bench_0384.out，41 个局面 d24/movetime 12000）：
+ * d22 中位 2164ms（P90 4918ms，34/41 到）、d24 中位 3791ms（P90 6705ms，31/41 到）；
+ * d20→d22 有 9.7% 的局面换首选（d15→d20 为 22.6%），换着局面评分差 ≤30cp（中位 2–5cp）。
+ * 所以 0.3.88 把 MIN_DEPTH 20 → 22、WATCHDOG_MS 8000 → 10000：多花约 1 秒，换深 2 层；
+ * 其余参数沿用 0.3.86：2 层 / ±12 / 稳健 3 层 ±40 / 杀棋确认 2 层 / 最大深度 32。
  * ## 0.3.86 参数（用户反馈「对面下正招就和棋」，允许再多花一点思考时间）
  * 0.3.86 把 MIN_DEPTH 15 → 20、WATCHDOG_MS 6000 → 8000：拿 0.3.83 整局 41 个代表性局面在手机上
  * 做基准（Pikafish 4 线程 / 256MB 哈希 / go depth 24 movetime 12000）逐层看用时与到达率：
@@ -30,7 +38,7 @@ package xq
  * 且保留了 0.3.75 没有的稳健档、杀棋证明与缓存质量闸门。真机对比数据见 docs/HANDOVER.md §4.45。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 20
+    const val MIN_DEPTH = 22
     const val STABLE_LAYERS = 2
     const val CP_EPS = 12
     /**
@@ -44,7 +52,7 @@ object SmartSearch {
     const val ROBUST_LAYERS = 3
     const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 8000L
+    const val WATCHDOG_MS = 10000L
 
     /**
      * 已证明的杀棋还要连续多少个深度层一致才停。
