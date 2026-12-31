@@ -15,7 +15,7 @@
 
 ## 当前项目状态
 
-- git 最新提交：0.3.85 代码 + 文档（见 `git log --oneline -3`；推送状态见 `git status -sb` 与提交说明）。
+- git 最新提交：`cd37185`（0.3.85 代码 + 文档），已推送到 origin/main（2026-12-31 17:25 推送成功）。远端 https://github.com/YuanFen666/xiangqi-assist.git 。
 - 已装版本：0.3.85 / versionCode 88。APK：`app/build/outputs/apk/debug/app-debug.apk`。
 - 手机：OPPO PHP110，序列号 `YHS8QOVCZH9LRWIF`，1240×2772，density 3.5；JJ 象棋包名 `cn.jj.chess.nearme.gamecenter`。**测试结束时手机停在 JJ 结算页、浮窗显示「自动已关」**；用户随时可能拿手机，操作前先截图看前台，别在微信等用户界面乱点。
 - adb：`E:\system\Desktop\xq-tools\sdk\platform-tools\adb.exe`。
