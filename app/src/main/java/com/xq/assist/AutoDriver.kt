@@ -327,6 +327,12 @@ private fun syncManualBase(fen: String) {
      * 放行是安全的：真轮到对手时 JJ 会拒收这步点击，复查发现盘面没变就重试。
      */
     private val NEED_OPP_TIMEOUT_MS = 9000L
+    /**
+     * 0.3.84：思考耗时不超过这个值（预判命中 / 局面缓存 / 开局库 / 秒杀）时，跳过「出招前复查」的
+     * 再次抓屏比对。盘面刚被确认为稳定（上一帧就是思考用的那一帧），几十毫秒内不可能又变一次；
+     * 0.3.83 整局实测这一步中位约 194ms（抓屏 ~150ms + 取像素比对 ~40ms）。真搜仍照常复查。
+     */
+    private val RECHECK_SKIP_MS = 150L
     /** 出招后 verify 连续读不到盘面的上限（约 12×1.2 秒）：到点交回主循环重新读盘，不再静默干等 */
     private val VERIFY_NULL_MAX = 12
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
@@ -1335,6 +1341,7 @@ private fun syncManualBase(fen: String) {
                 val fen = boardFen.trim().substringBefore(' ') + " " + (if (mine == Pc.RED) "w" else "b") + " - - 0 1"
                 LogFile.w(TAG, "思考开始 策略=质量收敛(主变稳定即停) 盘面=" + boardFen.trim())
                 Thread {
+                    val thinkT0 = System.currentTimeMillis()
                     var mv = 0
                     var src = ""
                     var pvForPonder: List<String> = emptyList()
@@ -1600,6 +1607,7 @@ private fun syncManualBase(fen: String) {
                     val move = mv
                     val from = src
                     val pvOut = pvForPonder
+                    val thinkCost = System.currentTimeMillis() - thinkT0
                     main.post {
                         if (!running || g != gen) return@post
                         thinkingAt = 0L
@@ -1619,6 +1627,13 @@ private fun syncManualBase(fen: String) {
                             val ctxNow2 = ctxRef
                             if (ctxNow2 == null) {
                                 later(pollMs) { step() }
+                            } else if (thinkCost <= RECHECK_SKIP_MS) {
+                                // 0.3.84：预判命中 / 局面缓存 / 开局库这类「秒回」的局面，从确认盘面到出招
+                                // 只过了几十毫秒，棋盘不可能在这点时间里又变一次（刚读的帧就是最新的）。
+                                // 复查一次要再抓屏 + 比对（0.3.83 整局实测中位约 194ms），这里直接跳过；
+                                // 真搜（数百毫秒以上）仍然照常复查，质量闸门一个不动。
+                                LogFile.w(TAG, "出招前复查：思考仅 ${thinkCost}ms，盘面刚确认过，跳过复查")
+                                play(shot, move, from, pvOut)
                             } else {
                                 fun again() {
                                     val recheckAt = System.currentTimeMillis()
