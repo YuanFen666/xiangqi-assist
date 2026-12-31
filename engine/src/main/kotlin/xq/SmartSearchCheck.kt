@@ -12,139 +12,159 @@ object SmartSearchCheck {
         }
         fun judge() = SmartSearch.Judge()
 
+        // ---- 0.3.83 默认门槛 ----
+        ok(
+            "0.3.83 默认门槛：d16 / 稳定2层±12 / 稳健3层±40 / 看门狗6000ms / 杀棋确认2层 / 最大深度32",
+            SmartSearch.MIN_DEPTH == 16 && SmartSearch.STABLE_LAYERS == 2 &&
+                SmartSearch.CP_EPS == 12 && SmartSearch.ROBUST_LAYERS == 3 &&
+                SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 6000L &&
+                SmartSearch.MATE_CONFIRM_LAYERS == 2 && SmartSearch.MAX_DEPTH == 32
+        )
+
         var j = judge()
         var stop = false
         for (d in 1 until SmartSearch.MIN_DEPTH) stop = j.onDepth(d, 20, null, "h2e2", listOf("h2e2"))
-        ok("最小深度前不因稳定早停", !stop)
+        ok("最小深度前不因稳定早停（d15 未停）", !stop && !j.settled)
         stop = j.onDepth(SmartSearch.MIN_DEPTH, 21, null, "h2e2", listOf("h2e2"))
-        ok("到最小深度且一直稳定则收敛", stop && j.settled && j.stopReason.startsWith("stable"))
+        ok("到 d16 且一直稳定则收敛 stable@d16", stop && j.settled && j.stopReason == "stable@d16")
 
         j = judge()
+        for (d in 1..14) j.onDepth(d, 0, null, "a0a1", listOf("a0a1"))
+        ok("d15 换首选后重新累计", !j.onDepth(15, 0, null, "b0b1", listOf("b0b1")) && !j.settled)
+        ok("换后 d16 连续 2 层才收敛 stable@d16", j.onDepth(16, 0, null, "b0b1", listOf("b0b1")) && j.settled && j.stopReason == "stable@d16")
+
+        j = SmartSearch.Judge(minDepth = 16, stableLayers = 3)
         for (d in 1..15) j.onDepth(d, 0, null, "a0a1", listOf("a0a1"))
-        ok("d15 首选未变不早停", !j.settled)
-        ok("d16 换首选后重新累计", !j.onDepth(16, 0, null, "b0b1", listOf("b0b1")))
-        ok("换后第2层还不够", !j.onDepth(17, 0, null, "b0b1", listOf("b0b1")))
-        ok("换后连续3层才收敛", j.onDepth(18, 0, null, "b0b1", listOf("b0b1")) && j.bestMove == "b0b1")
+        ok("显式 stableLayers=3：d16 换首选重置", !j.onDepth(16, 0, null, "b0b1", listOf("b0b1")) && !j.settled)
+        ok("stableLayers=3：d17 两层不够", !j.onDepth(17, 0, null, "b0b1", listOf("b0b1")) && !j.settled)
+        ok("stableLayers=3：d18 第三层才停", j.onDepth(18, 0, null, "b0b1", listOf("b0b1")) && j.stopReason == "stable@d18")
 
+        // 评分在 ±12 内抖动不算变化
         j = judge()
-        for (d in 1..16) j.onDepth(d, 10, null, "c0c1", listOf("c0c1"))
-        ok("旧默认目标以下 d16 不再提前停", !j.settled)
-        ok("d17 仍至少观察三层及新最低深度", !j.onDepth(17, 10, null, "c0c1", listOf("c0c1")) && !j.settled)
-        ok("d18 连续稳定才收敛", j.onDepth(18, 10, null, "c0c1", listOf("c0c1")) && j.settled)
-        j = SmartSearch.Judge(minDepth = 20)
         for (d in 1..15) j.onDepth(d, 10, null, "c0c1", listOf("c0c1"))
-        j.onDepth(16, 10, null, "c0c1", listOf("c0c1"))
-        j.onDepth(17, 35, null, "c0c1", listOf("c0c1"))
-        ok("评分跳变超10重置累计", !j.settled)
-        ok("跳变后第2层未满", !j.onDepth(18, 35, null, "c0c1", listOf("c0c1")))
-        ok("跳变后第3层仍差一层门槛", !j.onDepth(19, 35, null, "c0c1", listOf("c0c1")))
-        ok("跳变后连续3层以上并达最小深度才停", j.onDepth(20, 35, null, "c0c1", listOf("c0c1")))
+        ok("评分 10→20 在 ±12 内，d16 以 stable 收敛", j.onDepth(16, 20, null, "c0c1", listOf("c0c1")) && j.stopReason == "stable@d16")
 
-        j = SmartSearch.Judge(minDepth = 18)
-        for (d in 1..15) j.onDepth(d, 40, null, "d0d1", listOf("d0d1"))
-        j.onDepth(16, 40, null, "d0d1", listOf("d0d1"))
-        j.onDepth(17, 50, null, "d0d1", listOf("d0d1"))
-        ok("评分变化恰为10不算抖", j.onDepth(18, 50, null, "d0d1", listOf("d0d1")))
-
+        // 评分跳 13：超出稳定窗口，但仍在稳健窗口 ±40 内、首选没变 → d16 以 robust 收敛
         j = judge()
-        ok("正杀立即停", j.onDepth(3, null, 4, "e0e1", listOf("e0e1")) && j.settled && j.stopReason == "mate4")
+        for (d in 1..15) j.onDepth(d, 0, null, "c0c1", listOf("c0c1"))
+        ok("评分跳 13 超稳定窗口，d16 以 robust 收敛", j.onDepth(16, 13, null, "c0c1", listOf("c0c1")) && j.stopReason == "robust@d16")
 
+        // 评分跳 45：超出稳健窗口 ±40 → 重新累计，d18 才 stable
         j = judge()
-        j.onDepth(1, null, -2, "e0e1", listOf("e0e1"))
-        ok("负杀（我方被杀）不立即停", !j.settled)
+        for (d in 1..15) j.onDepth(d, 0, null, "d0d1", listOf("d0d1"))
+        ok("评分跳 45 超稳健窗口，d16 不停", !j.onDepth(16, 45, null, "d0d1", listOf("d0d1")) && !j.settled)
+        ok("跳变后 d17 连续 2 层收敛 stable@d17", j.onDepth(17, 45, null, "d0d1", listOf("d0d1")) && j.settled && j.stopReason == "stable@d17")
 
-        j = SmartSearch.Judge(maxDepth = 18)
-        for (d in 1..17) j.onDepth(d, if (d % 2 == 0) 20 else 0, null, if (d % 2 == 0) "m$d" else "n$d", emptyList())
-        ok("达到最大深度强制停", j.onDepth(18, 0, null, "n18", emptyList()) && j.settled && j.stopReason == "maxDepth")
-
+        // 首选不变、评分 0/20 交替：每层都超 ±12 稳定窗，但都在稳健锚点 ±40 内 → d16 robust
         j = judge()
-        j.onDepth(5, 0, null, "x", listOf("x"))
-        j.markWatchdog()
-        ok("看门狗标记未收敛原因", !j.settled && j.stopReason.startsWith("watchdog@d5"))
+        var altStop = false
+        for (d in 1..15) altStop = j.onDepth(d, if (d % 2 == 0) 20 else 0, null, "e0e1", listOf("e0e1")) || altStop
+        ok("d15 前交替抖动不早停", !altStop && !j.settled)
+        ok("d16 首选不变、评分 0/20 交替以 robust 收敛", j.onDepth(16, 20, null, "e0e1", listOf("e0e1")) && j.stopReason == "robust@d16")
 
-        j = SmartSearch.Judge(minDepth = 16)
-        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
-        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
-        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
-        ok("同一深度重复 info 不重复计三层", !j.settled)
-        j.onDepth(17, 10, null, "a0a1", listOf("a0a1"))
-        ok("逐层前进两层仍不早停", !j.settled)
-        ok("实质前进第三层才收敛", j.onDepth(18, 10, null, "a0a1", listOf("a0a1")) && j.settled)
-        ok("较浅的迟到 info 不回退深度", !j.onDepth(15, 10, null, "z0z1", listOf("z0z1")) && j.lastDepth == 18)
-
-        // 审查发现的反例：中间层出现「我方被绝杀」不是评分稳定，不能被 null 桥接漏掉。
-        j = SmartSearch.Judge(minDepth = 18)
-        for (d in 1..16) j.onDepth(d, 10, null, "k0k1", listOf("k0k1"))
-        ok("负杀出现记为跳变", !j.onDepth(17, null, -3, "k0k1", listOf("k0k1")) && !j.settled)
-        ok("负杀转回评分重新计时", !j.onDepth(18, 50, null, "k0k1", listOf("k0k1")))
-        ok("转回评分第2层不早停", !j.onDepth(19, 50, null, "k0k1", listOf("k0k1")))
-        ok("转回评分连续3层才停", j.onDepth(20, 50, null, "k0k1", listOf("k0k1")) && j.settled)
-
-        // 第二档早停：首选不动，静态分在正常中局噪声里来回 ±20，不该把已到 minDepth 的
-        // 稳定首选打回重计再拖到 9 秒看门狗。仍然只许 d18+ 提前收，且必须最近四层都在锚点 ±30。
-        j = SmartSearch.Judge(minDepth = 18)
-        for (d in 1..14) j.onDepth(d, 0, null, "p0p1", listOf("p0p1"))
-        for ((d, cp) in listOf(15 to 20, 16 to 0, 17 to 20, 18 to 0)) {
-            if (d < 18) ok("评分±20抖动 d$d 未到门槛", !j.onDepth(d, cp, null, "p0p1", listOf("p0p1")))
-            else ok("首选不变、评分±20抖动 d18 以 robust 收敛", j.onDepth(d, cp, null, "p0p1", listOf("p0p1")) && j.stopReason == "robust@d18")
-        }
-
-        j = SmartSearch.Judge(minDepth = 18)
-        val lateSwitch = listOf(1 to 0, 2 to 20, 3 to 0, 4 to 20, 5 to 0, 6 to 20, 7 to 0, 8 to 20,
-            9 to 0, 10 to 20, 11 to 0, 12 to 20, 13 to 0, 14 to 20, 15 to 0, 16 to 20)
-        for ((d, cp) in lateSwitch) j.onDepth(d, cp, null, "a0a1", listOf("a0a1"))
-        ok("d17 换首选，旧首选稳定时长清零", !j.onDepth(17, 20, null, "b0b1", listOf("b0b1")))
-        ok("换后 robust 第2层不等", !j.onDepth(18, 0, null, "b0b1", listOf("b0b1")))
-        ok("换后 robust 第3层不等", !j.onDepth(19, 20, null, "b0b1", listOf("b0b1")))
-        ok("换后 robust 连续4层才收敛", j.onDepth(20, 0, null, "b0b1", listOf("b0b1")) && j.stopReason == "robust@d20")
-
-        j = SmartSearch.Judge(minDepth = 18)
-        for (d in 1..15) j.onDepth(d, 0, null, "u0u1", listOf("u0u1"))
-        ok("评分跳出锚点±30", !j.onDepth(16, 35, null, "u0u1", listOf("u0u1")))
-        ok("回到锚点后 robust 从1重计", !j.onDepth(17, 0, null, "u0u1", listOf("u0u1")))
-        ok("越界后第2层仍不早停", !j.onDepth(18, 20, null, "u0u1", listOf("u0u1")))
-        ok("越界后第3层仍不早停", !j.onDepth(19, 0, null, "u0u1", listOf("u0u1")))
-        ok("回锚点最近四层都在带内才 robust", j.onDepth(20, 20, null, "u0u1", listOf("u0u1")) && j.stopReason == "robust@d20")
-
-        j = SmartSearch.Judge(minDepth = 18)
-        for ((d, cp) in listOf(1 to 0, 2 to 20, 3 to 0, 4 to 20, 5 to 0, 6 to 20, 7 to 0, 8 to 20,
-            9 to 0, 10 to 20, 11 to 0, 12 to 20, 13 to 0, 14 to 20, 15 to 0, 16 to 20, 17 to 0)) {
-            j.onDepth(d, cp, null, "v0v1", listOf("v0v1"))
-        }
-        ok("评分类型切到负杀不沿用评分 robust 计数", !j.onDepth(18, null, -2, "v0v1", listOf("v0v1")))
-        ok("负杀第2层不等", !j.onDepth(19, null, -2, "v0v1", listOf("v0v1")))
-        ok("负杀重新连续3层按第一档收敛，不借用旧评分层数", j.onDepth(20, null, -2, "v0v1", listOf("v0v1")) && j.stopReason == "stable@d20")
-
-        // 每相邻层只变10，但相对稳定窗口锚点已经漂了180分：不算收敛。
-        j = SmartSearch.Judge()
+        // 逐层各降 15 分的漂移（每层都超过 CP_EPS=12）：锚点每层被重设，稳定计数只到 1；
+        // 稳健窗口 40 也很快越界清零 → 不会误收敛，只能由 maxDepth 保险丝停下。
+        j = judge()
         var driftStopped = false
-        for (d in 1..25) driftStopped = j.onDepth(d, -(d - 1) * 10, null, "d0d1", listOf("d0d1")) || driftStopped
-        ok("逐层各变10的累计漂移不会误收敛", !driftStopped && !j.settled)
+        for (d in 1..31) driftStopped = j.onDepth(d, -(d - 1) * 15, null, "f0f1", listOf("f0f1")) || driftStopped
+        ok("逐层各降 15 分的累计漂移不会误收敛", !driftStopped && !j.settled)
+        ok("漂移到 maxDepth 才由保险丝停下", j.onDepth(32, -31 * 15, null, "f0f1", listOf("f0f1")) && j.stopReason == "maxDepth")
 
-        j = SmartSearch.Judge(minDepth = 18)
-        j.onDepth(17, null, -10, "q0q1", listOf("q0q1"))
-        j.onDepth(18, null, -9, "q0q1", listOf("q0q1"))
-        ok("负杀步数变化重置稳定窗口", !j.onDepth(19, null, -9, "q0q1", listOf("q0q1")) && !j.settled)
-        ok("负杀步数稳定3层且达最小深度才停", j.onDepth(20, null, -9, "q0q1", listOf("q0q1")) && j.settled)
+        // 换首选后稳健计数也清零
+        j = judge()
+        for (d in 1..15) j.onDepth(d, 20, null, "a0a1", listOf("a0a1"))
+        ok("d16 换首选，旧首选稳定时长清零", !j.onDepth(16, 20, null, "b0b1", listOf("b0b1")) && !j.settled)
+        ok("换后 d17 连续 2 层收敛 stable@d17", j.onDepth(17, 20, null, "b0b1", listOf("b0b1")) && j.stopReason == "stable@d17")
 
+        // 同一深度重复 info 不能重复投票
+        j = judge()
+        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
+        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
+        j.onDepth(16, 10, null, "a0a1", listOf("a0a1"))
+        ok("同一深度重复 info 不重复计层", !j.settled)
+        ok("逐层前进一层收敛 stable@d17", j.onDepth(17, 10, null, "a0a1", listOf("a0a1")) && j.settled && j.stopReason == "stable@d17")
+        ok("较浅的迟到 info 不回退深度", !j.onDepth(15, 10, null, "z0z1", listOf("z0z1")) && j.lastDepth == 17)
+
+        // ---- 正杀：必须被深度证明（depth >= 2N-1）并连续确认 ----
+        j = judge()
+        ok("d1 mate3 未证明不停", !j.onDepth(1, null, 3, "m0m1", listOf("m0m1")) && !j.settled && !j.lastMateProven)
+        ok("d2 mate3 未证明不停", !j.onDepth(2, null, 3, "m0m1", listOf("m0m1")) && !j.settled)
+        ok("d4 mate3 仍未证明（需 d5）", !j.onDepth(4, null, 3, "m0m1", listOf("m0m1")) && !j.settled && !j.lastMateProven)
+        ok("d5 mate3 首次证明，只算确认第 1 层", !j.onDepth(5, null, 3, "m0m1", listOf("m0m1")) && !j.settled && j.lastMateProven)
+        ok("d6 mate3 连续第 2 层确认才停 mate3@d6", j.onDepth(6, null, 3, "m0m1", listOf("m0m1")) && j.settled && j.stopReason == "mate3@d6")
+        ok("收敛后浅层 mate 不能覆盖已确认结论", !j.onDepth(7, null, 9, "m0m1", listOf("m0m1")) && j.stopReason == "mate3@d6")
+
+        // 0.3.82 真机日志复刻：杀15@d1 → 杀16@d13 → 杀9@d13，全部只是浅层估计，不应停
+        j = judge()
+        ok("日志复刻 杀15@d1 不停", !j.onDepth(1, null, 15, "f0e0", listOf("f0e0")) && !j.settled && !j.lastMateProven)
+        ok("日志复刻 杀16@d13 未证明（需 d31）不停", !j.onDepth(13, null, 16, "e0d0", listOf("e0d0")) && !j.settled && !j.lastMateProven)
+        ok("日志复刻 杀9@d13 未证明（需 d17）不停", !j.onDepth(14, null, 9, "e0d0", listOf("e0d0")) && !j.settled)
+        ok("杀9 到 d17 首次证明，确认第 1 层", !j.onDepth(17, null, 9, "e0d0", listOf("e0d0")) && !j.settled && j.lastMateProven)
+        ok("杀9 到 d18 确认第 2 层才停 mate9@d18", j.onDepth(18, null, 9, "e0d0", listOf("e0d0")) && j.settled && j.stopReason == "mate9@d18")
+
+        // mate 1：proofDepth=1，d1 首次证明，d2 确认
+        j = judge()
+        ok("mate1@d1 已证明但只第 1 层", !j.onDepth(1, null, 1, "g0g1", listOf("g0g1")) && !j.settled && j.lastMateProven)
+        ok("mate1@d2 确认第 2 层停 mate1@d2", j.onDepth(2, null, 1, "g0g1", listOf("g0g1")) && j.settled && j.stopReason == "mate1@d2")
+
+        // 已证明杀棋中途换首选：确认清零
+        j = judge()
+        j.onDepth(5, null, 3, "a0a1", listOf("a0a1"))
+        ok("已证明杀棋换首选后重新确认", !j.onDepth(6, null, 3, "b0b1", listOf("b0b1")) && !j.settled)
+        ok("换后 d7 第 2 层才停", j.onDepth(7, null, 3, "b0b1", listOf("b0b1")) && j.stopReason == "mate3@d7")
+
+        // 已证明杀棋后出现不同步数的未证明浅层杀：清零、不收敛
+        j = judge()
+        j.onDepth(5, null, 3, "a0a1", listOf("a0a1"))
+        ok("已证明 mate3 后出现未证明 mate8 清零", !j.onDepth(6, null, 8, "a0a1", listOf("a0a1")) && !j.settled)
+        ok("未证明 mate8 在 d7 仍不停（需 d15）", !j.onDepth(7, null, 8, "a0a1", listOf("a0a1")) && !j.settled)
+
+        // 负杀：未证明不收敛，证明后按稳定层数停
+        j = judge()
+        ok("d1 mate-3 未证明不停", !j.onDepth(1, null, -3, "e0e1", listOf("e0e1")) && !j.settled)
+        ok("d4 mate-3 未证明不停", !j.onDepth(4, null, -3, "e0e1", listOf("e0e1")) && !j.settled)
+        ok("d5 mate-3 证明，第 1 层", !j.onDepth(5, null, -3, "e0e1", listOf("e0e1")) && !j.settled)
+        ok("d15 mate-3 已稳定但仍受最低深度门槛约束", !j.onDepth(15, null, -3, "e0e1", listOf("e0e1")) && !j.settled)
+        ok("d16 mate-3 达最低深度后以 stable@d16 收尾", j.onDepth(16, null, -3, "e0e1", listOf("e0e1")) && j.settled && j.stopReason == "stable@d16")
+
+        // 评分 → 负杀 → 评分：类型切换必须重新计时
+        j = judge()
+        for (d in 1..15) j.onDepth(d, 10, null, "k0k1", listOf("k0k1"))
+        ok("d16 负杀出现记为类型切换", !j.onDepth(16, null, -2, "k0k1", listOf("k0k1")) && !j.settled)
+        ok("负杀转回评分重新计时", !j.onDepth(17, 50, null, "k0k1", listOf("k0k1")) && !j.settled)
+        ok("转回评分连续 2 层才停", j.onDepth(18, 50, null, "k0k1", listOf("k0k1")) && j.settled && j.stopReason == "stable@d18")
+
+        // 负杀步数变化重置窗口
         j = SmartSearch.Judge()
+        ok("d17 mate-10 未证明（需 d19）", !j.onDepth(17, null, -10, "q0q1", listOf("q0q1")) && !j.settled)
+        ok("d18 mate-9 已证明但步数变了，只第 1 层", !j.onDepth(18, null, -9, "q0q1", listOf("q0q1")) && !j.settled)
+        ok("d19 mate-9 第 2 层停", j.onDepth(19, null, -9, "q0q1", listOf("q0q1")) && j.settled)
+
+        // 没有评分的层不能冒充收敛
+        j = judge()
         for (d in 1..18) j.onDepth(d, null, null, "r0r1", listOf("r0r1"))
         ok("没有评分的层不能靠重复第一名冒充收敛", !j.settled)
         j.onDepth(19, 15, null, "r0r1", listOf("r0r1"))
         j.onDepth(20, null, null, "r0r1", listOf("r0r1"))
         ok("评分->缺失->评分清除旧锚点重新累计", !j.onDepth(21, 15, null, "r0r1", listOf("r0r1")) && !j.settled)
-        ok("重新累计第2层仍不早停", !j.onDepth(22, 15, null, "r0r1", listOf("r0r1")) && !j.settled)
-        ok("重新累计满3层才停", j.onDepth(23, 15, null, "r0r1", listOf("r0r1")) && j.settled)
+        ok("重新累计第 2 层才停", j.onDepth(22, 15, null, "r0r1", listOf("r0r1")) && j.settled && j.stopReason == "stable@d22")
 
-        // 2026-12-25 棋力事故回归锁：0.3.75 把默认最低深度降到 15、0.3.76 又允许 d8 早收，
-        // 真机整局 121 次出招中 63 次停在 d8、仅 1 次到 d18，用户明确反馈「一直对面优势」。
-        // 收敛默认值必须锁在 0.3.74 获胜版的 d18／连续三稳定／四稳健／九秒保险丝。
-        ok(
-            "默认门槛锁定获胜基线 d18、稳定3层±10、稳健4层±30、9秒保险丝",
-            SmartSearch.MIN_DEPTH == 18 && SmartSearch.STABLE_LAYERS == 3 &&
-                SmartSearch.CP_EPS == 10 && SmartSearch.ROBUST_LAYERS == 4 &&
-                SmartSearch.ROBUST_CP == 30 && SmartSearch.WATCHDOG_MS == 9000L
-        )
+        // 最大深度保险丝
+        j = SmartSearch.Judge(maxDepth = 18)
+        for (d in 1..17) j.onDepth(d, if (d % 2 == 0) 20 else 0, null, if (d % 2 == 0) "m$d" else "n$d", emptyList())
+        ok("达到最大深度强制停 maxDepth", j.onDepth(18, 0, null, "n18", emptyList()) && j.settled && j.stopReason == "maxDepth")
+
+        j = SmartSearch.Judge(maxDepth = 18)
+        var noScoreStop = false
+        for (d in 1..17) noScoreStop = j.onDepth(d, null, null, "r0r1", listOf("r0r1")) || noScoreStop
+        ok("无评分也能由 maxDepth 保险丝收尾", !noScoreStop && j.onDepth(18, null, null, "r0r1", listOf("r0r1")) && j.stopReason == "maxDepth")
+
+        // 看门狗
+        j = judge()
+        j.onDepth(5, 0, null, "x", listOf("x"))
+        j.markWatchdog()
+        ok("看门狗标记未收敛原因", !j.settled && j.stopReason == "watchdog@d5")
+
         println("SmartSearchCheck ${n - bad}/$n")
         if (bad != 0) throw AssertionError("$bad failed")
     }

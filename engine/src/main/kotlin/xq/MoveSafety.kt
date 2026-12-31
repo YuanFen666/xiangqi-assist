@@ -45,7 +45,13 @@ object MoveSafety {
         if (source != "Pikafish" && source != "预判命中" && source != "局面缓存") return false
         if (!info.settled || info.bestMove.length < 4) return false
         // 正杀已经证明有强制结果，哪怕中途要弃子也允许；负杀/无评分绝不拿子力去赌。
-        if (info.mateIn != null) return info.mateIn > 0
+        // 0.3.83：只有 depth >= 2N-1 的 mate 才算证明（浅层 mate 多是置换表取回的估计，
+        // 不能拿来给弃子背书）。未证明的 mate 落到下面的评分判据，没有评分就不信任。
+        if (info.mateIn != null) {
+            if (info.mateIn > 0 && MateSteps.proven(info.mateIn, info.depth)) return true
+            if (info.mateIn < 0) return false
+            // 未证明的正杀不替弃子背书，但也不能遮住已经收敛的大优评分：落到下面的评分判据。
+        }
         val cp = info.scoreCp ?: return false
         return info.depth >= SACRIFICE_TRUST_DEPTH && cp >= SACRIFICE_TRUST_CP
     }

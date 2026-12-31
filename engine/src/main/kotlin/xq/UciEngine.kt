@@ -29,7 +29,7 @@ class UciEngine(
     data class Info(
         val bestMove: String,
         val scoreCp: Int?,
-        val mateIn: Int?,      // 正数=我方能几步杀，负数=对方能几步杀
+        val mateIn: Int?,      // UCI mate N：正数=我方能 N 步杀，负数=对方能 N 步杀；1 步 = 2N-1 ply，见 MateSteps
         val depth: Int,
         val pv: List<String>,  // ucci 着法串
         val elapsedMs: Long,

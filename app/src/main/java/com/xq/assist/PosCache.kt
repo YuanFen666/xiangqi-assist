@@ -101,6 +101,9 @@ object PosCache {
             t[5].split(' ').filter { it.length >= 4 },
             verified = true
         )
+        // 0.3.82 及以前会把浅层 mate（置换表取回的估计，如 d5 mate15）当收敛结果落盘。
+        // 0.3.83 起读盘时就丢掉这种条目：mate 必须被 depth >= 2|N|-1 证明（见 xq.MateSteps）。
+        if (e.mate != null && !xq.MateSteps.proven(e.mate, e.depth)) return false
         // 不用无条件覆盖：外部文件后读，里面混着 3260 条没有评分/主变的棋谱条目，
         // 盖掉引擎库同键的条目会让评分恒为「—」、预判拿不到 knownReply。详见 Entry.fromBook。
         synchronized(map) {
@@ -113,12 +116,17 @@ object PosCache {
     fun get(fen: String, minDepth: Int): Entry? {
         val k = key(fen)
         return synchronized(map) {
-            map[k]?.takeIf { it.verified && it.depth >= minDepth && !it.fromBook }
+            map[k]?.takeIf {
+                it.verified && it.depth >= minDepth && !it.fromBook &&
+                    (it.mate == null || xq.MateSteps.proven(it.mate, it.depth))
+            }
         }
     }
 
     fun put(fen: String, e: Entry) {
         if (e.ucci.length < 4 || e.depth <= 0 || !e.verified) return
+        // 未证明的浅层 mate 不写缓存：否则下一手从缓存拿回来又显示一个跳变的步数。
+        if (e.mate != null && !xq.MateSteps.proven(e.mate, e.depth)) return
         val k = key(fen)
         synchronized(map) {
             val old = map[k]

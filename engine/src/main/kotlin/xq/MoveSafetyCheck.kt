@@ -98,8 +98,16 @@ fun main() {
         evidence(cp = 400, depth = 20)), "cp400 d20")
     check("已收敛负杀不放行弃子", !MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
         evidence(cp = null, mate = -3, depth = 23)), "mate-3")
-    check("正杀不管深度评分放行", MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
-        evidence(cp = null, mate = 3, depth = 3)), "mate+3")
+    check("已证明正杀（d5 >= 2*3-1）放行", MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
+        evidence(cp = null, mate = 3, depth = 5)), "mate+3 d5")
+    check("浅层未证明正杀（d3 < 2*3-1）不拿来背书弃子", !MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
+        evidence(cp = null, mate = 3, depth = 3)), "mate+3 d3 未证明")
+    check("浅层未证明正杀但有 d20 收敛大优评分时按评分放行", MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
+        evidence(cp = 450, mate = 15, depth = 20)), "mate+15 d20 cp450")
+    check("浅层未证明正杀且评分不足不放行", !MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
+        evidence(cp = 100, mate = 15, depth = 20)), "mate+15 d20 cp100")
+    check("负杀绝不拿子力去赌（即使大优评分也不背书弃子）", !MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING",
+        evidence(cp = 900, mate = -3, depth = 20)), "mate-3 d20 cp900")
     check("没有引擎证据不放行", !MoveSafety.trustsEngineSacrifice("Pikafish", "HANGING", null), "null")
     // 真机原盘：Pikafish 选择弃车，静态账面报 HANGING；但深搜确认仍是黑方大优。
     // 离线裁判同权重 d23：评 +465，首选 g2h2。此时绝不能由子力账改走 g2e2。

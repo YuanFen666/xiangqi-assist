@@ -132,6 +132,26 @@ object EvalText {
     }
 
     /**
+     * 引擎原始结论（**走子方视角**的 scoreCp / mateIn，见 [MateSteps]）→ 浮窗/时间线那一行文案。
+     * sgn：走子方是红方 +1，黑方 -1。返回 null 表示引擎没给任何分数（调用方显示「无评分」）。
+     *
+     * 0.3.83 杀棋步数显示的唯一规则：**只有 depth >= 2|N|-1 的 mate 才显示「N步杀」**。
+     * 浅层 mate N 多是置换表里取回的旧结论（0.3.82 真机：杀15@d1、杀9@d13、杀8@d10、杀4@d9…，
+     * 随 TT 命中来回跳），一律不报步数，只按胜势分显示「红优473分/黑优473分」；
+     * 证明过的杀照旧「黑优9999分·N步杀」。UCI mate N 是走子方 N 步杀 = 2N-1 ply，
+     * 双方向各走一着后同一个杀显示 N-1（见 [MateSteps.afterFullMove]）。
+     */
+    fun enginePanelLine(scoreCp: Int?, mateIn: Int?, depth: Int, sgn: Int, src: String): String? {
+        val provenMate = mateIn?.takeIf { MateSteps.proven(it, depth) }
+        return when {
+            provenMate != null -> panelLine(0, provenMate * sgn, depth, src)
+            scoreCp != null -> panelLine(scoreCp * sgn, null, depth, src)
+            mateIn != null -> panelLine(9999 * sgn * (if (mateIn > 0) 1 else -1), null, depth, src)
+            else -> null
+        }
+    }
+
+    /**
      * 浮窗那一行评分：用户 2026-12-19 要求跟 JJ 一样直接说「红优多少分 / 黑优多少分」，
      * 不再把胜率、定性词、约多几兵全塞在标题行里。深度和来源跟在后面，太长时先截尾巴。
      *

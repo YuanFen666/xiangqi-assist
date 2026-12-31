@@ -43,9 +43,16 @@ class UciFakeEngine {
                         Emit("1", 1, "cp 20", "a0a1 c0c1");
                         break;
                     }
-                    if (scenario == "MATE" && d >= 3) {
-                        Emit(d.ToString(), 1, "mate 3", "d0d1 e0f0");
+                    if (scenario == "SHALLOWMATE") {
+                        // 置换表取回式的浅层杀棋：d1 就报 mate 15（证明它至少要 d29），然后沉默。
+                        Emit("1", 1, "mate 15", "a0a1 c0c1");
                         break;
+                    }
+                    if (scenario == "MATE" && d >= 3) {
+                        // mate 3 至少要 d5 才证明；d3/d4 未证明，d5 确认第 1 层，d6 确认第 2 层才该停。
+                        Emit(d.ToString(), 1, "mate 3", "d0d1 e0f0");
+                        if (d >= 6) break;
+                        continue;
                     }
                     // 与真实 MultiPV 一样，同一层先第一主变、后第二主变；若引擎仍处于
                     // MultiPV=2，旧解析会把后写的第二名覆盖到 buckets[depth]。

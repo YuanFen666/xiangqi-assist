@@ -84,7 +84,8 @@ object Scorer {
                         list.forEachIndexed { i, inf ->
                             val m = runCatching { xq.Notation.parseUcci(pos, inf.bestMove) }.getOrNull() ?: 0
                             if (m == 0) return@forEachIndexed
-                            val mateRed = inf.mateIn?.let { it * sign }
+                            // 0.3.83：只有 depth >= 2|N|-1 的 mate 才报步数；浅层 mate 不显示步数
+                            val mateRed = xq.MateSteps.provenMate(inf.mateIn, inf.depth)?.let { it * sign }
                             // 统一评分口径：杀棋 ±9999，普通评分夹在 ±9999；原始 MATE-ply 只留给搜索引擎内部。
                             val red = xq.EvalText.normalizeScore((inf.scoreCp ?: 0) * sign, mateRed)
                             if (i == 0) { bestRed = red; bestMate = mateRed; bestDepth = inf.depth }

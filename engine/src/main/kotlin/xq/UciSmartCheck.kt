@@ -26,7 +26,7 @@ object UciSmartCheck {
             ok("预置 MultiPV2 成功", preset.size == 2)
             val normal = e.searchSmart("NORMAL", maxDepth = 32, watchdogMs = 3000)
             ok("正式搜索不受 MultiPV2 残留污染（返回第一名）", normal?.bestMove == "a0a1")
-            ok("正常稳定收敛", normal?.settled == true && normal?.depth == 18 && normal?.stopReason == "stable@d18")
+            ok("正常稳定收敛", normal?.settled == true && normal?.depth == 16 && normal?.stopReason == "stable@d16")
             ok("返回值与 Judge 首选一致", normal?.pv?.firstOrNull() == "a0a1" && normal.scoreCp == 20)
 
             // stop 后半层改了首选：必须尊重 UciEngine 输出的 bestmove，并撤销 settled。
@@ -43,11 +43,22 @@ object UciSmartCheck {
             ok("看门狗在安静引擎上按时触发", took in 350..2500)
             ok("看门狗结果未收敛且不丢最终 bestmove", silent?.bestMove == "a0a1" && silent?.settled == false && silent?.stopReason?.startsWith("watchdog@") == true)
 
-            // 正杀可以不看最低深度，但仍由权威 bestmove 收尾。
+            // 正杀：d3/d4 的 mate3 未证明（需 2*3-1=5 层）不能停；d5 首次证明、d6 连续第 2 层确认才停。
             val tMate = System.currentTimeMillis()
             val mate = e.searchSmart("MATE", maxDepth = 32, watchdogMs = 3000)
-            ok("正杀立即收敛且不等看门狗", mate?.settled == true && mate?.stopReason == "mate3" && System.currentTimeMillis() - tMate < 1500)
+            ok("未证明的 mate3@d3/d4 不停，d6 确认后收敛 mate3@d6",
+                mate?.settled == true && mate?.stopReason == "mate3@d6" && mate?.depth == 6 && mate?.mateIn == 3 &&
+                    System.currentTimeMillis() - tMate < 1500)
             ok("杀棋返回引擎实际 bestmove", mate?.bestMove == "d0d1")
+
+            // 0.3.82 真机根因：d1 就报 mate15（8ms 那种浅层估计）绝不能当收敛，只能等看门狗收尾且不标 settled。
+            val tShallow = System.currentTimeMillis()
+            val shallow = e.searchSmart("SHALLOWMATE", maxDepth = 32, watchdogMs = 450)
+            val shallowMs = System.currentTimeMillis() - tShallow
+            println("SHALLOWMATE elapsed=${shallowMs}ms info=${shallow?.bestMove} ${shallow?.stopReason} mate=${shallow?.mateIn} d=${shallow?.depth}")
+            ok("浅层 mate15@d1 不当证明、不收敛", shallow?.settled == false && shallow?.stopReason?.startsWith("watchdog@") == true)
+            ok("浅层杀结果保留引擎原始 mate/depth 供上层过滤", shallow?.mateIn == 15 && shallow?.depth == 1)
+            ok("浅层杀由看门狗按时收尾", shallowMs in 350..2500)
         } finally {
             e.quit()
         }

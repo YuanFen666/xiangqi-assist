@@ -293,7 +293,8 @@ class GameController {
                     val top = list.mapNotNull { i ->
                         val m = runCatching { Notation.parseUcci(snapshot, i.bestMove) }.getOrNull() ?: 0
                         if (m == 0) return@mapNotNull null
-                        val mateRed = i.mateIn?.let { it * sign }
+                        // 0.3.83：只有被搜索深度证明的 mate 才报步数
+                        val mateRed = xq.MateSteps.provenMate(i.mateIn, i.depth)?.let { it * sign }
                         // 评分统一口径：杀棋 ±9999（绝杀最高），普通评分夹在 ±9999。
                         val red = xq.EvalText.normalizeScore((i.scoreCp ?: 0) * sign, mateRed)
                         TopMove(
@@ -357,7 +358,7 @@ class GameController {
                 val pk = pik
                 if (byPik != null && pk != null) {
                     val sgn = if (snapshotSide == xq.Pc.RED) 1 else -1
-                    val mateRed = pk.mateIn?.let { it * sgn }
+                    val mateRed = xq.MateSteps.provenMate(pk.mateIn, pk.depth)?.let { it * sgn }
                     EnginePick(
                         hint = byPik,
                         redCp = xq.EvalText.normalizeScore((pk.scoreCp ?: 0) * sgn, mateRed),

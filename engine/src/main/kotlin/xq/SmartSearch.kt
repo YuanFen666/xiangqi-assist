@@ -2,32 +2,45 @@ package xq
 
 /**
  * 按「搜索质量收敛」决定何时停下，替代固定秒数/固定深度档位。
- * 连续 stableLayers 层首选不变、评分没有离开稳定窗口即收敛；正杀立即停。
- * 最低深度取旧默认档的目标 18，避免用比原默认更浅的搜索冒充「已经算完」。
+ * 连续 stableLayers 层首选不变、评分没有离开稳定窗口即收敛；
+ * 正杀必须被搜索证明（见 [MateSteps]）并连续确认才停。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
+ *
+ * ## 0.3.83 参数（用户明确允许「牺牲一点着手质量」换时间）
+ * 旧值 18 / 3 层 / ±10 / 稳健 4 层 ±30 / 看门狗 9000ms 是 0.3.77 定的，真机一整局
+ * 引擎自报中位 559ms、用户感知常等数秒。0.3.83 改为 16 / 2 层 / ±12 / 稳健 3 层 ±40 / 6000ms：
+ * 仍比被用户反馈「棋质受损」的 0.3.75（15 / 2 / ±12 / 3 / ±40 / 5000ms）深一层、看门狗多 1 秒，
+ * 且保留了 0.3.75 没有的稳健档、杀棋证明与缓存质量闸门。真机对比数据见 docs/HANDOVER.md §4.45。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 18
-    const val STABLE_LAYERS = 3
-    const val CP_EPS = 10
+    const val MIN_DEPTH = 16
+    const val STABLE_LAYERS = 2
+    const val CP_EPS = 12
     /**
-     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 10 分内。
+     * 第二档早停只认「首选本身稳定」，不再要求静态评分每层都锁在 cpEps 内。
      * 2026-12-25 真机复盘：大量已经连续多层首选相同的局面，只因中局评分正常抖动
-     * （例如 +43 → +31 → +38）就被打回重计，硬耗到 9 秒看门狗；其中多手看门狗结果
-     * 反而不收敛、无法写入可信缓存。首选连续四层不变、评分锚点漂移不超过 30 分，
-     * 且已到旧默认目标 d18，才允许以 robust@dN 收敛。出现无评分、换首选、杀棋类型切换
-     * 或超过 30 分的跳变时重新计数，不能靠低分噪声蒙混过关。
+     * （例如 +43 → +31 → +38）就被打回重计，硬耗到看门狗；其中多手看门狗结果
+     * 反而不收敛、无法写入可信缓存。首选连续多层不变、评分锚点漂移不超过 robustCp，
+     * 且已到 minDepth，才允许以 robust@dN 收敛。出现无评分、换首选、杀棋类型切换
+     * 或超过 robustCp 的跳变时重新计数，不能靠低分噪声蒙混过关。
      */
-    const val ROBUST_LAYERS = 4
-    const val ROBUST_CP = 30
+    const val ROBUST_LAYERS = 3
+    const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 9000L
+    const val WATCHDOG_MS = 6000L
+
+    /**
+     * 已证明的杀棋还要连续多少个深度层一致才停。
+     * 引擎的 depth 会跳层（d3 → d5），所以按「层」计而不是按 ply 差计。
+     */
+    const val MATE_CONFIRM_LAYERS = 2
 
     class Judge(
         private val minDepth: Int = MIN_DEPTH,
         private val stableLayers: Int = STABLE_LAYERS,
         private val cpEps: Int = CP_EPS,
-        private val maxDepth: Int = MAX_DEPTH
+        private val maxDepth: Int = MAX_DEPTH,
+        private val mateConfirmLayers: Int = MATE_CONFIRM_LAYERS
     ) {
         var bestMove: String = ""
             private set
@@ -41,6 +54,9 @@ object SmartSearch {
             private set
         var lastMate: Int? = null
             private set
+        /** 最近一层报的 mate 是否已被该层深度证明（见 [MateSteps.proven]） */
+        var lastMateProven: Boolean = false
+            private set
         var lastPv: List<String> = emptyList()
             private set
 
@@ -52,6 +68,18 @@ object SmartSearch {
         private var robustCount = 0
         private var robustCp: Int? = null
         private var robustMate: Int? = null
+        /** 已证明的正杀连续一致层数 */
+        private var mateCount = 0
+
+        /** 深度保险丝：到 maxDepth 就停，但不会把未证明的杀棋标成「证明过」 */
+        private fun fuse(depth: Int): Boolean {
+            if (depth >= maxDepth) {
+                stopReason = "maxDepth"
+                settled = true
+                return true
+            }
+            return false
+        }
 
         /** 喂进一层的结果，返回 true 表示这一层之后该 stop 了 */
         fun onDepth(depth: Int, cp: Int?, mate: Int?, move: String, pv: List<String>): Boolean {
@@ -62,6 +90,7 @@ object SmartSearch {
             lastCp = cp
             lastMate = mate
             lastPv = pv
+            lastMateProven = MateSteps.proven(mate, depth)
 
             val moveChanged = move != bestMove
             if (moveChanged) {
@@ -72,59 +101,73 @@ object SmartSearch {
                 robustCount = 0
                 robustCp = null
                 robustMate = null
+                mateCount = 0
             }
 
-            // 正杀是已经证明的终点，和评分类型/深度无关，可以立即停。
+            // 正杀：UCI mate N = 走子方 N 步杀 = 2N-1 ply。0.3.82 及以前「任何 mate>0 立即停」
+            // 是真机 杀15(d1,8ms) → 杀16(d13) → 杀9 → 杀8 → 杀1 跳变的根因：那些全是
+            // 置换表里取回的浅层估计，不是证明。现在只有 depth >= 2N-1 才算证明，
+            // 并且要连续 mateConfirmLayers 个深度层一致（首选不变、mate 值不变）才停。
             if (mate != null && mate > 0) {
-                stableCount++
-                stopReason = "mate$mate"
-                settled = true
-                return true
-            }
-
-            // cp、负杀、无评分是三种不同的结论。任何一种类型切换都从这一层重新建立
-            // 锚点；特别是 cp → 被绝杀 → cp 不能因为中间 cp 为 null 就漏掉跳变。
-            var scoreChanged = false
-            if (cp != null) {
-                val a = anchorCp
-                if (a == null || anchorMate != null || kotlin.math.abs(cp - a) > cpEps) {
-                    scoreChanged = true
-                    anchorCp = cp
-                    anchorMate = null
-                }
-            } else if (mate != null && mate < 0) {
-                val a = anchorMate
-                if (a == null || anchorCp != null || mate != a) {
-                    scoreChanged = true
-                    anchorMate = mate
-                    anchorCp = null
-                }
-            } else {
-                scoreChanged = true
+                val sameMate = anchorMate == mate
+                anchorMate = mate
                 anchorCp = null
-                anchorMate = null
-            }
-            if (scoreChanged && !moveChanged) {
-                stableCount = 0
-            }
-            if (cp == null && mate == null) {
-                // 没有评分就没有「稳定」可言；只有达到深度保险丝才能结束。
                 stableCount = 0
                 robustCount = 0
                 robustCp = null
                 robustMate = null
-                if (depth >= maxDepth) {
-                    stopReason = "maxDepth"
+                if (!lastMateProven) {
+                    mateCount = 0
+                    return fuse(depth)
+                }
+                mateCount = if (sameMate) mateCount + 1 else 1
+                if (mateCount >= mateConfirmLayers) {
+                    stopReason = "mate$mate@d$depth"
                     settled = true
                     return true
                 }
-                return false
+                return fuse(depth)
+            }
+
+            // 负杀（我方被杀）也按同一套语义：浅层负杀同样只是 TT 估计，不累计、不收敛。
+            if (mate != null && mate < 0) {
+                val a = anchorMate
+                if (a == null || anchorCp != null || mate != a) {
+                    anchorMate = mate
+                    anchorCp = null
+                    if (!moveChanged) stableCount = 0
+                }
+                if (!lastMateProven) {
+                    stableCount = 0
+                    robustCount = 0
+                    robustCp = null
+                    robustMate = null
+                    return fuse(depth)
+                }
+            } else if (cp != null) {
+                // cp、负杀、无评分是三种不同的结论。任何一种类型切换都从这一层重新建立
+                // 锚点；特别是 cp → 被绝杀 → cp 不能因为中间 cp 为 null 就漏掉跳变。
+                val a = anchorCp
+                if (a == null || anchorMate != null || kotlin.math.abs(cp - a) > cpEps) {
+                    anchorCp = cp
+                    anchorMate = null
+                    if (!moveChanged) stableCount = 0
+                }
+            } else {
+                // 没有评分就没有「稳定」可言；只有达到深度保险丝才能结束。
+                anchorCp = null
+                anchorMate = null
+                stableCount = 0
+                robustCount = 0
+                robustCp = null
+                robustMate = null
+                return fuse(depth)
             }
 
             stableCount++
             // 第二档：同首选、同评分类型，评分必须停留在「首选首次出现时」的锚点 ±ROBUST_CP。
             // 越界只清零、不挪锚点：否则 +0,-10,-20… 每 30 分换个锚点会重新累计，慢漂移会被
-            // 误当成稳定。评分回到窗口内才重新累计。d18 前绝不因它提前停，不用浅层换速度。
+            // 误当成稳定。评分回到窗口内才重新累计。minDepth 前绝不因它提前停。
             if (cp != null) {
                 val a = robustCp
                 if (a == null || robustMate != null) {
@@ -148,11 +191,7 @@ object SmartSearch {
                     robustCount++
                 }
             }
-            if (depth >= maxDepth) {
-                stopReason = "maxDepth"
-                settled = true
-                return true
-            }
+            if (fuse(depth)) return true
             if (depth >= minDepth && stableCount >= stableLayers) {
                 stopReason = "stable@d$depth"
                 settled = true

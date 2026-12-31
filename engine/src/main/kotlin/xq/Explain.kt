@@ -20,7 +20,9 @@ object Explain {
 
     /** 分数转人话。UCI 的分数是「轮走方视角」，轮走方就是我们 */
     fun scoreText(info: UciEngine.Info): String {
-        val mate = info.mateIn
+        // 0.3.83：只有被 depth >= 2|N|-1 证明的 mate 才说「N 步内绝杀」；浅层 mate 是置换表取回的
+        // 估计，按普通评分说，不报步数。
+        val mate = MateSteps.provenMate(info.mateIn, info.depth)
         if (mate != null && mate != 0) {
             return when {
                 // 评分封顶 9999：有杀就是最高分，同时保留「几步杀」的信息。
@@ -63,13 +65,13 @@ object Explain {
         val m = findMove(pos, info.bestMove)
         if (m == 0) return null
         val redToMove = pos.side == Pc.RED
-        val mateRed = info.mateIn?.let { if (redToMove) it else -it }
+        val mateRed = MateSteps.provenMate(info.mateIn, info.depth)?.let { if (redToMove) it else -it }
         val cpRed = EvalText.normalizeScore(info.scoreCp?.let { if (redToMove) it else -it } ?: 0, mateRed)
         val pvCn = pvChinese(fen, info.pv)
         val reasons = ArrayList<String>(4)
         reasons.add(scoreText(info))
         if (pvCn.size > 1) {
-            reasons.add("主变：" + pvCn.joinToString(" → ") + if ((info.mateIn ?: 0) > 0) "（绝杀）" else "")
+            reasons.add("主变：" + pvCn.joinToString(" → ") + if ((MateSteps.provenMate(info.mateIn, info.depth) ?: 0) > 0) "（绝杀）" else "")
         }
         reasons.add(Threat.headline(Threat.analyze(pos, 3)))
         return Reason.Hint(
@@ -105,7 +107,7 @@ object Explain {
         val pvCn = pvChinese(fen, info.pv)
         if (pvCn.size > 1) {
             sb.append("主变：").append(pvCn.joinToString(" → "))
-            if (info.mateIn != null && info.mateIn > 0) sb.append("（绝杀）")
+            if ((MateSteps.provenMate(info.mateIn, info.depth) ?: 0) > 0) sb.append("（绝杀）")
             sb.append("\n")
         }
 
@@ -113,7 +115,7 @@ object Explain {
         sb.append("对手：").append(Threat.headline(threats)).append("\n")
 
         // 一句话结论：优先讲清「该不该抢攻 / 要不要防守」
-        val mate = info.mateIn
+        val mate = MateSteps.provenMate(info.mateIn, info.depth)
         when {
             mate != null && mate > 0 -> sb.append("结论：这是杀棋，先走上去，别犹豫。")
             mate != null && mate < 0 -> sb.append("结论：局面已经危险，先找最顽强的防守。")

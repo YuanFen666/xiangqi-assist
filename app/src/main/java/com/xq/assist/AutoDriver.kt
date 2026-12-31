@@ -1420,8 +1420,13 @@ private fun syncManualBase(fen: String) {
                                 evidence = info
                                 // 评分/主变必须落盘：只看「走了什么」没法判断这手是引擎自己选的、
                                 // 还是识别把盘面读歪了（引擎以为领先结果被吃子，就是盘面错）。
+                                // UCI mate N 是走子方 N 步杀 = 2N-1 ply；只有搜到 2N-1 层才算证明。
+                                // 0.3.82 真机「杀15 d1 用时8ms」是置换表取回的浅层估计，日志里必须标出来，
+                                // 免得以后又把未证明的杀棋当成已算完。
+                                val mateOk = xq.MateSteps.proven(info.mateIn, info.depth)
                                 val sc = when {
-                                    info.mateIn != null -> "杀${info.mateIn}"
+                                    info.mateIn != null && mateOk -> "杀${info.mateIn}@d${info.depth}"
+                                    info.mateIn != null -> "杀未证明${info.mateIn}@d${info.depth}"
                                     info.scoreCp != null -> "评${info.scoreCp}"
                                     else -> "评?"
                                 }
@@ -1434,11 +1439,9 @@ private fun syncManualBase(fen: String) {
                                 // 所以 info 里的分数/杀棋要乘上「我方是不是红方」换成红方视角。
                                 // 这一步零额外开销：分数是引擎本来就算出来的。
                                 val sgn = if (mine == Pc.RED) 1 else -1
-                                if (info.scoreCp == null && info.mateIn == null) {
-                                    EvalBus.putUnknown(tag)
-                                } else {
-                                    EvalBus.put((info.scoreCp ?: 0) * sgn, info.mateIn?.let { it * sgn }, info.depth, tag)
-                                }
+                                // 未证明的浅层 mate 不进 EvalBus.mateRed（浮窗/时间线不显示步数），
+                                // 只按胜势分显示；证明过的杀才写「9999分·N步杀」。统一走 putEngine。
+                                EvalBus.putEngine(info.scoreCp, info.mateIn, info.depth, sgn, tag)
                                 val audited = auditReusedChoice(ctx, fen, reviewMs, wantDepth, pos, mine, mv, tag)
                                 if (audited != mv) {
                                     mv = audited
@@ -1510,7 +1513,7 @@ private fun syncManualBase(fen: String) {
                             LogFile.w(
                                 TAG,
                                 "安全审查不拦引擎战术着法 ${Notation.ucci(mv)}（来源=$src）${verdict.code}：${verdict.reason}" +
-                                    "；已收敛的专业深搜给出${if (evidence?.mateIn != null) "正杀证明" else "明显优势评分"}，保留首选"
+                                    "；已收敛的专业深搜给出${if (evidence != null && xq.MateSteps.proven(evidence.mateIn, evidence.depth)) "正杀证明" else "明显优势评分"}，保留首选"
                             )
                         } else {
                             LogFile.w(
@@ -1563,11 +1566,7 @@ private fun syncManualBase(fen: String) {
                                         chosenSrc = src + "·安全审查改选"
                                         chosenPv = ai.pv
                                         val sgn = if (mine == Pc.RED) 1 else -1
-                                        if (ai.scoreCp != null || ai.mateIn != null) {
-                                            EvalBus.put((ai.scoreCp ?: 0) * sgn, ai.mateIn?.let { it * sgn }, ai.depth, "安全审查改选")
-                                        } else {
-                                            EvalBus.putUnknown("安全审查改选")
-                                        }
+                                        EvalBus.putEngine(ai.scoreCp, ai.mateIn, ai.depth, sgn, "安全审查改选")
                                         break
                                     }
                                 }

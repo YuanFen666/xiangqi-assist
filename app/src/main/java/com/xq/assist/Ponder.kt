@@ -34,6 +34,13 @@ object Ponder {
     private var cands: List<String> = emptyList()
     private var candMoves: List<String> = emptyList()
     private val results = HashMap<String, UciEngine.Info>()
+    /**
+     * 这一代里已经搜完（无论收敛与否）的候选局面键。
+     * 0.3.83：对手走了候选、hit() 打断了那个实例，但如果它当时还没收敛，worker 不会发布结果，
+     * 旧代码的 await() 就会一直等到 thinkMs+1200 超时（白等 1~3 秒）才回去正式搜。
+     * 有了这个集合，await 一看「这个候选已经结束且没有可发布结果」就立刻返回 null 让正式搜索接手。
+     */
+    private val done = HashSet<String>()
 
     val isRunning: Boolean get() = running
 
@@ -57,7 +64,7 @@ object Ponder {
         val myGen = gen
         val app = ctx.applicationContext
         ctxRef = app
-        synchronized(lock) { results.clear(); cands = emptyList(); candMoves = emptyList() }
+        synchronized(lock) { results.clear(); cands = emptyList(); candMoves = emptyList(); done.clear() }
         aborted = false
         running = true
         Thread {
@@ -103,18 +110,26 @@ object Ponder {
                                 maxDepth = maxDepth,
                                 watchdogMs = watchdogMs
                             ) { !aborted && gen == myGen }
-                            if (info == null || info.bestMove.length < 4) return@Thread
+                            // 引擎没给出可用着法（被中止且没等到 bestmove 等）：也要标记这个候选已结束，
+                            // 否则 await 会一直等到超时。
+                            if (info == null || info.bestMove.length < 4) {
+                                synchronized(lock) { if (gen == myGen) done.add(PosCache.key(f)) }
+                                return@Thread
+                            }
                             var publish = false
                             synchronized(lock) {
                                 // 被对手真实走子打断、或代数已换的预判只是残局，不能冒充已收敛；
                                 // 只有同代、未被中止且确实 settled 的结果才同时给主流程和持久缓存。
-                                if (!aborted && gen == myGen && info.settled) {
-                                    results[PosCache.key(f)] = info
-                                    PosCache.put(
-                                        f,
-                                        PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv, verified = true)
-                                    )
-                                    publish = true
+                                if (gen == myGen) {
+                                    done.add(PosCache.key(f))
+                                    if (!aborted && info.settled) {
+                                        results[PosCache.key(f)] = info
+                                        PosCache.put(
+                                            f,
+                                            PosCache.Entry(info.bestMove, info.depth, info.scoreCp, info.mateIn, info.pv, verified = true)
+                                        )
+                                        publish = true
+                                    }
                                 }
                             }
                             LogFile.w(
@@ -175,7 +190,11 @@ object Ponder {
         val k = PosCache.key(fen)
         val end = System.currentTimeMillis() + ms
         while (true) {
-            synchronized(lock) { results[k]?.let { return it } }
+            synchronized(lock) {
+                results[k]?.let { return it }
+                // 这个候选已经搜完但没发布（被打断/未收敛）→ 没有可等的了，立刻交还正式搜索
+                if (k in done) return null
+            }
             if (!running || System.currentTimeMillis() >= end) break
             try { Thread.sleep(30) } catch (_: Exception) { }
         }
@@ -186,7 +205,7 @@ object Ponder {
         val was = running
         gen++
         aborted = true
-        synchronized(lock) { results.clear(); cands = emptyList() }
+        synchronized(lock) { results.clear(); cands = emptyList(); done.clear() }
         running = false
         if (was) {
             try { PikafishHost.abortPonder() } catch (_: Throwable) { }

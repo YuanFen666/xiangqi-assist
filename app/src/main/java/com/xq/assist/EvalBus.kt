@@ -67,6 +67,28 @@ object EvalBus {
         listener?.invoke(text, norm, mateRed)
     }
 
+    /**
+     * 把引擎（走子方视角）的 score/mate 写进总线，sgn = 走子方是不是红方（红 +1 / 黑 -1）。
+     *
+     * 0.3.83：mate 只有在 `depth >= 2|N|-1` 时才算被证明（见 xq.MateSteps）。未证明的杀棋
+     * 只按「胜势分」显示（红优/黑优473分），**不显示步数**——否则浅层置换表取回的 mate N
+     * 会让浮窗与时间线来回跳（0.3.82 真机：15→16→9→8→…→4→12→10→7）。证明过的杀照旧
+     * 显示「黑优9999分·N步杀」。这是显示层唯一入口，调用方不要自己再拼 mate 文案。
+     */
+    fun putEngine(scoreCp: Int?, mateIn: Int?, depth: Int, sgn: Int, src: String) {
+        // 文案与判据统一在 xq.EvalText.enginePanelLine（可在 JVM 上单测）；这里只负责写状态。
+        if (xq.EvalText.enginePanelLine(scoreCp, mateIn, depth, sgn, src) == null) {
+            putUnknown(src)
+            return
+        }
+        val provenMate = mateIn?.takeIf { xq.MateSteps.proven(it, depth) }
+        when {
+            provenMate != null -> put(0, provenMate * sgn, depth, src)
+            scoreCp != null -> put(scoreCp * sgn, null, depth, src)
+            else -> put(9999 * sgn * (if (mateIn!! > 0) 1 else -1), null, depth, src)
+        }
+    }
+
     /** 引擎只给了着法、没给分数（比如棋谱开局库里的老条目）：不能假装是均势 */
     fun putUnknown(src: String) {
         this.redCp = 0

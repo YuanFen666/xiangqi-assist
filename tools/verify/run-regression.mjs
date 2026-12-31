@@ -90,6 +90,7 @@ const checks = [
   ['重复/长将长捉规则', 'xq.RepetitionCheck'],
   ['连续将军复审规则（真搜/预判/缓存统一适用）', 'xq.CheckCadenceCheck'],
   ['质量收敛搜索状态机（不靠固定深度/时长的早停边界）', 'xq.SmartSearchCheck'],
+  ['杀棋步数语义与显示（UCI mate N=2N-1 ply、浅层不报步数）', 'xq.MateStepsCheck'],
   ['质量收敛搜索 UCI 跨层协议（假引擎走停/超时/杀棋）', 'xq.UciSmartCheck',
     [path.join(root, 'tools', 'checks', 'UciFakeEngine.exe')]],
   ['官方评分口径', 'OfficialScoreCheck'],
