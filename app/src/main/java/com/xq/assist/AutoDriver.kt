@@ -249,6 +249,43 @@ private fun syncManualBase(fen: String) {
         return 0
     }
 
+    /** 走完 [move] 后的局面是否已经在历史里出现过（重复局面；三次重复即和棋）。 */
+    private fun wouldRepeatPosition(pos: Position, move: Int): Boolean {
+        if (fenHist.isEmpty()) return false
+        return try {
+            val p2 = pos.clone()
+            p2.doMove(move)
+            fenHist.contains(p2.toFen().substringBefore(' '))
+        } catch (_: Throwable) { false }
+    }
+
+    /**
+     * 0.3.86 求胜：首选会走回历史局面（重复=和棋）时，让引擎多给 5 个候选，
+     * 挑第一个「不重复、不构成长将长捉、通过安全审查、评分不比第一名差超过 40 厘兵」的备选。
+     * 返回 0 表示没有合格备选（照原招走）。
+     */
+    private fun pickNonRepeating(
+        ctx: Context?, fen: String, searchMs: Long, wantDepth: Int,
+        pos: Position, mine: Int, avoid: Int
+    ): Int {
+        if (ctx == null) return 0
+        val ranked = try { PikafishHost.analyzeMulti(ctx, fen, searchMs, wantDepth, 5) } catch (_: Throwable) { emptyList() }
+        val top = ranked.firstOrNull() ?: return 0
+        for (ai in ranked) {
+            val am = try { Notation.parseUcci(pos, ai.bestMove) } catch (_: Throwable) { 0 }
+            if (am == 0 || am == avoid) continue
+            if (wouldRepeatPosition(pos, am)) continue
+            if (wouldPerpetualCheck(pos, am, mine)) continue
+            if (xq.Repetition.wouldPerpetualChase(pos, am, mine, fenHist)) continue
+            if (!xq.CheckCadence.allowsAlternative(top.scoreCp, top.mateIn, ai.scoreCp, ai.mateIn)) continue
+            val verdict = try { xq.MoveSafety.review(fen, am, mine) } catch (_: Throwable) { null }
+            if (verdict?.ok != true) continue
+            LogFile.w(TAG, "求胜避重复：${Notation.ucci(avoid)} 会走回历史局面，改走 ${Notation.ucci(am)}（首选评${top.scoreCp ?: "?"}/杀${top.mateIn ?: "?"}，备选评${ai.scoreCp ?: "?"}/杀${ai.mateIn ?: "?"}）")
+            return am
+        }
+        return 0
+    }
+
     /** 走这步后是否将军、是否直接将死（不修改调用方局面）。 */
     private fun checkAndMate(pos: Position, move: Int, mine: Int): Pair<Boolean, Boolean> {
         return try {
@@ -333,6 +370,12 @@ private fun syncManualBase(fen: String) {
      * 0.3.83 整局实测这一步中位约 194ms（抓屏 ~150ms + 取像素比对 ~40ms）。真搜仍照常复查。
      */
     private val RECHECK_SKIP_MS = 150L
+    /**
+     * 0.3.86 求胜：走完会回到历史局面（重复局面=和棋）时，若当前评分不低于这个值（走子方视角，厘兵）
+     * 就不接受和棋，改从多候选里找不重复的备选。已经明显劣势（≤-25）时能守和就守和，不折腾。
+     * 备选与首选的评分差上限复用 CheckCadence.NEAR_BEST_CP=40。
+     */
+    private val REPEAT_PLAYON_MIN_CP = -25
     /** 出招后 verify 连续读不到盘面的上限（约 12×1.2 秒）：到点交回主循环重新读盘，不再静默干等 */
     private val VERIFY_NULL_MAX = 12
     /** 最近一次启动预判时的「我方落子后」完整 FEN（轮到对手走），用来给对手的实际应招归档 */
@@ -1601,6 +1644,30 @@ private fun syncManualBase(fen: String) {
                             } else {
                                 // 漏防一步杀且所有候选都挡不住：已是必败局面，保留当前最佳防守。
                                 LogFile.w(TAG, "安全审查无更安全的替代（所有合法着法都挡不住对方一步杀），保留原着法 ${Notation.ucci(mv)}（${verdict.code}）")
+                            }
+                        }
+                    }
+                    // ===== 0.3.86 求胜：均势/占优时不接受重复局面（和棋） =====
+                    // 引擎只看当前盘面、不知道对局历史，在和棋残局里会一直走回出现过的局面。
+                    // 用户反馈「对面下正招就和棋」：这里在落子前判一次，能换到评分接近的
+                    // 非重复安全着法就换，明显劣势时照旧求和。
+                    if (mv != 0 && wouldRepeatPosition(pos, mv)) {
+                        val cpNow = evidence?.scoreCp
+                        val mateNow = evidence?.mateIn
+                        val clearlyWorse = (mateNow != null && mateNow < 0) ||
+                            (mateNow == null && cpNow != null && cpNow <= REPEAT_PLAYON_MIN_CP)
+                        if (clearlyWorse) {
+                            LogFile.w(TAG, "求胜避重复：评${cpNow ?: "?"}/杀${mateNow ?: "?"} 明显劣势，接受重复局面求和")
+                        } else {
+                            LogFile.w(TAG, "求胜避重复：${Notation.ucci(mv)}（来源=$src）会走回历史局面，当前评${cpNow ?: "?"}/杀${mateNow ?: "?"} 不求和，找非重复备选")
+                            val alt = pickNonRepeating(ctx, fen, reviewMs, wantDepth, pos, mine, mv)
+                            if (alt != 0) {
+                                mv = alt
+                                src = "$src·求胜避重复"
+                                evidence = null
+                                pvForPonder = emptyList()
+                            } else {
+                                LogFile.w(TAG, "求胜避重复：没有评分接近且安全的非重复备选，照原招走（接受重复）")
                             }
                         }
                     }

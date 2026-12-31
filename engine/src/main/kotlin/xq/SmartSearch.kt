@@ -6,6 +6,16 @@ package xq
  * 正杀必须被搜索证明（见 [MateSteps]）并连续确认才停。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
  *
+ * ## 0.3.86 参数（用户反馈「对面下正招就和棋」，允许再多花一点思考时间）
+ * 0.3.86 把 MIN_DEPTH 15 → 20、WATCHDOG_MS 6000 → 8000：拿 0.3.83 整局 41 个代表性局面在手机上
+ * 做基准（Pikafish 4 线程 / 256MB 哈希 / go depth 24 movetime 12000）逐层看用时与到达率：
+ * d15 中位 231ms、d20 中位 1289ms（p90 4664ms，36/41 局面能到）、d22 中位 2164ms（34/41）、
+ * d24 中位 3791ms（31/41）。d15→d20 有 22.6% 的局面换了首选，但所有局面评分差 ≤30cp（中位 2–5cp）；
+ * d20→d22 只有 9.7% 换着。0.3.85 真机第 4 局（0.3.84）出手耗时中位仅 21ms、p90 144ms ——
+ * 原来停得太浅，大多在 1 秒内就收敛；对手中位思考 2.4 秒、p90 4.5 秒，深度 20 + 看门狗 8 秒
+ * 仍能在对手落子前出招。均势残局里评分一直在 0 附近，光靠加深几乎不会改变评价 —— 和棋的主因
+ * 是接受重复局面，所以同版本另加「求胜避重复」（见 AutoDriver.pickNonRepeating）。
+ * 其余参数沿用 0.3.83：2 层 / ±12 / 稳健 3 层 ±40 / 杀棋确认 2 层 / 最大深度 32。
  * ## 0.3.84 参数（真机基准找甜点位）
  * 0.3.84 把 MIN_DEPTH 16 → 15：拿 0.3.83 整局 121 个真实局面在手机上做基准
  * （Pikafish 4 线程 / 256MB 哈希 / go depth 18 movetime 3000），逐层看「该层首选 vs d18 首选」
@@ -20,7 +30,7 @@ package xq
  * 且保留了 0.3.75 没有的稳健档、杀棋证明与缓存质量闸门。真机对比数据见 docs/HANDOVER.md §4.45。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 15
+    const val MIN_DEPTH = 20
     const val STABLE_LAYERS = 2
     const val CP_EPS = 12
     /**
@@ -34,7 +44,7 @@ object SmartSearch {
     const val ROBUST_LAYERS = 3
     const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 6000L
+    const val WATCHDOG_MS = 8000L
 
     /**
      * 已证明的杀棋还要连续多少个深度层一致才停。

@@ -10,23 +10,30 @@ object SmartSearchCheck {
             n++
             if (!v) { bad++; println("FAIL $name") } else println("PASS $name")
         }
-        fun judge() = SmartSearch.Judge()
+        // 下面这些状态机用例按 d15 门槛写的，显式指定 minDepth=15 与默认值解耦
+        fun judge() = SmartSearch.Judge(minDepth = 15)
 
-        // ---- 0.3.84 默认门槛 ----
+        // ---- 0.3.86 默认门槛 ----
         ok(
-            "0.3.84 默认门槛：d15 / 稳定2层±12 / 稳健3层±40 / 看门狗6000ms / 杀棋确认2层 / 最大深度32",
-            SmartSearch.MIN_DEPTH == 15 && SmartSearch.STABLE_LAYERS == 2 &&
+            "0.3.86 默认门槛：d20 / 稳定2层±12 / 稳健3层±40 / 看门狗8000ms / 杀棋确认2层 / 最大深度32",
+            SmartSearch.MIN_DEPTH == 20 && SmartSearch.STABLE_LAYERS == 2 &&
                 SmartSearch.CP_EPS == 12 && SmartSearch.ROBUST_LAYERS == 3 &&
-                SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 6000L &&
+                SmartSearch.ROBUST_CP == 40 && SmartSearch.WATCHDOG_MS == 8000L &&
                 SmartSearch.MATE_CONFIRM_LAYERS == 2 && SmartSearch.MAX_DEPTH == 32
         )
+        var dj = SmartSearch.Judge()
+        var dstop = false
+        for (d in 1 until 20) dstop = dj.onDepth(d, 20, null, "h2e2", listOf("h2e2")) || dstop
+        ok("默认门槛 d20 前不因稳定早停（d19 未停）", !dstop && !dj.settled)
+        dstop = dj.onDepth(20, 21, null, "h2e2", listOf("h2e2"))
+        ok("默认门槛到 d20 且一直稳定则收敛 stable@d20", dstop && dj.settled && dj.stopReason == "stable@d20")
 
-        var j = judge()
+        var j = SmartSearch.Judge()
         var stop = false
         for (d in 1 until SmartSearch.MIN_DEPTH) stop = j.onDepth(d, 20, null, "h2e2", listOf("h2e2"))
-        ok("最小深度前不因稳定早停（d14 未停）", !stop && !j.settled)
+        ok("最小深度前不因稳定早停", !stop && !j.settled)
         stop = j.onDepth(SmartSearch.MIN_DEPTH, 21, null, "h2e2", listOf("h2e2"))
-        ok("到 d15 且一直稳定则收敛 stable@d15", stop && j.settled && j.stopReason == "stable@d15")
+        ok("到最小深度且一直稳定则收敛 stable@d${SmartSearch.MIN_DEPTH}", stop && j.settled && j.stopReason == "stable@d${SmartSearch.MIN_DEPTH}")
 
         j = judge()
         for (d in 1..14) j.onDepth(d, 0, null, "a0a1", listOf("a0a1"))
@@ -134,8 +141,8 @@ object SmartSearchCheck {
         ok("负杀转回评分重新计时", !j.onDepth(16, 50, null, "k0k1", listOf("k0k1")) && !j.settled)
         ok("转回评分连续 2 层才停", j.onDepth(17, 50, null, "k0k1", listOf("k0k1")) && j.settled && j.stopReason == "stable@d17")
 
-        // 负杀步数变化重置窗口
-        j = SmartSearch.Judge()
+        // 负杀步数变化重置窗口（按 d15 门槛写，显式指定与默认值解耦）
+        j = SmartSearch.Judge(minDepth = 15)
         ok("d17 mate-10 未证明（需 d19）", !j.onDepth(17, null, -10, "q0q1", listOf("q0q1")) && !j.settled)
         ok("d18 mate-9 已证明但步数变了，只第 1 层", !j.onDepth(18, null, -9, "q0q1", listOf("q0q1")) && !j.settled)
         ok("d19 mate-9 第 2 层停", j.onDepth(19, null, -9, "q0q1", listOf("q0q1")) && j.settled)
