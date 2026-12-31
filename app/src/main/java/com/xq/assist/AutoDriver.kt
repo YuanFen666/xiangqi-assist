@@ -381,8 +381,10 @@ private fun syncManualBase(fen: String) {
      * 而是让它接着迭代到质量收敛（同一套 SmartSearch 闸门，深度不打折），最多再等这么多毫秒。
      * 0.3.86 整局实测：对手走了候选 40 次，其中 13 次预判已收敛（秒回）、26 次未收敛被丢弃后重搜；
      * 未收敛时预判多在第 18 层，距 d20 收敛只差 0.5~1.5 秒，而 0 号实例重搜一次中位 2.6 秒。
+     * 0.3.92：3000 → 2000ms。0.3.91 整局 25 次命中里 9 次等满 3s 仍不收敛，再重搜叠看门狗要 12–13s；
+     * 等 2s 不收敛就早点重搜。
      */
-    private val PONDER_HIT_WAIT_MS = 3000L
+    private val PONDER_HIT_WAIT_MS = 2000L
     /** 预判命中时预判实例至少要到这一层，接着搜才划算（低于它接着搜也赶不上重搜） */
     private val PONDER_CONTINUE_MIN_DEPTH = 17
     /** 出招后 verify 连续读不到盘面的上限（约 12×1.2 秒）：到点交回主循环重新读盘，不再静默干等 */
@@ -2589,6 +2591,12 @@ private fun syncManualBase(fen: String) {
                         waitSince = 0L
                         status("走成了，等对手")
                         lastGoodAt = System.currentTimeMillis()
+                        // 0.3.93：把「我方走完、轮到对手」的盘面也记进历史。
+                        // 以前 fenHist 只有主循环 954 行记的「我方回合」盘面（A、B 交替），
+                        // 我方走完后的 X、Y 从没进过历史 → wouldPerpetualCheck / wouldRepeatPosition
+                        // 里 lastIndexOf(after) 永远 -1，长将检测整局失效（22:08 真机连将 30 多手）。
+                        // 补记之后历史是 A,X,B,Y,… 交替，偏移奇偶才对得上。
+                        if (expected.isNotEmpty()) notePosition(expected)
                         startPonder(afterMyMove, knownReply)
                         later(pollMs) { step() }
                     }

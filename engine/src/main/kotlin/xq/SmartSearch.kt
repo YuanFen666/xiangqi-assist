@@ -6,6 +6,13 @@ package xq
  * 正杀必须被搜索证明（见 [MateSteps]）并连续确认才停。
  * 纯整数状态，不依赖 Android，可在 JVM 上直接单测。
  *
+ * ## 0.3.92 参数（用户反馈「思考时间太久了」，回到 0.3.87 的甜点位）
+ * 0.3.91 真机整局（47 手）统计：思考开始→出招 中位 1679ms，但 P75 9312ms / P90 11047ms / 最大 13200ms，
+ * >9s 共 13 手（8 手是 10s 看门狗直接收，5 手先等预判 3s 未收敛又重搜，12–13s）。
+ * 引擎本身没变慢：真机基准 d20 中位 1289ms（36/41 到），2s 左右本来就能到 d20。
+ * 变长的是 0.3.88 的 MIN_DEPTH 20→22、WATCHDOG 8000→10000，和 0.3.87 的 PONDER_HIT_WAIT_MS 2000→3000。
+ * 0.3.92 改回：MIN_DEPTH 20、WATCHDOG_MS 8000L、PONDER_HIT_WAIT_MS 2000L（0.3.87 真机整局 175 手：
+ * 引擎用时中位 1539ms / P90 3301ms / 最大 7720ms，0 次看门狗）。
  * ## 0.3.88 参数（用户允许「多消耗一点思考时间」换胜率）
  * 0.3.86 把门槛提到 d20 后，0.3.87 真机整局（棋圣/黑棋/防守，175 手，929s）出招 178 手：
  * 139 手停 stable@d20、11 手 d21、3 手 d22，引擎用时中位 1539ms / P90 3301ms / 最大 7720ms，
@@ -38,7 +45,7 @@ package xq
  * 且保留了 0.3.75 没有的稳健档、杀棋证明与缓存质量闸门。真机对比数据见 docs/HANDOVER.md §4.45。
  */
 object SmartSearch {
-    const val MIN_DEPTH = 22
+    const val MIN_DEPTH = 20
     const val STABLE_LAYERS = 2
     const val CP_EPS = 12
     /**
@@ -52,7 +59,7 @@ object SmartSearch {
     const val ROBUST_LAYERS = 3
     const val ROBUST_CP = 40
     const val MAX_DEPTH = 32
-    const val WATCHDOG_MS = 10000L
+    const val WATCHDOG_MS = 8000L
 
     /**
      * 已证明的杀棋还要连续多少个深度层一致才停。
